@@ -78,3 +78,40 @@ slider `valueChanged` → `export_settings_changed` → MainWindow
 
 **Status:** Linux offscreen verified. Windows runtime: **unverified**.
 Wave 1 `timeline.py` untouched.
+
+## Wave 3 — Single export code path (2026-12-03, DONE)
+
+**Bug covered:** #4 (no progress bar / Cancel on the toolbar export path) —
+by removing the duplicate path entirely.
+
+**Root cause:** two independent export implementations existed —
+`ExportPanel._start_export` (progress bar, Cancel, status labels) and
+`MainWindow.handle_export` (status-bar text only, no Cancel, own worker
+management). The toolbar entry used the bare one.
+
+**Changes (`src/ui/main_window.py`, `-110` lines of duplication):**
+- `handle_export` now only gathers trim range + output dialog, merges with
+  panel settings, sets the resolved `input_path` **after**
+  `merge_export_settings` (the merge carries only output_path/preset keys
+  from the dialog), then delegates: `panel.set_export_settings()` +
+  `panel._start_export()`. Trim keys are dropped afterwards so later panel
+  exports render the full clip.
+- Deleted the duplicate worker/guard/completion code
+  (`_export_thread`, `_clear_export_thread`, `_export_finished`,
+  `_last_output_path`) and the now-unused imports.
+- Toolbar buttons follow the shared path via `export_started` /
+  `export_completed`; `closeEvent` shuts down the panel only.
+- `tests/test_ui/test_wiring.py`: stale static assertion
+  (`"SequenceRenderWorker("`) updated to the unified-path marker.
+
+**Tests:**
+- `tests/test_ui/test_m9_1_wave3_export_unified.py` — 1 end-to-end test:
+  toolbar `handle_export` runs through the panel, produces a real file
+  offscreen, leaves no own worker, re-enables buttons, drops trim keys.
+  **PASS.** (Debugging notes: queued `finished_export` requires mocks to
+  cover all wait loops; the panel's provider is the wiring-time bound
+  method, so the test uses a real `_media_path` instead of stubbing.)
+- Full suite: **499 tests, OK, 0 skipped.**
+
+**Status:** Linux offscreen verified. Windows runtime: **unverified**.
+Wave 1 `timeline.py` untouched.

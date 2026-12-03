@@ -49,12 +49,7 @@ from .panels import (
     TimelinePanel,
 )
 from src.core.media import get_media_info
-from src.core.export_helpers import (
-    EXPORT_GUARD,
-    merge_export_settings,
-    sequence_render_geometry,
-)
-from src.core.export_validation import validate_export_request
+from src.core.export_helpers import EXPORT_GUARD, merge_export_settings
 from src.core.undo import TimelineState
 from src.core.project_file import (
     PROJECT_EXTENSION,
@@ -63,7 +58,6 @@ from src.core.project_file import (
     save_project as write_project,
 )
 from src.core.proxy import ProxyManager, normalize_proxy
-from src.core.sequence_renderer import SequenceRenderer
 from src.core.timeline_ops import frame_from_ms
 from src.core.shortcuts import (
     SHORTCUTS,
@@ -79,12 +73,7 @@ from src.core.workspace_state import (
 )
 from src.app.project import Project
 from src.app.startup import init_effect_registry
-from src.utils.ffmpeg import (
-    FFmpegExporter,
-    ExportWorkerThread,
-    SequenceRenderWorker,
-    export_kwargs,
-)
+from src.utils.ffmpeg import export_kwargs
 from src.utils.ffmpeg_manager import FFmpegManager
 from src.app.session import Session
 from src.ui.preview_engine import PreviewEngine
@@ -120,8 +109,6 @@ class MainWindow(QMainWindow):
         self._export_panel: Optional[ExportPanel] = None
         self._import_seq = 0
         self._main_splitter: Optional[QSplitter] = None
-        self._export_thread: Optional[ExportWorkerThread] = None
-        self._last_output_path: Optional[Path] = None
         self._project = Project()
         self._session = Session()
         self._dirty = False
@@ -720,6 +707,10 @@ class MainWindow(QMainWindow):
                 lambda ok, message: self.status_bar.showMessage(
                     message if not ok else "Export complete: " + message, 5000
                 )
+            )
+            self._export_panel.export_started.connect(self._on_export_started)
+            self._export_panel.export_completed.connect(
+                self._on_export_completed
             )
         self._media_bin_panel.clip_selected.connect(self._on_media_selected)
         self._effects_panel.effect_requested.connect(self._focus_panel)
@@ -1432,10 +1423,10 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"Error loading media: {exc}")
 
     def handle_export(self) -> None:
-        """Open ExportSettingsDialog, then run FFmpeg export in a background thread.
+        """Export through the ExportPanel so both entries share one code path.
 
-        Disables import/export buttons while exporting, updates the status bar,
-        and shows a message box when the export finishes.
+        The toolbar entry contributes the trim range and output dialog; the
+        panel owns the guard, worker, progress bar and Cancel button.
         """
         # Gather trim range from player
         trim_range = self._video_player.get_trim_range()
@@ -1458,150 +1449,36 @@ class MainWindow(QMainWindow):
             return
 
         # Convert trim range (ms) to start/duration (seconds) if applicable
-        start_sec: Optional[float] = None
-        duration_sec: Optional[float] = None
         trim_in, trim_out = trim_range
         if trim_out > trim_in:
-            start_sec = trim_in / 1000.0
-            duration_sec = (trim_out - trim_in) / 1000.0
+            settings["start_sec"] = trim_in / 1000.0
+            settings["duration_sec"] = (trim_out - trim_in) / 1000.0
 
         # The export panel owns every effect control; the dialog contributes
         # the output path and preset. Merge them into one settings dict.
-        panel_settings = (
-            self._export_panel.current_settings() if self._export_panel else {}
+        settings = merge_export_settings(
+            self._export_panel.current_settings(), settings
         )
-        settings = merge_export_settings(panel_settings, settings)
-        settings["start_sec"] = start_sec
-        settings["duration_sec"] = duration_sec
+        # The merge only carries output_path and preset keys from the dialog,
+        # so the resolved source must be set after it.
+        settings["input_path"] = str(input_path)
 
-        # Resolve binaries and validate before starting a background job
-        from PySide6.QtWidgets import QMessageBox
+        # One execution path: the panel owns guard, worker, progress, cancel.
+        self._export_panel.set_export_settings(settings)
+        self._export_panel._start_export()
+        # Trim is per-export; drop it so later panel exports use the full clip.
+        for key in ("start_sec", "duration_sec"):
+            self._export_panel._current_settings.pop(key, None)
 
-        proxy_settings = settings.get("proxy")
-        if proxy_settings is not None:
-            self._proxy_manager.set_settings(proxy_settings)
-        if has_timeline:
-            # Apply proxy media per timeline clip, not just the first source.
-            for clip in sequence.get("clips", []):
-                clip_path = clip.get("path")
-                if clip_path:
-                    clip["path"] = str(self._proxy_manager.resolve(clip_path))
-        export_source = self._proxy_manager.resolve(input_path)
-        if export_source != input_path:
-            self.status_bar.showMessage("Exporting from proxy media", 3000)
+    def _on_export_started(self) -> None:
+        """Mirror the shared export path's busy state on the toolbar."""
+        self.import_btn.setEnabled(False)
+        self.export_btn.setEnabled(False)
 
-        error = self._ffmpeg_manager.validate()
-        if error is None:
-            error = validate_export_request(
-                export_source,
-                settings["output_path"],
-                self._ffmpeg_manager.resolve("ffmpeg"),
-            )
-        if error:
-            self.status_bar.showMessage(error)
-            answer = QMessageBox.warning(
-                self,
-                "Export Error",
-                error + "\n\nOpen FFmpeg settings?",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes,
-            )
-            if answer == QMessageBox.Yes:
-                self.configure_ffmpeg()
-            return
-
-        if not EXPORT_GUARD.acquire():
-            self.status_bar.showMessage("Another export is already running.")
-            QMessageBox.warning(
-                self,
-                "Export Busy",
-                "Another export is already running. Wait for it to finish.",
-            )
-            return
-
-        ffmpeg_path = self._ffmpeg_manager.resolve("ffmpeg")
-        self._proxy_manager.ffmpeg_bin = ffmpeg_path
-        settings.update(self._ffmpeg_manager.as_config())
-
-        # The project canvas keeps its own geometry; the export resolution
-        # and any export preset must not rewrite it.
-        self._last_output_path = settings["output_path"]
-        try:
-            if has_timeline:
-                renderer = SequenceRenderer(
-                    ffmpeg_path,
-                    self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
-                )
-                resolution, fps = sequence_render_geometry(settings, sequence)
-                self._export_thread = SequenceRenderWorker(
-                    renderer,
-                    sequence["clips"],
-                    settings["output_path"],
-                    fps=fps,
-                    resolution=resolution,
-                    transitions=sequence["transitions"],
-                    muted_tracks=sequence["muted_tracks"],
-                    track_types=sequence["track_types"],
-                    defaults=export_kwargs(settings),
-                    options=export_kwargs(settings),
-                )
-                status_text = "Rendering timeline sequence…"
-            else:
-                exporter = FFmpegExporter(ffmpeg_bin=ffmpeg_path, config=self._config)
-                self._export_thread = ExportWorkerThread(
-                    exporter,
-                    export_source,
-                    settings["output_path"],
-                    options=export_kwargs(settings),
-                )
-                status_text = "Exporting…"
-            # Disable UI controls during export
-            self.import_btn.setEnabled(False)
-            self.export_btn.setEnabled(False)
-            self.status_bar.showMessage(status_text)
-            self._export_thread.finished_export.connect(self._export_finished)
-            self._export_thread.progress.connect(
-                lambda percent: self.status_bar.showMessage(f"Exporting {percent}%")
-            )
-            self._export_thread.finished.connect(self._clear_export_thread)
-            self._export_thread.start()
-        except Exception:
-            # Never leave the shared guard stuck if export setup fails.
-            EXPORT_GUARD.release()
-            self._export_thread = None
-            self.import_btn.setEnabled(True)
-            self.export_btn.setEnabled(True)
-            raise
-
-    def _clear_export_thread(self) -> None:
-        """Drop the worker reference once the thread has really finished."""
-        self._export_thread = None
-        # Idempotent cleanup on every completion/failure/cancellation path.
-        EXPORT_GUARD.release()
-
-    def _export_finished(self, success: bool, message: str) -> None:
-        """Callback when ExportWorkerThread finishes.
-
-        Re‑enables UI controls, updates the status bar, and shows a message box.
-        """
-        EXPORT_GUARD.release()
-        # Re‑enable buttons
+    def _on_export_completed(self, _ok: bool, _message: str) -> None:
+        """Re-enable the toolbar once the shared export path finishes."""
         self.import_btn.setEnabled(True)
         self.export_btn.setEnabled(True)
-        # Update status bar
-        self.status_bar.showMessage(message, 5000)
-        # Show a dialog
-        from PySide6.QtWidgets import QMessageBox
-
-        if success:
-            location = (
-                f"\n\nOutput file: {self._last_output_path}"
-                if self._last_output_path is not None
-                else ""
-            )
-            QMessageBox.information(self, "Export Complete", message + location)
-        else:
-            QMessageBox.critical(self, "Export Failed", message)
 
     # ------------------------------------------------------------------
     # Video player integration hook
@@ -1652,12 +1529,7 @@ class MainWindow(QMainWindow):
         if self._dirty and not self._confirm_close():
             event.ignore()
             return
-        # Stop any active export thread
-        if self._export_thread and self._export_thread.isRunning():
-            self._export_thread.cancel()
-            # The runner stops FFmpeg within five seconds; waiting longer
-            # keeps the process from being orphaned by a forced thread kill.
-            self._export_thread.wait(10000)
+        # Stop any active export through the shared panel path
         if self._export_panel is not None:
             self._export_panel.shutdown()
         EXPORT_GUARD.release()

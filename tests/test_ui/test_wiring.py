@@ -37,7 +37,7 @@ class TestStaticWiring(unittest.TestCase):
             "self._export_panel.set_ffmpeg_manager(self._ffmpeg_manager)",
             "self._export_panel.set_sequence_provider(self._sequence_export_data)",
             "sequence = self._sequence_export_data()",
-            "SequenceRenderWorker(",
+            "self._export_panel._start_export()",
             "self._configure_ffmpeg_action.triggered.connect(self.configure_ffmpeg)",
             "self._color_panel.grade_changed.connect(self._apply_grade)",
             "self._media_bin_panel.clip_selected.connect(self._on_media_selected)",
