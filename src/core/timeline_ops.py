@@ -114,6 +114,40 @@ def track_from_y(
     return clamp(index, 0, track_count - 1)
 
 
+def clip_scene_y(track_index: int, track_height: int, top_offset: int) -> float:
+    """Return the scene y of a clip's top edge on *track_index*.
+
+    *top_offset* is the ruler band height plus the in-lane gap, so clips
+    are placed below the ruler band instead of overlapping it.
+    """
+    return track_index * track_height + top_offset
+
+
+def resolve_press_action(y: float, clip_hit: bool, ruler_height: float) -> str:
+    """Decide what a timeline mouse press means: ``"clip"`` or ``"seek"``.
+
+    A clip under the cursor always wins outside the ruler band so clips
+    stay draggable; the ruler band itself and empty lanes scrub the playhead.
+    """
+    if clip_hit and y > ruler_height:
+        return "clip"
+    return "seek"
+
+
+def scrub_position_ms(
+    x: float,
+    ms_to_px: float,
+    snap_points: Iterable[int] = (),
+    threshold_ms: int = 0,
+    fps: float = 30.0,
+) -> int:
+    """Convert a scene x-coordinate to a frame-quantized playhead position."""
+    position = ms_from_x(x, ms_to_px)
+    if threshold_ms > 0:
+        position = snap_position(position, snap_points, threshold_ms)
+    return quantize_to_frame(position, fps)
+
+
 def snap_position(
     position_ms: int, targets: Iterable[int], threshold_ms: int
 ) -> int:

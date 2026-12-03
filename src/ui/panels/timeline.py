@@ -8,6 +8,7 @@ with a Premiere Pro-inspired dark theme.
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -49,6 +50,9 @@ from src.core.undo import TimelineState, UndoStack
 from src.core.timeline_ops import (
     ms_from_x,
     track_from_y,
+    clip_scene_y,
+    resolve_press_action,
+    scrub_position_ms,
     snap_position,
     overlapping_clip,
     resolve_move,
@@ -77,6 +81,7 @@ from src.core.timeline_ops import (
 TRACK_HEADER_WIDTH = 120
 TRACK_HEIGHT = 80
 RULER_HEIGHT = 30
+LANE_TOP_OFFSET = RULER_HEIGHT + 5
 MIN_ZOOM = 0.1
 MAX_ZOOM = 10.0
 EDGE_ZONE_PX = 8
@@ -260,19 +265,56 @@ class TimelineView(QGraphicsView):
     def __init__(self, scene, panel: "TimelinePanel"):
         super().__init__(scene)
         self._panel = panel
+        self._scrubbing = False
         self.setAcceptDrops(True)
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
-        """Overlay a hint while the timeline has no clips."""
+        """Draw the time ruler band and the empty-state hint overlay."""
         super().drawForeground(painter, rect)
-        if self._panel.clip_count():
-            return
-        painter.setPen(QColor("#6f7a86"))
-        painter.drawText(
-            self.viewport().rect(),
-            Qt.AlignCenter,
-            "Drag media here or use Import Media to start editing",
+        if not self._panel.clip_count():
+            painter.setPen(QColor("#6f7a86"))
+            painter.drawText(
+                self.viewport().rect(),
+                Qt.AlignCenter,
+                "Drag media here or use Import Media to start editing",
+            )
+        self._draw_ruler(painter, rect)
+
+    def _draw_ruler(self, painter: QPainter, rect: QRectF) -> None:
+        """Draw the time ruler across the top band of the scene."""
+        painter.fillRect(
+            QRectF(rect.left(), 0, rect.width(), RULER_HEIGHT),
+            QColor("#141414"),
         )
+        scale = self._panel._scale()
+        if scale <= 0:
+            return
+        right = rect.left() + rect.width()
+        painter.setPen(QPen(QColor("#3a4450"), 1))
+        painter.drawLine(QPointF(rect.left(), RULER_HEIGHT), QPointF(right, RULER_HEIGHT))
+        sec_px = 1000.0 * scale
+        step = next(
+            (s for s in (1, 2, 5, 10, 30, 60, 120, 300, 600) if s * sec_px >= 56),
+            1200,
+        )
+        first = max(0.0, math.floor((rect.left() / sec_px) / step) * step)
+        last = right / sec_px
+        tick = first
+        while tick <= last:
+            x = tick * sec_px
+            painter.setPen(QPen(QColor("#3a4450"), 1))
+            painter.drawLine(QPointF(x, RULER_HEIGHT - 8), QPointF(x, RULER_HEIGHT))
+            minutes, seconds = divmod(int(tick), 60)
+            painter.setPen(QColor("#8a97a5"))
+            painter.drawText(QPointF(x + 3, 12), f"{minutes}:{seconds:02d}")
+            mid = tick + step / 2.0
+            if mid <= last:
+                mid_x = mid * sec_px
+                painter.setPen(QPen(QColor("#2c343d"), 1))
+                painter.drawLine(
+                    QPointF(mid_x, RULER_HEIGHT - 4), QPointF(mid_x, RULER_HEIGHT)
+                )
+            tick += step
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls() or event.mimeData().hasFormat(
@@ -300,7 +342,9 @@ class TimelineView(QGraphicsView):
         panel = self._panel
         scale = panel._scale()
         position_ms = ms_from_x(scene_pos.x(), scale)
-        track_index = track_from_y(scene_pos.y(), len(panel._track_headers))
+        track_index = track_from_y(
+            scene_pos.y(), len(panel._track_headers), top_offset=LANE_TOP_OFFSET
+        )
         if panel.is_snap_enabled():
             position_ms = snap_position(
                 position_ms, panel._snap_points(), panel._snap_threshold_ms()
@@ -370,14 +414,43 @@ class TimelineView(QGraphicsView):
             for item in self.scene().items(scene_pos)
             if isinstance(item, VisualClipItem)
         ]
-        if scene_pos.y() <= RULER_HEIGHT or not hits:
-            position = ms_from_x(scene_pos.x(), scale)
-            if panel.is_snap_enabled():
-                position = snap_position(
-                    position, panel._snap_points(), panel._snap_threshold_ms()
-                )
-            panel.set_playhead(position, emit=True)
-        super().mousePressEvent(event)
+        if resolve_press_action(scene_pos.y(), bool(hits), RULER_HEIGHT) == "clip":
+            super().mousePressEvent(event)
+            return
+        # Ruler band or empty lane: scrub from here and keep dragging.
+        self.scene().clearSelection()
+        self._scrub_to(scene_pos.x())
+        self._scrubbing = True
+        event.accept()
+
+    def _scrub_to(self, scene_x: float) -> None:
+        """Seek the playhead to *scene_x* with snapping and frame quantize."""
+        panel = self._panel
+        panel.set_playhead(
+            scrub_position_ms(
+                scene_x,
+                panel._scale(),
+                panel._snap_points() if panel.is_snap_enabled() else [],
+                panel._snap_threshold_ms() if panel.is_snap_enabled() else 0,
+                panel._fps,
+            ),
+            emit=True,
+        )
+
+    def mouseMoveEvent(self, event) -> None:
+        """Keep scrubbing while the button stays down after a ruler press."""
+        if self._scrubbing and event.buttons() & Qt.LeftButton:
+            self._scrub_to(self.mapToScene(event.pos()).x())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._scrubbing:
+            self._scrubbing = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 # ------------------------------------------------------------------
@@ -896,7 +969,11 @@ class TimelinePanel(BasePanel):
             item._update_geometry()
             item.setPos(
                 item.clip_data.get("start", 0) * scale,
-                item.clip_data.get("track_index", 0) * self._track_height + 5,
+                clip_scene_y(
+                    int(item.clip_data.get("track_index", 0)),
+                    self._track_height,
+                    LANE_TOP_OFFSET,
+                ),
             )
             item.update()
         self._render_markers()
@@ -1388,7 +1465,10 @@ class TimelinePanel(BasePanel):
         item = VisualClipItem(data, self)
         item.ms_to_px = self._scale()
         item.is_audio = self.is_audio_track(track_index)
-        item.setPos(position_ms * item.ms_to_px, track_index * self._track_height + 5)
+        item.setPos(
+            position_ms * item.ms_to_px,
+            clip_scene_y(track_index, self._track_height, LANE_TOP_OFFSET),
+        )
         self.scene.addItem(item)
         self._clips.append(item)
         if emit:
@@ -1433,7 +1513,9 @@ class TimelinePanel(BasePanel):
 
         if drag["mode"] == "move":
             target_track = track_from_y(
-                drag["y"] + delta.y(), len(self._track_headers)
+                drag["y"] + delta.y(),
+                len(self._track_headers),
+                top_offset=LANE_TOP_OFFSET,
             )
             if self.is_track_locked(target_track):
                 return
@@ -1450,7 +1532,10 @@ class TimelinePanel(BasePanel):
                 return
             result = quantize_to_frame(result, self._fps)
             item._preview = ("move", result, duration, target_track)
-            item.setPos(result * scale, target_track * self._track_height + 5)
+            item.setPos(
+                result * scale,
+                clip_scene_y(target_track, self._track_height, LANE_TOP_OFFSET),
+            )
             return
 
         edge = "start" if drag["mode"] == "trim_start" else "end"
@@ -1490,7 +1575,10 @@ class TimelinePanel(BasePanel):
         item.clip_data["duration"] = new_duration
         item.ms_to_px = scale
         item._update_geometry()
-        item.setPos(new_start * scale, track * self._track_height + 5)
+        item.setPos(
+            new_start * scale,
+            clip_scene_y(track, self._track_height, LANE_TOP_OFFSET),
+        )
         item.update()
 
     def commit_item_drag(self, item: VisualClipItem) -> None:
@@ -1542,7 +1630,11 @@ class TimelinePanel(BasePanel):
         item._update_geometry()
         item.setPos(
             int(data.get("start", 0)) * item.ms_to_px,
-            int(data.get("track_index", 0)) * self._track_height + 5,
+            clip_scene_y(
+                int(data.get("track_index", 0)),
+                self._track_height,
+                LANE_TOP_OFFSET,
+            ),
         )
         item.update()
         return True
@@ -1683,7 +1775,10 @@ class TimelinePanel(BasePanel):
                 continue
             track = int(peer.clip_data.get("track_index", 0))
             peer.clip_data["start"] = new_start
-            peer.setPos(new_start * self._scale(), track * self._track_height + 5)
+            peer.setPos(
+                new_start * self._scale(),
+                clip_scene_y(track, self._track_height, LANE_TOP_OFFSET),
+            )
         self._commit("Slide edit", before)
         return True
 
@@ -1883,7 +1978,10 @@ class TimelinePanel(BasePanel):
             if self.is_track_locked(track):
                 continue
             item.clip_data["start"] = new_start
-            item.setPos(new_start * self._scale(), track * self._track_height + 5)
+            item.setPos(
+                new_start * self._scale(),
+                clip_scene_y(track, self._track_height, LANE_TOP_OFFSET),
+            )
             self.clip_moved.emit(item.clip_data, track, new_start)
 
     def razor_clip(self, item_id: str, split_ms: int) -> None:
@@ -1931,7 +2029,10 @@ class TimelinePanel(BasePanel):
             new_item.ms_to_px = scale
             new_item.is_audio = item.is_audio
             new_item.waveform = list(item.waveform)
-            new_item.setPos(new_start * scale, track * self._track_height + 5)
+            new_item.setPos(
+                new_start * scale,
+                clip_scene_y(track, self._track_height, LANE_TOP_OFFSET),
+            )
             self.scene.addItem(new_item)
             self._clips.append(new_item)
             created.append(segment)
@@ -1948,7 +2049,10 @@ class TimelinePanel(BasePanel):
             return
         before = self.snapshot()
         scale = self._scale()
-        item.setPos(new_start_ms * scale, new_track_index * self._track_height + 5)
+        item.setPos(
+            new_start_ms * scale,
+            clip_scene_y(new_track_index, self._track_height, LANE_TOP_OFFSET),
+        )
         item.clip_data["start"] = new_start_ms
         item.clip_data["track_index"] = new_track_index
         self.clip_moved.emit(item.clip_data, new_track_index, new_start_ms)
