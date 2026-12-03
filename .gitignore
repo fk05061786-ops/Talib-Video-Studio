@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.omo/
+my-films/
 build/
 dist/
 *.egg-info/
