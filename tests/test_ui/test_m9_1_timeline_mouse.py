@@ -181,9 +181,13 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         self.assertGreater(item.scenePos().y(), self.ruler_height)
 
     def test_ruler_renders_without_crash(self):
+        from PySide6.QtGui import QPainter
+
         self._add_clip(0, 0)
         pixmap = QPixmap(self.view.size())
-        self.view.render(pixmap)
+        painter = QPainter(pixmap)
+        self.view.render(painter)
+        painter.end()
         self.assertFalse(pixmap.isNull())
 
 

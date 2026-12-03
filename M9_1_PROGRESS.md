@@ -38,10 +38,12 @@ selectable/movable).
   PySide6.
 - `tests/test_ui/test_m9_1_timeline_mouse.py` — 6 QTest mouse-event tests
   (ruler drag scrub, clip select without seek, clip move, edge trim, clip-y
-  below ruler, ruler render smoke). Require PySide6; **skipped in this
-  environment** (PySide6 not installed).
-- Full suite: **491 tests, OK, 27 skipped** (baseline before wave: 475 tests,
-  OK, 21 skipped; delta = 16 new tests, all 6 GUI ones skipped locally).
+  below ruler, ruler render smoke). **All 6 PASS offscreen** after installing
+  PySide6 6.12.1 + system libs (`libva2 libva-drm2 libegl1 libgl1
+  libxkbcommon0 libdrm2 libgbm1 libasound2t64`).
+- Full suite final: **491 tests, OK, 0 skipped** (baseline before wave:
+  475 tests, OK, 21 skipped; delta = 16 new tests, all green offscreen).
 
-**Status:** Linux offscreen logic verified via Qt-free tests + full suite.
+**Status:** Linux offscreen fully verified (Qt-free + QTest + full suite,
+including a real offscreen export via the pre-existing export-panel test).
 Windows runtime: **unverified** (user to re-test on Windows build).
