@@ -11,9 +11,13 @@ import subprocess
 import json
 from pathlib import Path
 from typing import Optional, Dict, Any
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap, QImage
 
 from src.utils.packaging import resolve_binary
+from src.core.media_cache import MediaAssetCache
+
+_thumbnail_pixmaps: Dict[tuple, QPixmap] = {}
 
 
 def get_media_info(path: str | Path) -> Dict[str, Any]:
@@ -96,8 +100,25 @@ def extract_frame(path: str | Path, time_sec: float, output_path: str | Path) ->
 
 
 def get_clip_thumbnail(path: str | Path, width: int = 160, height: int = 90) -> QPixmap:
-    """Generate or load a thumbnail QPixmap for the given media file."""
-    # Return empty or fallback pixmap if extraction fails
-    pixmap = QPixmap(width, height)
-    pixmap.fill(QImage.Format_RGB32)
-    return pixmap
+    """Generate or load a real thumbnail QPixmap for the given media file."""
+    key = (str(path), int(width), int(height))
+    cached = _thumbnail_pixmaps.get(key)
+    if cached is not None and not cached.isNull():
+        return cached
+    fallback = QPixmap(max(1, width), max(1, height))
+    fallback.fill(QImage.Format_RGB32)
+    try:
+        cache = MediaAssetCache()
+        images = cache.thumbnails(path, count=1, width=width, height=height)
+        if images:
+            pixmap = QPixmap(str(images[0]))
+            if not pixmap.isNull():
+                result = pixmap.scaled(
+                    max(1, width), max(1, height),
+                    Qt.KeepAspectRatio, Qt.SmoothTransformation,
+                )
+                _thumbnail_pixmaps[key] = result
+                return result
+    except Exception:
+        pass
+    return fallback

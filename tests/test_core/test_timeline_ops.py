@@ -6,12 +6,20 @@ from src.core.timeline import TimelineManager
 from src.core.timeline_ops import (
     clamp,
     clip_edges,
+    duplicate_clips,
+    move_clips,
     ms_from_x,
+    roll_edit,
+    slip_edit,
+    slide_edit,
     overlapping_clip,
     razor_segments,
     resolve_move,
     resolve_trim,
+    ripple_delete_plan,
+    apply_ripple_plan,
     ripple_shift,
+    trim_clip,
     snap_position,
     track_from_y,
     trim_bounds,
@@ -89,6 +97,106 @@ class TestTimelineGeometry(unittest.TestCase):
         )
         self.assertEqual(razor_segments(0, 5000, 0), [])
         self.assertEqual(razor_segments(0, 5000, 5000), [])
+
+
+class TestProfessionalEditHelpers(unittest.TestCase):
+    def clip(self, clip_id, start, duration, track=0, speed=1.0, effects=None):
+        data = {
+            "id": clip_id,
+            "start": start,
+            "duration": duration,
+            "track_index": track,
+            "in_point_ms": 0,
+            "out_point_ms": int(duration * speed),
+            "speed": speed,
+            "opacity": 0.8,
+            "grade": {"brightness": 0.2},
+        }
+        if effects:
+            data.update(effects)
+        return data
+
+    def test_trim_preserves_source_points_and_effects(self):
+        clip = self.clip("a", 0, 1000, speed=2.0)
+        trimmed = trim_clip(clip, "start", 100, 10)
+        self.assertEqual(trimmed["start"], 100)
+        self.assertEqual(trimmed["duration"], 900)
+        self.assertEqual(trimmed["in_point_ms"], 200)
+        self.assertEqual(trimmed["out_point_ms"], 2000)
+        self.assertEqual(trimmed["grade"], {"brightness": 0.2})
+        self.assertEqual(trimmed["opacity"], 0.8)
+        end_trim = trim_clip(clip, "end", -100, 10)
+        self.assertEqual(end_trim["out_point_ms"], 1800)
+
+    def test_trim_never_creates_negative_duration(self):
+        clip = self.clip("a", 0, 100)
+        self.assertEqual(trim_clip(clip, "start", -500, 10)["start"], 0)
+        self.assertEqual(trim_clip(clip, "end", -500, 10)["duration"], 100)
+
+    def test_roll_moves_shared_boundary(self):
+        first = self.clip("a", 0, 1000)
+        second = self.clip("b", 1000, 1000)
+        rolled_a, rolled_b = roll_edit(first, second, 100, 10)
+        self.assertEqual(rolled_a["duration"], 1100)
+        self.assertEqual(rolled_a["out_point_ms"], 1100)
+        self.assertEqual(rolled_b["start"], 1100)
+        self.assertEqual(rolled_b["in_point_ms"], 100)
+        self.assertEqual(rolled_b["duration"], 900)
+
+    def test_roll_clamps_at_minimum_duration(self):
+        first = self.clip("a", 0, 100)
+        second = self.clip("b", 100, 100)
+        rolled_a, rolled_b = roll_edit(first, second, -500, 10)
+        self.assertEqual(rolled_a["duration"], 100)
+        self.assertEqual(rolled_b["duration"], 100)
+
+    def test_slip_keeps_timeline_position(self):
+        clip = self.clip("a", 500, 1000, speed=1.0)
+        slipped = slip_edit(clip, -100, 10)
+        self.assertEqual(slipped["start"], 500)
+        self.assertEqual(slipped["duration"], 1000)
+        self.assertEqual(slipped["in_point_ms"], 0)
+        self.assertEqual(slipped["out_point_ms"], 1000)
+        forward = slip_edit(clip, 100, 10)
+        self.assertEqual(forward["in_point_ms"], 100)
+        self.assertEqual(forward["out_point_ms"], 1100)
+
+    def test_slide_moves_neighbours_on_same_track_only(self):
+        clip = self.clip("a", 1000, 1000)
+        peer = self.clip("b", 2000, 1000)
+        other_track = self.clip("c", 2000, 1000, track=1)
+        moved, updates = slide_edit(clip, [peer, other_track], 100, 10)
+        self.assertEqual(moved["start"], 1100)
+        self.assertEqual(dict(updates), {"b": 2100})
+        self.assertNotIn("c", dict(updates))
+
+    def test_duplicate_preserves_effects_and_gives_fresh_id(self):
+        first = self.clip("a", 0, 1000)
+        second = self.clip("b", 1000, 1000)
+        copies = duplicate_clips([first, second], ["a"])
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0]["id"], "a_copy")
+        self.assertEqual(copies[0]["start"], 1000)
+        self.assertEqual(copies[0]["grade"], {"brightness": 0.2})
+
+    def test_multi_move_rejects_collision_and_preserves_effects(self):
+        first = self.clip("a", 0, 1000)
+        second = self.clip("b", 1000, 1000)
+        plan = move_clips([first, second], ["b"], -100, 10)
+        self.assertIsNone(plan)
+        plan = move_clips([first, second], ["b"], 100, 10)
+        self.assertEqual(plan, [("b", 1100, 0)])
+        self.assertEqual(second["grade"], {"brightness": 0.2})
+
+    def test_ripple_delete_across_multiple_clips(self):
+        first = self.clip("a", 0, 1000)
+        second = self.clip("b", 1000, 1000)
+        third = self.clip("c", 2000, 1000)
+        target, shifts = ripple_delete_plan([first, second, third], "b")
+        self.assertIsNotNone(target)
+        remaining = apply_ripple_plan([first, second, third], "b", shifts)
+        self.assertEqual([c["id"] for c in remaining], ["a", "c"])
+        self.assertEqual(remaining[1]["start"], 1000)
 
 
 class TestCoreOverlapRules(unittest.TestCase):

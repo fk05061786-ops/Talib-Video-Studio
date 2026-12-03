@@ -32,6 +32,10 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
+from src.core.timeline_ops import frame_from_ms, ms_from_frame
+from src.core.timecode import format_timecode
+from src.ui.preview_engine import FrameDisplayWidget
+
 
 class VideoPlayerWidget(QWidget):
     """Video player widget with playback controls, timeline, and trim functionality.
@@ -47,13 +51,17 @@ class VideoPlayerWidget(QWidget):
         self._media_player: Optional[QMediaPlayer] = None
         self._video_widget: Optional[QVideoWidget] = None
         self._setup_ui()
-        self._setup_signals()
         self._setup_player()
+        self._setup_signals()
         self._trim_in = 0
         self._trim_out = 0
         self._trim_status = "No trim"
         self._media_path: Optional[Path] = None
         self._is_playing = False
+        self._preview_engine = None
+        self._preview_active = False
+        self._preview_position_ms = 0
+        self._preview_fps = 30.0
 
     # ------------------------------------------------------------------
     # UI construction
@@ -86,9 +94,37 @@ class VideoPlayerWidget(QWidget):
         self.stop_btn.setObjectName("stop_btn")
         self.stop_btn.clicked.connect(self._stop)
 
-        top_controls.addWidget(self.play_btn)
-        top_controls.addWidget(self.pause_btn)
-        top_controls.addWidget(self.stop_btn)
+        self.prev_frame_btn = QPushButton("◀|")
+        self.prev_frame_btn.setObjectName("prev_frame_btn")
+        self.prev_frame_btn.setToolTip("Previous frame")
+        self.prev_frame_btn.clicked.connect(lambda: self._step_frame(-1))
+        self.next_frame_btn = QPushButton("|▶")
+        self.next_frame_btn.setObjectName("next_frame_btn")
+        self.next_frame_btn.setToolTip("Next frame")
+        self.next_frame_btn.clicked.connect(lambda: self._step_frame(1))
+        self.fullscreen_btn = QPushButton("Fullscreen")
+        self.fullscreen_btn.setObjectName("fullscreen_btn")
+        self.fullscreen_btn.setToolTip("Toggle fullscreen monitor")
+        self.fullscreen_btn.setCheckable(True)
+        self.fullscreen_btn.toggled.connect(self._toggle_fullscreen)
+
+        for button in (
+            self.prev_frame_btn,
+            self.play_btn,
+            self.pause_btn,
+            self.stop_btn,
+            self.next_frame_btn,
+        ):
+            button.setFixedHeight(26)
+            top_controls.addWidget(button)
+        top_controls.addStretch()
+        self.monitor_timecode = QLabel("00:00:00:00")
+        self.monitor_timecode.setObjectName("timecode-display")
+        self.monitor_timecode.setToolTip("Program Monitor timecode")
+        top_controls.addWidget(self.monitor_timecode)
+        top_controls.addWidget(self.fullscreen_btn)
+        for button in (self.play_btn, self.pause_btn, self.stop_btn):
+            button.setToolTip(button.text())
         main_layout.addLayout(top_controls)
 
         # Middle: Video widget + timeline slider
@@ -97,6 +133,10 @@ class VideoPlayerWidget(QWidget):
         self._video_widget.setObjectName("video_widget")
         self._video_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         middle_layout.addWidget(self._video_widget)
+
+        self._preview_widget = FrameDisplayWidget()
+        self._preview_widget.setVisible(False)
+        middle_layout.addWidget(self._preview_widget)
 
         self._timeline_slider = QSlider(Qt.Horizontal)
         self._timeline_slider.setObjectName("timeline_slider")
@@ -123,12 +163,12 @@ class VideoPlayerWidget(QWidget):
 
         self._set_in_btn = QPushButton("Set In")
         self._set_in_btn.setObjectName("set_in_btn")
-        self._set_in_btn.clicked.connect(self._set_trim_in)
+        self._set_in_btn.clicked.connect(self.set_trim_in)
         bottom_layout.addWidget(self._set_in_btn)
 
         self._set_out_btn = QPushButton("Set Out")
         self._set_out_btn.setObjectName("set_out_btn")
-        self._set_out_btn.clicked.connect(self._set_trim_out)
+        self._set_out_btn.clicked.connect(self.set_trim_out)
         bottom_layout.addWidget(self._set_out_btn)
 
         main_layout.addLayout(bottom_layout)
@@ -162,6 +202,49 @@ class VideoPlayerWidget(QWidget):
     # Public API
     # ------------------------------------------------------------------
 
+    def set_preview_engine(self, engine) -> None:
+        """Attach the timeline preview engine owned by the main window."""
+        self._preview_engine = engine
+        if engine is not None:
+            self._preview_fps = float(getattr(engine, "fps", 30.0) or 30.0)
+            engine.position_changed.connect(self._on_preview_position)
+
+    def set_preview_active(self, active: bool) -> None:
+        """Switch the video surface between timeline preview and source media."""
+        self._preview_active = bool(active)
+        if self._preview_active and self._media_player is not None:
+            self._media_player.pause()
+        self._video_widget.setVisible(not self._preview_active)
+        self._preview_widget.setVisible(self._preview_active)
+
+    def show_preview_frame(self, image) -> None:
+        """Display a decoded timeline frame in the Program Monitor."""
+        self.set_preview_active(True)
+        self._preview_widget.set_frame(image)
+
+    def clear_preview(self) -> None:
+        """Return the Program Monitor to source-media playback."""
+        self.set_preview_active(False)
+        self._preview_widget.clear()
+
+    def seek_to(self, position_ms: int) -> None:
+        """Seek the program monitor without echoing back to the timeline."""
+        position = max(0, int(position_ms))
+        if self._preview_engine is not None and self._preview_active:
+            self._preview_position_ms = position
+            self._preview_engine.seek(
+                frame_from_ms(position, self._preview_engine.fps)
+            )
+            self._timeline_slider.blockSignals(True)
+            self._timeline_slider.setValue(position)
+            self._timeline_slider.blockSignals(False)
+            return
+        self._media_player.setPosition(position)
+        self._timeline_slider.blockSignals(True)
+        self._timeline_slider.setValue(min(position, self._timeline_slider.maximum()))
+        self._timeline_slider.blockSignals(False)
+        self._update_time_labels()
+
     def load_media(self, path: Path) -> None:
         """Load media file into the player.
 
@@ -171,6 +254,7 @@ class VideoPlayerWidget(QWidget):
             Path to the media file.
         """
         self._media_path = path
+        self.set_preview_active(False)
         self._media_player.setSource(QUrl.fromLocalFile(str(path)))
         self._media_player.play()
         self._is_playing = True
@@ -216,8 +300,46 @@ class VideoPlayerWidget(QWidget):
     # Playback control helpers
     # ------------------------------------------------------------------
 
+    def _step_frame(self, delta: int) -> None:
+        """Step one frame in the active monitor."""
+        if self._preview_engine is not None and self._preview_active:
+            frame = frame_from_ms(self._preview_position_ms, self._preview_fps)
+            self._preview_engine.seek(max(0, frame + delta))
+            return
+        frame = frame_from_ms(self._media_player.position(), self._preview_fps)
+        self._media_player.setPosition(ms_from_frame(frame + delta, self._preview_fps))
+
+    def _toggle_fullscreen(self, enabled: bool) -> None:
+        target = (
+            self._preview_widget
+            if self._preview_active
+            else self._video_widget
+        )
+        if target is None:
+            return
+        # QWidget.setFullScreen is a protected slot; use the public show* API.
+        if enabled:
+            target.showFullScreen()
+        else:
+            target.showNormal()
+
+    def _on_preview_position(self, position_ms: int) -> None:
+        """Keep the monitor timecode aligned with the preview engine."""
+        if self._preview_engine is not None:
+            self._preview_fps = float(
+                getattr(self._preview_engine, "fps", self._preview_fps)
+            )
+        self._preview_position_ms = int(position_ms)
+        self._update_time_labels()
+
     def _toggle_play(self) -> None:
         """Toggle playback."""
+        if self._preview_engine is not None and self._preview_active:
+            if self._preview_engine.is_playing:
+                self._preview_engine.pause()
+            else:
+                self._preview_engine.play()
+            return
         current_state = (
             self._media_player.playbackState()
             if hasattr(self._media_player, "playbackState")
@@ -230,10 +352,16 @@ class VideoPlayerWidget(QWidget):
 
     def _toggle_pause(self) -> None:
         """Pause playback."""
+        if self._preview_engine is not None and self._preview_active:
+            self._preview_engine.pause()
+            return
         self._media_player.pause()
 
     def _stop(self) -> None:
         """Stop playback and reset player."""
+        if self._preview_engine is not None and self._preview_active:
+            self._preview_engine.stop()
+            return
         self._media_player.stop()
         self._is_playing = False
         self._update_time_labels()
@@ -254,7 +382,10 @@ class VideoPlayerWidget(QWidget):
 
     def _update_time_labels(self) -> None:
         """Update current/total time labels."""
-        position = self._media_player.position()
+        if self._preview_engine is not None and self._preview_active:
+            position = self._preview_position_ms
+        else:
+            position = self._media_player.position()
         duration = self._media_player.duration()
 
         current_time = QTime(0, 0).addMSecs(position)
@@ -262,6 +393,7 @@ class VideoPlayerWidget(QWidget):
 
         self._current_time.setText(current_time.toString("mm:ss"))
         self._total_time.setText(total_time.toString("mm:ss"))
+        self.monitor_timecode.setText(format_timecode(position, self._preview_fps))
 
     def _update_slider_range(self, duration: int) -> None:
         """Update the timeline slider range."""

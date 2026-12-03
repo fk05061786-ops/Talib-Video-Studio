@@ -71,6 +71,34 @@ def make_transition(
     return Transition(kind, duration, get_id(first), get_id(second), get_track(first))
 
 
+def transition_fade_map(
+    transitions: Optional[Sequence[Dict[str, Any]]],
+) -> Dict[str, tuple[int, int]]:
+    """Return ``{clip_id: (fade_in_ms, fade_out_ms)}`` for crossfades.
+
+    A transition fades the target clip in and the source clip out over the
+    same duration, so the picture and the audio of a transition can share one
+    source of truth.
+    """
+    fades: Dict[str, tuple[int, int]] = {}
+    for transition in transitions or ():
+        kind = str(transition.get("kind", "crossfade"))
+        if kind not in ("crossfade", "dissolve"):
+            continue
+        duration = max(0, int(transition.get("duration_ms", 0)))
+        if duration <= 0:
+            continue
+        source = str(transition.get("from_id", ""))
+        target = str(transition.get("to_id", ""))
+        if source:
+            fade_in, fade_out = fades.get(source, (0, 0))
+            fades[source] = (fade_in, max(fade_out, duration))
+        if target:
+            fade_in, fade_out = fades.get(target, (0, 0))
+            fades[target] = (max(fade_in, duration), fade_out)
+    return fades
+
+
 def xfade_offsets(
     duration_ms: Sequence[int], transition_ms: Sequence[int]
 ) -> List[float]:

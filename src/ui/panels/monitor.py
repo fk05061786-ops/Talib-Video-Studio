@@ -25,6 +25,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from src.ui.panels.base_panel import BasePanel
 from src.core.media import get_media_info
 from src.core.timecode import format_timecode, step_position
+from src.ui.colors import expand
 
 NO_TIMECODE = "--:--:--:--"
 
@@ -42,7 +43,12 @@ class MonitorPanel(BasePanel):
     playhead_position = Signal(int)
     monitor_switched = Signal(str)
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        mode: Optional[str] = None,
+    ):
+        self._locked_mode = mode if mode in ("source", "program") else None
         self._source_player: Optional[QMediaPlayer] = None
         self._program_player: Optional[QMediaPlayer] = None
         self._video_widget: Optional[QVideoWidget] = None
@@ -70,7 +76,7 @@ class MonitorPanel(BasePanel):
         header_layout = QHBoxLayout()
         header = QLabel("Monitor")
         header.setObjectName("panel-title")
-        header.setStyleSheet("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);")
+        header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         header_layout.addWidget(header)
         header_layout.addStretch(1)
 
@@ -100,14 +106,12 @@ class MonitorPanel(BasePanel):
         # Source monitor
         self._source_frame = QFrame()
         self._source_frame.setObjectName("panel-container")
-        self._source_frame.setStyleSheet(
-            "background-color: var(--bg-dark); border: 2px solid #4a90e2;"
-        )
+        self._source_frame.setStyleSheet(expand("background-color: var(--bg-dark); border: 2px solid #4a90e2;"))
         source_layout = QVBoxLayout(self._source_frame)
         source_layout.setContentsMargins(4, 4, 4, 4)
         self._source_label = QLabel("Source Monitor")
         self._source_label.setAlignment(Qt.AlignCenter)
-        self._source_label.setStyleSheet("color: var(--text-secondary); font-size: 12px;")
+        self._source_label.setStyleSheet(expand("color: var(--text-secondary); font-size: 12px;"))
         source_layout.addWidget(self._source_label)
         self._source_video = QVideoWidget()
         self._source_video.setMinimumHeight(160)
@@ -118,14 +122,12 @@ class MonitorPanel(BasePanel):
         # Program monitor
         self._program_frame = QFrame()
         self._program_frame.setObjectName("panel-container")
-        self._program_frame.setStyleSheet(
-            "background-color: var(--bg-dark); border: 2px solid #333;"
-        )
+        self._program_frame.setStyleSheet(expand("background-color: var(--bg-dark); border: 2px solid #333;"))
         program_layout = QVBoxLayout(self._program_frame)
         program_layout.setContentsMargins(4, 4, 4, 4)
         self._program_label = QLabel("Program Monitor")
         self._program_label.setAlignment(Qt.AlignCenter)
-        self._program_label.setStyleSheet("color: var(--text-secondary); font-size: 12px;")
+        self._program_label.setStyleSheet(expand("color: var(--text-secondary); font-size: 12px;"))
         program_layout.addWidget(self._program_label)
         self._program_video = QVideoWidget()
         self._program_video.setMinimumHeight(160)
@@ -134,13 +136,19 @@ class MonitorPanel(BasePanel):
         split_layout.addWidget(self._program_frame, 1)
 
         main_layout.addWidget(split_container, 2)
+        if self._locked_mode == "source":
+            self._source_tab_btn.setVisible(False)
+            self._program_tab_btn.setVisible(False)
+            self._program_frame.setVisible(False)
+        elif self._locked_mode == "program":
+            self._source_tab_btn.setVisible(False)
+            self._program_tab_btn.setVisible(False)
+            self._source_frame.setVisible(False)
 
         # Controls area
         controls_frame = QFrame()
         controls_frame.setObjectName("panel-container")
-        controls_frame.setStyleSheet(
-            "background-color: var(--bg-mid); border: 1px solid var(--border-dark);"
-        )
+        controls_frame.setStyleSheet(expand("background-color: var(--bg-mid); border: 1px solid var(--border-dark);"))
         controls_layout = QVBoxLayout(controls_frame)
         controls_layout.setContentsMargins(8, 8, 8, 8)
 
@@ -148,15 +156,13 @@ class MonitorPanel(BasePanel):
         time_layout = QHBoxLayout()
         self._timecode_label = QLabel("00:00:00:00")
         self._timecode_label.setObjectName("timecode-display")
-        self._timecode_label.setStyleSheet(
-            "background-color: var(--timecode-bg); border: 1px solid var(--border-dark); "
+        self._timecode_label.setStyleSheet(expand("background-color: var(--timecode-bg); border: 1px solid var(--border-dark); "
             "color: var(--timecode-fg); font-family: 'Courier New', 'Courier', monospace; "
-            "font-size: 14px; padding: 4px 8px; border-radius: 4px;"
-        )
+            "font-size: 14px; padding: 4px 8px; border-radius: 4px;"))
         time_layout.addWidget(self._timecode_label)
         self._in_out_label = QLabel(f"In: {NO_TIMECODE}   Out: {NO_TIMECODE}")
         self._in_out_label.setObjectName("in-out-display")
-        self._in_out_label.setStyleSheet("color: var(--text-secondary); font-size: 11px;")
+        self._in_out_label.setStyleSheet(expand("color: var(--text-secondary); font-size: 11px;"))
         time_layout.addWidget(self._in_out_label)
         time_layout.addStretch(1)
         controls_layout.addLayout(time_layout)
@@ -167,14 +173,12 @@ class MonitorPanel(BasePanel):
         self._scrubber.setTickPosition(QSlider.TicksBelow)
         self._scrubber.setTickInterval(1000)
         self._scrubber.valueChanged.connect(self._on_scrub)
-        self._scrubber.setStyleSheet(
-            "QSlider::groove:horizontal { height: 6px; background-color: var(--bg-light); "
+        self._scrubber.setStyleSheet(expand("QSlider::groove:horizontal { height: 6px; background-color: var(--bg-light); "
             "border: 1px solid var(--border-mid); margin: 8px 0; } "
             "QSlider::handle:horizontal { width: 16px; height: 16px; "
             "background-color: var(--accent-blue); border: 2px solid var(--bg-mid); "
             "margin: -6px 0; border-radius: 50%; } "
-            "QSlider::handle:horizontal:hover { background-color: #5d9cec; }"
-        )
+            "QSlider::handle:horizontal:hover { background-color: #5d9cec; }"))
         controls_layout.addWidget(self._scrubber)
 
         # Trim controls
@@ -204,6 +208,14 @@ class MonitorPanel(BasePanel):
         self._stop_btn.clicked.connect(self._stop)
         self._step_fwd_btn = QPushButton("Frame >")
         self._step_fwd_btn.clicked.connect(lambda: self.step_frame(1))
+        for button, tip in (
+            (self._step_back_btn, "Step one frame backward"),
+            (self._play_btn, "Play"),
+            (self._pause_btn, "Pause"),
+            (self._stop_btn, "Stop"),
+            (self._step_fwd_btn, "Step one frame forward"),
+        ):
+            button.setToolTip(tip)
         play_layout.addWidget(self._step_back_btn)
         play_layout.addWidget(self._play_btn)
         play_layout.addWidget(self._pause_btn)
@@ -218,10 +230,8 @@ class MonitorPanel(BasePanel):
         """Create a timecode overlay as a child of a video widget."""
         overlay = QLabel(video_widget)
         overlay.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        overlay.setStyleSheet(
-            "color: #e0e0e0; background-color: rgba(0, 0, 0, 140); "
-            "font-family: 'Courier New', monospace; font-size: 10px; padding: 2px;"
-        )
+        overlay.setStyleSheet(expand("color: #e0e0e0; background-color: rgba(0, 0, 0, 140); "
+            "font-family: 'Courier New', monospace; font-size: 10px; padding: 2px;"))
         overlay.setText(f"{title}\n{NO_TIMECODE}")
         overlay.setGeometry(4, 4, max(0, video_widget.width() - 8), 56)
         overlay.raise_()
@@ -269,6 +279,8 @@ class MonitorPanel(BasePanel):
                 player.stateChanged.connect(
                     lambda state, p=player: self._on_player_state(p, state)
                 )
+        if self._locked_mode:
+            self.set_active_monitor(self._locked_mode)
 
     # ------------------------------------------------------------------
     # Source / Program switching
@@ -281,6 +293,8 @@ class MonitorPanel(BasePanel):
     def set_active_monitor(self, which: str) -> None:
         """Switch the active monitor between ``"source"`` and ``"program"``."""
         if which not in ("source", "program"):
+            return
+        if self._locked_mode and which != self._locked_mode:
             return
         self._active_monitor = which
         self._source_tab_btn.setChecked(which == "source")
@@ -296,9 +310,7 @@ class MonitorPanel(BasePanel):
             (self._program_frame, which == "program"),
         ):
             border = "#4a90e2" if is_active else "#333"
-            frame.setStyleSheet(
-                f"background-color: var(--bg-dark); border: 2px solid {border};"
-            )
+            frame.setStyleSheet(expand(f"background-color: var(--bg-dark); border: 2px solid {border};"))
 
         if active is not None:
             self._set_scrubber(maximum=max(0, active.duration()), value=active.position())

@@ -7,13 +7,20 @@ The heavy work runs in a ``QThread`` so the GUI stays responsive.
 
 from __future__ import annotations
 
-import subprocess
+import math
 from pathlib import Path
-from typing import List, Tuple, Optional, Any, Dict
+from typing import Callable, List, Optional, Any, Dict, Tuple
 
 from PySide6.QtCore import QThread, Signal
 
-from src.core.text_styles import TextStyle, build_drawtext, style_from_dict
+from src.core.text_styles import (
+    TextStyle,
+    build_drawtext,
+    escape_drawtext,
+    strip_fontweight,
+    style_from_dict,
+)
+from src.core.sequence_renderer import _atempo_filters
 from src.core.transitions import xfade_offsets
 from src.core.grading import build_grade_filter, merge_grade, normalize_grade
 from src.core.chroma import build_chroma_filter
@@ -24,9 +31,63 @@ from src.core.audio_mixer import (
 )
 from src.core.export_helpers import write_sidecars
 from src.core.export_validation import validate_export_request
+from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
+from src.core.ffmpeg_runner import (  # noqa: F401 - re-exported for callers
+    format_elapsed,
+    format_progress_status,
+    parse_ffmpeg_duration,
+    parse_ffmpeg_progress,
+    run_ffmpeg,
+)
+from src.core.render_presets import preset_to_export_settings
 from src.utils.packaging import resolve_binary
 
 _XFADE_KINDS = {"crossfade": "fade", "dissolve": "dissolve"}
+
+
+_EXPORT_KEYS = (
+    "resolution", "fps", "start_sec", "duration_sec", "speed", "volume",
+    "fade_in", "fade_out", "brightness", "contrast", "saturation", "opacity",
+    "scale", "text_overlay", "text_style", "grade", "chroma", "audio_mix",
+    "loudnorm", "subtitle_cues", "chapter_markers", "encoder_preset",
+    "video_bitrate", "audio_bitrate", "codec", "audio_codec", "crf",
+    "pixel_format", "audio_only",
+)
+
+_PRESET_KEYS = (
+    "video_bitrate", "audio_bitrate", "codec", "audio_codec", "crf",
+    "encoder_preset", "pixel_format", "audio_only",
+)
+
+
+def export_kwargs(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """Map an export settings dict to ``FFmpegExporter.export_video`` kwargs."""
+    kwargs = {key: settings[key] for key in _EXPORT_KEYS if key in settings}
+    preset = preset_to_export_settings(settings.get("preset")) if settings.get(
+        "preset"
+    ) else None
+    if preset is not None:
+        for key in _PRESET_KEYS:
+            if key not in preset:
+                continue
+            value = settings.get(key)
+            if value is None or value == "":
+                value = preset[key]
+            kwargs[key] = value
+    kwargs.setdefault("resolution", "1920x1080")
+    kwargs.setdefault("fps", 30)
+    return kwargs
+
+
+def _num(value: Any, default: float) -> float:
+    """Coerce to a finite float, returning *default* for invalid/NaN/inf."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    if result != result or result in (float("inf"), float("-inf")):
+        return default
+    return result
 
 
 class FFmpegExporter:
@@ -39,9 +100,13 @@ class FFmpegExporter:
         relies on the binary being in ``PATH``.
     """
 
-    def __init__(self, ffmpeg_bin: str = "ffmpeg") -> None:
+    def __init__(
+        self,
+        ffmpeg_bin: str = "ffmpeg",
+        config: Optional[Dict[str, str]] = None,
+    ) -> None:
         if str(ffmpeg_bin) in ("ffmpeg", "ffmpeg.exe"):
-            self.ffmpeg_bin = resolve_binary("ffmpeg") or str(ffmpeg_bin)
+            self.ffmpeg_bin = resolve_binary("ffmpeg", config) or str(ffmpeg_bin)
         else:
             self.ffmpeg_bin = str(ffmpeg_bin)
 
@@ -71,6 +136,14 @@ class FFmpegExporter:
         chroma: Optional[Any] = None,
         audio_mix: Optional[Any] = None,
         loudnorm: bool = False,
+        encoder_preset: Optional[str] = None,
+        video_bitrate: Optional[str] = None,
+        audio_bitrate: Optional[str] = None,
+        codec: Optional[str] = None,
+        audio_codec: Optional[str] = None,
+        crf: Optional[int] = None,
+        pixel_format: Optional[str] = None,
+        audio_only: bool = False,
     ) -> List[str]:
         """Construct the FFmpeg CLI argument list."""
         try:
@@ -78,14 +151,34 @@ class FFmpegExporter:
         except Exception:
             raise ValueError(f"Invalid resolution '{resolution}'")
 
+        # Reject non-finite numeric settings; fall back to safe defaults.
+        fps = _num(fps, 30)
+        speed = _num(speed, 1.0)
+        volume = _num(volume, 1.0)
+        brightness = _num(brightness, 0.0)
+        contrast = _num(contrast, 1.0)
+        saturation = _num(saturation, 1.0)
+        opacity = _num(opacity, 1.0)
+        scale = _num(scale, 1.0)
+        fade_in = max(0.0, _num(fade_in, 0.0))
+        fade_out = max(0.0, _num(fade_out, 0.0))
+        if start_sec is not None:
+            start_sec = _num(start_sec, 0.0)
+        if duration_sec is not None:
+            duration_sec = _num(duration_sec, 0.0)
+        if not math.isfinite(fps) or fps <= 0:
+            fps = 30.0
+        if speed <= 0:
+            speed = 1.0
+
         # Video filters
         v_filters = []
         # Audio filters
         a_filters = []
 
-        if speed != 1.0:
+        if speed != 1.0 and speed > 0:
             v_filters.append(f"setpts={1/speed}*PTS")
-            a_filters.append(f"atempo={speed}")
+            a_filters.extend(_atempo_filters(speed))
 
         if audio_mix is not None:
             mix_filter = build_audio_filter(
@@ -146,9 +239,12 @@ class FFmpegExporter:
                 else text_style
             )
             if isinstance(style, TextStyle) and style.text:
-                v_filters.append(build_drawtext(style))
+                # FFmpeg drawtext does not accept fontweight; keep the style
+                # metadata but strip it from the executable filter chain.
+                drawtext = strip_fontweight(build_drawtext(style))
+                v_filters.append(drawtext)
         elif text_overlay:
-            v_filters.append(f"drawtext=text='{text_overlay}':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2")
+            v_filters.append(f"drawtext=text='{escape_drawtext(text_overlay)}':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2")
 
         # Final Scale/Pad to target resolution
         v_filters.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease")
@@ -164,16 +260,38 @@ class FFmpegExporter:
         if duration_sec is not None:
             cmd.extend(["-t", f"{duration_sec:.3f}"])
 
+        if audio_only:
+            cmd.append("-vn")
+            if a_filters:
+                cmd.extend(["-af", af])
+            cmd.extend([
+                "-c:a", audio_codec or "aac", "-b:a", audio_bitrate or "128k",
+                str(output_path),
+            ])
+            return cmd
+
         cmd.extend(["-vf", vf])
         if a_filters:
             cmd.extend(["-af", af])
 
+        video_codec = codec or "libx264"
+        cmd.extend(["-r", str(fps), "-c:v", video_codec])
+        if encoder_preset and video_codec in ("libx264", "libx265"):
+            cmd.extend(["-preset", encoder_preset])
+        if video_bitrate:
+            cmd.extend(["-b:v", video_bitrate])
+        elif crf is not None and video_codec in CRF_CODECS:
+            cmd.extend(["-crf", str(int(crf))])
+        elif video_codec in CRF_CODECS:
+            cmd.extend(["-crf", "23"])
+        # Non-CRF codecs (e.g. prores_ks, dnxhd) get no H.264/H.265 -crf.
         cmd.extend([
-            "-r", str(fps),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k",
-            str(output_path)
+            "-pix_fmt", pixel_format or "yuv420p",
+            "-c:a", audio_codec or "aac", "-b:a", audio_bitrate or "128k",
         ])
+        if Path(str(output_path)).suffix.lower() in (".mp4", ".mov", ".m4v"):
+            cmd.extend(["-movflags", "+faststart"])
+        cmd.append(str(output_path))
         return cmd
 
     def build_concat_command(
@@ -293,8 +411,19 @@ class FFmpegExporter:
         loudnorm: bool = False,
         subtitle_cues: Optional[Any] = None,
         chapter_markers: Optional[Any] = None,
+        encoder_preset: Optional[str] = None,
+        video_bitrate: Optional[str] = None,
+        audio_bitrate: Optional[str] = None,
+        codec: Optional[str] = None,
+        audio_codec: Optional[str] = None,
+        crf: Optional[int] = None,
+        pixel_format: Optional[str] = None,
+        audio_only: bool = False,
+        on_progress: Optional[Callable[[int, str], None]] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Tuple[bool, str]:
-        """Run FFmpeg to export the video."""
+        """Run FFmpeg to export the video, optionally reporting progress."""
+        output_path = Path(output_path)
         error = validate_export_request(input_path, output_path, self.ffmpeg_bin)
         if error is not None:
             return False, error
@@ -303,6 +432,7 @@ class FFmpegExporter:
         except Exception as exc:
             return False, f"Failed to create output directory: {exc}"
 
+        codec, encoder_note = resolve_encoder(self.ffmpeg_bin, codec)
         cmd = self.build_command(
             input_path,
             output_path,
@@ -325,38 +455,53 @@ class FFmpegExporter:
             chroma=chroma,
             audio_mix=audio_mix,
             loudnorm=loudnorm,
+            encoder_preset=encoder_preset,
+            video_bitrate=video_bitrate,
+            audio_bitrate=audio_bitrate,
+            codec=codec,
+            audio_codec=audio_codec,
+            crf=crf,
+            pixel_format=pixel_format,
+            audio_only=audio_only,
         )
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except FileNotFoundError:
-            return False, f"FFmpeg binary not found: '{self.ffmpeg_bin}'."
-        except Exception as exc:
-            return False, f"Unexpected error: {exc}"
 
-        if result.returncode == 0:
-            try:
-                sidecars = write_sidecars(
-                    output_path, subtitle_cues, chapter_markers
-                )
-            except OSError as exc:
-                return False, f"Export rendered but sidecar write failed: {exc}"
-            message = "Export completed successfully."
-            if sidecars:
-                message += " Sidecars: " + ", ".join(path.name for path in sidecars)
-            return True, message
-        else:
-            return False, result.stderr.strip() or "FFmpeg reported an error."
+        def report(progress) -> None:
+            if on_progress is None:
+                return
+            on_progress(progress.percent, format_progress_status(progress))
+
+        result = run_ffmpeg(
+            cmd,
+            output_path,
+            total_sec=duration_sec or 0.0,
+            on_progress=report,
+            should_cancel=should_cancel,
+            success_message="Export completed successfully.",
+        )
+        if not result.ok:
+            return False, result.message
+
+        message = result.message
+        if encoder_note:
+            message += " " + encoder_note
+        try:
+            sidecars = write_sidecars(
+                output_path, subtitle_cues, chapter_markers
+            )
+        except OSError as exc:
+            return False, f"Export rendered but sidecar write failed: {exc}"
+        if sidecars:
+            message += " Sidecars: " + ", ".join(path.name for path in sidecars)
+        message += f" Elapsed {format_elapsed(result.elapsed)}."
+        return True, message
 
 
 class ExportWorkerThread(QThread):
     """Runs FFmpeg export in a background thread."""
 
     finished_export = Signal(bool, str)
+    progress = Signal(int)
+    status = Signal(str)
 
     def __init__(
         self,
@@ -384,9 +529,12 @@ class ExportWorkerThread(QThread):
         loudnorm: bool = False,
         subtitle_cues: Optional[Any] = None,
         chapter_markers: Optional[Any] = None,
+        options: Optional[Dict[str, Any]] = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
+        self.options = dict(options or {})
+        self._cancelled = False
         self.exporter = exporter
         self.input_path = input_path
         self.output_path = output_path
@@ -412,30 +560,111 @@ class ExportWorkerThread(QThread):
         self.subtitle_cues = subtitle_cues
         self.chapter_markers = chapter_markers
 
+    def cancel(self) -> None:
+        """Request cooperative cancellation of the running FFmpeg process."""
+        self._cancelled = True
+        self.status.emit("Cancelling export...")
+
     def run(self) -> None:
-        success, message = self.exporter.export_video(
-            self.input_path,
-            self.output_path,
-            resolution=self.resolution,
-            fps=self.fps,
-            start_sec=self.start_sec,
-            duration_sec=self.duration_sec,
-            speed=self.speed,
-            volume=self.volume,
-            fade_in=self.fade_in,
-            fade_out=self.fade_out,
-            brightness=self.brightness,
-            contrast=self.contrast,
-            saturation=self.saturation,
-            opacity=self.opacity,
-            scale=self.scale,
-            text_overlay=self.text_overlay,
-            text_style=self.text_style,
-            grade=self.grade,
-            chroma=self.chroma,
-            audio_mix=self.audio_mix,
-            loudnorm=self.loudnorm,
-            subtitle_cues=self.subtitle_cues,
-            chapter_markers=self.chapter_markers,
-        )
+        params: Dict[str, Any] = {
+            "resolution": self.resolution,
+            "fps": self.fps,
+            "start_sec": self.start_sec,
+            "duration_sec": self.duration_sec,
+            "speed": self.speed,
+            "volume": self.volume,
+            "fade_in": self.fade_in,
+            "fade_out": self.fade_out,
+            "brightness": self.brightness,
+            "contrast": self.contrast,
+            "saturation": self.saturation,
+            "opacity": self.opacity,
+            "scale": self.scale,
+            "text_overlay": self.text_overlay,
+            "text_style": self.text_style,
+            "grade": self.grade,
+            "chroma": self.chroma,
+            "audio_mix": self.audio_mix,
+            "loudnorm": self.loudnorm,
+            "subtitle_cues": self.subtitle_cues,
+            "chapter_markers": self.chapter_markers,
+        }
+        params.update(self.options)
+
+        def on_progress(percent: int, status: str) -> None:
+            self.progress.emit(percent)
+            self.status.emit(status[-160:])
+
+        try:
+            success, message = self.exporter.export_video(
+                self.input_path,
+                self.output_path,
+                on_progress=on_progress,
+                should_cancel=lambda: self._cancelled,
+                **params,
+            )
+        except Exception as exc:  # never let a worker die silently
+            success, message = False, f"Unexpected export error: {exc}"
+        self.finished_export.emit(success, message)
+
+class SequenceRenderWorker(QThread):
+    """Render a whole timeline in the background without blocking the GUI."""
+
+    finished_export = Signal(bool, str)
+    progress = Signal(int)
+    status = Signal(str)
+
+    def __init__(
+        self,
+        renderer: Any,
+        clips: List[Dict[str, Any]],
+        output: Path,
+        fps: float = 30,
+        resolution: str = "1920x1080",
+        transitions: Optional[List[Dict[str, Any]]] = None,
+        muted_tracks: Optional[List[int]] = None,
+        defaults: Optional[Dict[str, Any]] = None,
+        track_types: Optional[Dict[int, str]] = None,
+        options: Optional[Dict[str, Any]] = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.renderer = renderer
+        self.clips = clips
+        self.output = output
+        self.fps = fps
+        self.resolution = resolution
+        self.transitions = transitions or []
+        self.muted_tracks = muted_tracks or []
+        self.defaults = defaults or {}
+        self.track_types = track_types or {}
+        self.options = options or {}
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        """Request cooperative cancellation of the sequence render."""
+        self._cancelled = True
+        self.status.emit("Cancelling sequence render...")
+
+    def run(self) -> None:
+        def on_progress(percent: int, status: str) -> None:
+            self.progress.emit(percent)
+            self.status.emit(status[-160:])
+
+        try:
+            success, message = self.renderer.render(
+                self.clips,
+                self.output,
+                fps=self.fps,
+                resolution=self.resolution,
+                transitions=self.transitions,
+                muted_tracks=self.muted_tracks,
+                defaults=self.defaults,
+                track_types=self.track_types,
+                options=self.options,
+                on_progress=on_progress,
+                should_cancel=lambda: self._cancelled,
+            )
+        except Exception as exc:  # never leave the GUI waiting on a dead worker
+            success, message = False, f"Unexpected sequence render error: {exc}"
         self.finished_export.emit(success, message)

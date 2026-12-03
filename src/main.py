@@ -23,7 +23,8 @@ if _PROJECT_ROOT not in sys.path:
 
 from src.ui.main_window import MainWindow
 from src.app.startup import init_effect_registry
-from src.utils.packaging import bundle_dir, resolve_binary
+from src.utils.packaging import bundle_dir
+from src.utils.ffmpeg_manager import FFmpegManager
 
 logger = logging.getLogger(__name__)
 ENV_HUB_PATH = os.path.join(_PROJECT_ROOT, ".env.hub")
@@ -96,12 +97,22 @@ def main() -> None:
 
     config = dict(env_vars)
     config.setdefault("APP_NAME", "Talib Video Studio")
-    for kind in ("ffmpeg", "ffprobe"):
-        resolved = resolve_binary(kind, config)
-        if resolved:
-            key = f"{kind.upper()}_PATH"
-            config[key] = resolved
-            os.environ.setdefault(key, resolved)
+    from src import __version__ as _app_version
+
+    config.setdefault("APP_VERSION", _app_version)
+
+    manager = FFmpegManager(config=config)
+    status = manager.detect()
+    if status.ffmpeg.ok:
+        config["FFMPEG_PATH"] = status.ffmpeg.path
+        config["FFMPEG_VERSION"] = status.ffmpeg.version
+        os.environ.setdefault("FFMPEG_PATH", status.ffmpeg.path)
+    if status.ffprobe.ok:
+        config["FFPROBE_PATH"] = status.ffprobe.path
+        config["FFPROBE_VERSION"] = status.ffprobe.version
+        os.environ.setdefault("FFPROBE_PATH", status.ffprobe.path)
+    if not status.ok:
+        logger.warning("FFmpeg environment is not ready: %s", status.summary())
 
     try:
         registry = init_effect_registry(config, extra_dir=bundle_dir() / "effects")

@@ -255,25 +255,30 @@ class ExportSettingsDialog(QDialog):
             ``{"output_path": Path, "resolution": str, "fps": int,
             "trim_range_ms": tuple[int, int] | None}``.
         """
+        preset = preset_to_export_settings(
+            self._preset_labels.get(self._render_preset_combo.currentText())
+        )
+        container = str((preset or {}).get("container") or "mp4")
         out_path = Path(self._output_edit.text().strip() or str(
-            self._input_path.parent / f"{self._input_path.stem}_exported.mp4"
+            self._input_path.parent / f"{self._input_path.stem}_exported"
         ))
-        # Ensure .mp4 extension
-        if out_path.suffix.lower() != ".mp4":
-            out_path = out_path.with_suffix(".mp4")
+        if not out_path.suffix:
+            out_path = out_path.with_suffix(f".{container}")
         settings = {
             "output_path": out_path,
             "resolution": self._resolution_combo.currentText(),
             "fps": self._fps_spin.value(),
             "trim_range_ms": self._trim_range_ms,
         }
-        preset = preset_to_export_settings(
-            self._preset_labels.get(self._render_preset_combo.currentText())
-        )
         settings["preset"] = preset["preset"] if preset else "custom"
         if preset:
-            for key in ("video_bitrate", "audio_bitrate", "codec", "audio_codec"):
-                settings[key] = preset[key]
+            for key in (
+                "video_bitrate", "audio_bitrate", "codec", "audio_codec",
+                "crf", "encoder_preset", "container", "pixel_format",
+                "audio_only",
+            ):
+                if key in preset:
+                    settings[key] = preset[key]
         return settings
 
     # ------------------------------------------------------------------
@@ -284,11 +289,18 @@ class ExportSettingsDialog(QDialog):
         settings = preset_to_export_settings(self._preset_labels.get(label))
         if settings is None:
             return
-        resolution = settings["resolution"]
-        if self._resolution_combo.findText(resolution) < 0:
-            self._resolution_combo.addItem(resolution)
-        self._resolution_combo.setCurrentText(resolution)
-        self._fps_spin.setValue(settings["fps"])
+        resolution = settings.get("resolution")
+        if resolution:
+            if self._resolution_combo.findText(resolution) < 0:
+                self._resolution_combo.addItem(resolution)
+            self._resolution_combo.setCurrentText(resolution)
+        fps = settings.get("fps")
+        if fps:
+            self._fps_spin.setValue(int(fps))
+        container = str(settings.get("container") or "mp4")
+        current = Path(self._output_edit.text().strip())
+        if current.suffix.lower() in ("", ".mp4", ".m4a"):
+            self._output_edit.setText(str(current.with_suffix(f".{container}")))
 
     def _browse_output(self) -> None:
         """Open a save dialog for the output path."""
@@ -309,6 +321,115 @@ class ExportSettingsDialog(QDialog):
             QMessageBox.warning(self, "Missing output", "Please specify an output path.")
             return
         self.accept()
+
+
+# ------------------------------------------------------------------
+# FFmpegSettingsDialog
+# ------------------------------------------------------------------
+
+
+class FFmpegSettingsDialog(QDialog):
+    """Configure and verify the ffmpeg/ffprobe executables."""
+
+    def __init__(self, manager, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._manager = manager
+        self.setWindowTitle("Configure FFmpeg")
+        self.resize(560, 260)
+
+        layout = QVBoxLayout(self)
+        info = QLabel(
+            "FFmpeg is required for export. Paths may point to system binaries, "
+            "bundled binaries, or a PyInstaller bundle."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        ffmpeg_path, ffprobe_path = manager.configured_paths()
+        self._ffmpeg_edit = QLineEdit(ffmpeg_path or "")
+        self._ffmpeg_edit.setPlaceholderText("Path to ffmpeg / ffmpeg.exe")
+        self._ffprobe_edit = QLineEdit(ffprobe_path or "")
+        self._ffprobe_edit.setPlaceholderText("Path to ffprobe / ffprobe.exe")
+        layout.addLayout(self._path_row("ffmpeg", self._ffmpeg_edit, self._browse_ffmpeg))
+        layout.addLayout(self._path_row("ffprobe", self._ffprobe_edit, self._browse_ffprobe))
+
+        self._status = QLabel(manager.status_text())
+        self._status.setWordWrap(True)
+        self._status.setObjectName("ffmpeg-status")
+        layout.addWidget(self._status)
+
+        buttons = QHBoxLayout()
+        detect_btn = QPushButton("Verify")
+        detect_btn.clicked.connect(self._verify)
+        save_btn = QPushButton("Save")
+        save_btn.setObjectName("primary-action")
+        save_btn.clicked.connect(self._save)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        buttons.addWidget(detect_btn)
+        buttons.addStretch(1)
+        buttons.addWidget(save_btn)
+        buttons.addWidget(cancel_btn)
+        layout.addLayout(buttons)
+
+    @staticmethod
+    def _path_row(label: str, edit: QLineEdit, browse) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.addWidget(QLabel(f"{label}:"), 0)
+        row.addWidget(edit, 1)
+        button = QPushButton("Browse...")
+        button.clicked.connect(browse)
+        row.addWidget(button)
+        return row
+
+    def _browse(self, edit: QLineEdit) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select executable", "", "Executables (*);;All Files (*)"
+        )
+        if path:
+            edit.setText(path)
+
+    def _browse_ffmpeg(self) -> None:
+        self._browse(self._ffmpeg_edit)
+
+    def _browse_ffprobe(self) -> None:
+        self._browse(self._ffprobe_edit)
+
+    def _candidate_paths(self) -> tuple[Optional[str], Optional[str]]:
+        return (
+            self._ffmpeg_edit.text().strip() or None,
+            self._ffprobe_edit.text().strip() or None,
+        )
+
+    def _verify(self) -> None:
+        ffmpeg_path, ffprobe_path = self._candidate_paths()
+        status = self._manager.probe_candidates(ffmpeg_path, ffprobe_path)
+        self._status.setText(status.summary())
+
+    def _save(self) -> None:
+        ffmpeg_path, ffprobe_path = self._candidate_paths()
+        try:
+            status = self._manager.configure(ffmpeg_path, ffprobe_path, persist=True)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Settings Error", f"Could not save FFmpeg settings: {exc}"
+            )
+            return
+        self._status.setText(status.summary())
+        if not status.ok:
+            QMessageBox.warning(
+                self,
+                "FFmpeg Verification Failed",
+                "Settings were saved, but export will fail until both binaries "
+                "are valid:\n\n" + "\n".join(status.errors),
+            )
+        self.accept()
+
+
+def show_ffmpeg_settings(manager, parent=None) -> bool:
+    """Show the FFmpeg settings dialog; return True when settings were saved."""
+    dialog = FFmpegSettingsDialog(manager, parent)
+    return bool(dialog.exec())
 
 
 # ------------------------------------------------------------------

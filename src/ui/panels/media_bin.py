@@ -10,7 +10,9 @@ import os
 from pathlib import Path
 from typing import List, Dict, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtCore import QMimeData
+from PySide6.QtGui import QDrag
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 from src.ui.panels.base_panel import BasePanel
 from src.app.project import MediaClip
 from src.core.media import get_clip_thumbnail
+from src.ui.colors import expand
 
 
 class MediaBinPanel(BasePanel):
@@ -55,23 +58,25 @@ class MediaBinPanel(BasePanel):
         # Header - styled
         header = QLabel("Media Bin")
         header.setObjectName("panel-title")
-        header.setStyleSheet("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);")
+        header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         main_layout.addWidget(header)
 
         # Clip list
         self._clip_list = QListWidget()
         self._clip_list.setSelectionMode(QListWidget.SingleSelection)
+        self._clip_list.setDragEnabled(True)
         self._clip_list.itemClicked.connect(self._on_clip_clicked)
         self._clip_list.setMinimumHeight(200)
-        self._clip_list.setStyleSheet("background-color: var(--bg-light); border: 1px solid var(--border-mid);")
+        self._clip_list.setToolTip(
+            "Imported media. Drag a clip onto the timeline to add it."
+        )
+        self._clip_list.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-mid);"))
         main_layout.addWidget(self._clip_list)
 
         # Details panel
         self._details_frame = QFrame()
         self._details_frame.setObjectName("panel-container")
-        self._details_frame.setStyleSheet(
-            "background-color: var(--bg-light); border: 1px solid var(--border-dark);"
-        )
+        self._details_frame.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-dark);"))
         details_layout = QVBoxLayout(self._details_frame)
         details_layout.setContentsMargins(8, 8, 8, 8)
 
@@ -81,9 +86,9 @@ class MediaBinPanel(BasePanel):
         self._detail_thumbnail = QLabel()
         self._detail_thumbnail.setFixedSize(160, 90)
         self._detail_thumbnail.setScaledContents(True)
-        self._detail_thumbnail.setStyleSheet("background-color: var(--bg-dark); border: 1px solid var(--border-dark);")
+        self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
 
-        details_layout.addWidget(QLabel("Details:", styleSheet="font-weight: bold; color: var(--text-primary);"))
+        details_layout.addWidget(QLabel("Details:", styleSheet=expand("font-weight: bold; color: var(--text-primary);")))
         details_layout.addWidget(self._detail_name)
         details_layout.addWidget(self._detail_info)
         details_layout.addWidget(self._detail_thumbnail)
@@ -104,6 +109,7 @@ class MediaBinPanel(BasePanel):
         for clip in clips:
             item = QListWidgetItem(f"{clip.name} ({clip.format})")
             item.setData(Qt.UserRole, clip.id)
+            item.setFlags(item.flags() | Qt.ItemIsDragEnabled)
             self._clip_list.addItem(item)
         self._update_details()
 
@@ -117,6 +123,19 @@ class MediaBinPanel(BasePanel):
                 if clip.id == clip_id:
                     return clip
         return None
+
+    def startDrag(self, supportedActions) -> None:
+        """Drag the selected media path onto the timeline."""
+        selected = self.get_selected_clip()
+        if selected is None:
+            return
+        path = str(Path(selected.path).resolve())
+        mime = QMimeData()
+        mime.setData("application/x-talib-clip", path.encode("utf-8"))
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.CopyAction, Qt.CopyAction)
 
     def _on_clip_clicked(self, item: QListWidgetItem) -> None:
         """Handle clip selection.
@@ -136,7 +155,7 @@ class MediaBinPanel(BasePanel):
         if not clip:
             self._detail_name.setText("Select a clip to view details")
             self._detail_info.setText("")
-            self._detail_thumbnail.setStyleSheet("background-color: var(--bg-dark); border: 1px solid var(--border-dark);")
+            self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
             return
 
         self._detail_name.setText(f"{clip.name}")
@@ -154,7 +173,7 @@ class MediaBinPanel(BasePanel):
                 get_clip_thumbnail(str(thumbnail_path), self._detail_thumbnail.width(), self._detail_thumbnail.height())
             )
         else:
-            self._detail_thumbnail.setStyleSheet("background-color: var(--bg-dark); border: 1px solid var(--border-dark);")
+            self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
 
     def _get_thumbnail_path(self, clip: MediaClip) -> Optional[Path]:
         """Return cached thumbnail path or generate if needed.

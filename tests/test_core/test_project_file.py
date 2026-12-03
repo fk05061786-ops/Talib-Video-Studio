@@ -82,6 +82,61 @@ class TestProjectSerialization(unittest.TestCase):
             self.assertEqual(loaded.export_settings["input_path"], "media/clip.mp4")
             self.assertEqual(loaded.text_style["preset"], "lower_third")
 
+    def test_workspace_view_payload_round_trip(self):
+        doc = document()
+        doc.view = {
+            "zoom": 1.5,
+            "scroll_x": 120,
+            "track_height": 96,
+            "workspace": {
+                "docks": "ZGFja3N0YXRl",
+                "splitter": [600, 400],
+                "panels": {"media_bin_dock": True, "export_dock": False},
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "workspace.tvs"
+            ok, message = save_project(target, doc)
+            self.assertTrue(ok, message)
+            loaded, info = load_project(target)
+            self.assertIsNotNone(loaded, info)
+            self.assertEqual(loaded.view["zoom"], 1.5)
+            workspace = loaded.view["workspace"]
+            self.assertEqual(workspace["splitter"], [600, 400])
+            self.assertFalse(workspace["panels"]["export_dock"])
+
+    def test_markers_round_trip(self):
+        doc = document()
+        doc.timeline.markers = [
+            {
+                "time_ms": 1500,
+                "label": "Intro",
+                "duration_ms": 500,
+                "color": "#ff0000",
+                "notes": "opening",
+            },
+            {"time_ms": 3000, "label": "Outro"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "markers.tvs"
+            ok, message = save_project(target, doc)
+            self.assertTrue(ok, message)
+            loaded, info = load_project(target)
+            self.assertIsNotNone(loaded, info)
+            self.assertEqual(len(loaded.timeline.markers), 2)
+            self.assertEqual(loaded.timeline.markers[0]["label"], "Intro")
+            self.assertEqual(loaded.timeline.markers[0]["duration_ms"], 500)
+            self.assertEqual(loaded.timeline.markers[1]["time_ms"], 3000)
+            copy = loaded.timeline.copy()
+            copy.markers[0]["label"] = "Changed"
+            self.assertEqual(loaded.timeline.markers[0]["label"], "Intro")
+
+    def test_old_project_without_markers_loads(self):
+        payload = serialize_project(document())
+        payload["timeline"].pop("markers", None)
+        loaded = deserialize_project(payload)
+        self.assertEqual(loaded.timeline.markers, [])
+
     def test_suffix_and_parent_directories(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "nested" / "demo"

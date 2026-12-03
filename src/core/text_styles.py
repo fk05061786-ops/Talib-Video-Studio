@@ -105,6 +105,8 @@ def build_drawtext(style: TextStyle) -> str:
         f"y={y}",
     ]
     if style.bold:
+        # shortcut: FFmpeg drawtext has no fontweight option; stripped when
+        # building the command. Upgrade to a bold fontfile when required.
         parts.append("fontweight=bold")
     if style.outline > 0:
         parts.extend(
@@ -122,6 +124,19 @@ def build_drawtext(style: TextStyle) -> str:
             f"{max(0.0, style.end_sec):.3f})'"
         )
     return "drawtext=" + ":".join(parts)
+
+
+def strip_fontweight(filter_text: str) -> str:
+    """Remove the non-FFmpeg ``fontweight=bold`` token from a drawtext filter.
+
+    FFmpeg's drawtext has no ``fontweight`` option; ``build_drawtext`` emits
+    it as a marker for bold, which must be stripped before running FFmpeg.
+    """
+    return (
+        filter_text.replace(":fontweight=bold", "")
+        .replace("fontweight=bold:", "")
+        .replace("fontweight=bold", "")
+    )
 
 
 def style_from_dict(data: Dict[str, Any]) -> TextStyle:

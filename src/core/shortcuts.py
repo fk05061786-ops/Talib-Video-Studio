@@ -28,10 +28,32 @@ SHORTCUTS: tuple[ShortcutAction, ...] = (
     ShortcutAction("O", "set_out", "Set Out point"),
     ShortcutAction("U", "clear_trim", "Clear In/Out points"),
     ShortcutAction("S", "split", "Split / razor clip at playhead"),
+    ShortcutAction("Shift+R", "roll_edit", "Roll edit at selected boundary"),
+    ShortcutAction("Shift+S", "slip_edit", "Slip selected clip source"),
+    ShortcutAction("Shift+L", "slide_edit", "Slide selected clip"),
+    ShortcutAction("Ctrl+D", "duplicate", "Duplicate selected clips"),
     ShortcutAction("Delete", "delete", "Delete selected clip"),
     ShortcutAction("Shift+Delete", "ripple_delete", "Ripple delete selected clip"),
     ShortcutAction("V", "select_tool", "Select tool"),
     ShortcutAction("C", "razor_tool", "Razor tool"),
+    ShortcutAction("B", "razor_tool", "Razor tool"),
+    ShortcutAction("Ctrl+=", "zoom_in", "Zoom timeline in"),
+    ShortcutAction("Plus", "zoom_in", "Zoom timeline in"),
+    ShortcutAction("Ctrl+-", "zoom_out", "Zoom timeline out"),
+    ShortcutAction("Minus", "zoom_out", "Zoom timeline out"),
+    ShortcutAction("Ctrl+0", "zoom_fit", "Fit timeline to view"),
+    ShortcutAction("Home", "go_start", "Go to sequence start"),
+    ShortcutAction("End", "go_end", "Go to sequence end"),
+    ShortcutAction("Ctrl+A", "select_all", "Select all clips"),
+    ShortcutAction("Ctrl+Z", "undo", "Undo the last edit"),
+    ShortcutAction("Ctrl+Shift+Z", "redo", "Redo the last undone edit"),
+    ShortcutAction("Ctrl+C", "copy", "Copy selected clips"),
+    ShortcutAction("Ctrl+V", "paste", "Paste copied clips"),
+    ShortcutAction("M", "add_marker", "Add marker at playhead"),
+    ShortcutAction("Shift+M", "next_marker", "Go to next marker"),
+    ShortcutAction("Ctrl+M", "previous_marker", "Go to previous marker"),
+    ShortcutAction("N", "toggle_snap", "Toggle snapping"),
+    ShortcutAction("Shift+H", "toggle_track_visibility", "Toggle track visibility"),
 )
 
 _MODIFIER_ALIASES = {
@@ -60,7 +82,12 @@ _KEY_ALIASES = {
 
 def normalize_shortcut(sequence: str) -> str:
     """Return a canonical shortcut string (``Ctrl+Shift+S`` style)."""
-    pieces = [piece.strip() for piece in str(sequence).split("+") if piece.strip()]
+    raw = str(sequence).strip()
+    if raw in ("+", "plus"):
+        return "Plus"
+    if raw in ("-", "minus"):
+        return "Minus"
+    pieces = [piece.strip() for piece in raw.split("+") if piece.strip()]
     if not pieces:
         return ""
     modifiers = []

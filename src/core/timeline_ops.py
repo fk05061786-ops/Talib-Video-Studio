@@ -19,6 +19,63 @@ def clamp(value: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
+def frame_duration_ms(fps: float) -> float:
+    """Return the length of one frame in milliseconds."""
+    try:
+        rate = float(fps)
+    except (TypeError, ValueError):
+        rate = 30.0
+    return 1000.0 / rate if rate > 0 else 1000.0 / 30.0
+
+
+def frame_from_ms(position_ms: float, fps: float) -> int:
+    """Convert a timeline position to the nearest frame index."""
+    return max(0, int(round(float(position_ms) / frame_duration_ms(fps))))
+
+
+def ms_from_frame(frame: int, fps: float) -> int:
+    """Convert a frame index to a timeline position in milliseconds."""
+    return max(0, int(round(int(frame) * frame_duration_ms(fps))))
+
+
+def quantize_to_frame(position_ms: float, fps: float) -> int:
+    """Snap a position to the frame grid (frame-accurate seeking)."""
+    return ms_from_frame(frame_from_ms(position_ms, fps), fps)
+
+
+def snap_to_frame(position_ms: float, fps: float, threshold_ms: int = 0) -> int:
+    """Snap to frames when within *threshold_ms*, else keep the rounded ms."""
+    position = max(0, int(round(float(position_ms))))
+    frame_ms = quantize_to_frame(position, fps)
+    if threshold_ms > 0 and abs(frame_ms - position) > threshold_ms:
+        return position
+    return frame_ms
+
+
+def zoom_around(
+    center_ms: float, scale: float, factor: float, minimum: float, maximum: float
+) -> tuple[float, int]:
+    """Return ``(new_scale, left_ms)`` keeping *center_ms* under the cursor."""
+    current = max(minimum, min(maximum, float(scale)))
+    target = max(minimum, min(maximum, current * float(factor)))
+    if current <= 0 or target == current:
+        return target, max(0, int(center_ms))
+    left = float(center_ms) - float(center_ms) * current / target
+    return target, max(0, int(round(left)))
+
+
+def visible_time_range(
+    left_ms: float, viewport_width_px: float, scale: float, margin_px: float = 0.0
+) -> tuple[int, int]:
+    """Return the inclusive time window currently visible in a viewport."""
+    if scale <= 0 or viewport_width_px <= 0:
+        return max(0, int(left_ms)), max(0, int(left_ms))
+    margin_ms = max(0.0, float(margin_px)) / scale
+    start = max(0, int(float(left_ms) - margin_ms))
+    end = int(float(left_ms) + viewport_width_px / scale + margin_ms)
+    return start, max(start, end)
+
+
 def _value(clip: Any, *keys: str, default: Any = None) -> Any:
     """Read the first available key from a dict or dataclass-like clip."""
     if isinstance(clip, dict):
@@ -269,4 +326,202 @@ def apply_ripple_plan(
         if clip_id == item_id:
             continue
         result.append(_with_start(clip, updates[clip_id]) if clip_id in updates else clip)
+    return result
+
+
+def _updated(clip: Any, **changes: Any) -> Any:
+    """Return a copy of *clip* with selected fields replaced."""
+    if isinstance(clip, dict):
+        updated = dict(clip)
+        updated.update(changes)
+        return updated
+    return replace(clip, **changes)
+
+
+def _source_delta(clip: Any, timeline_delta_ms: int) -> int:
+    speed = _number(_value(clip, "speed", default=1.0), 1.0)
+    if speed <= 0:
+        speed = 1.0
+    return int(round(timeline_delta_ms * speed))
+
+
+def _number(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _frame_delta(delta_ms: int, fps: float) -> int:
+    frame = frame_duration_ms(fps)
+    return int(round(float(delta_ms) / frame)) * int(round(frame))
+
+
+def trim_clip(
+    clip: Any, edge: str, delta_ms: int, fps: float, min_frames: int = 1
+) -> Any:
+    """Trim *clip* while keeping its source in/out points frame-accurate."""
+    start = _start(clip)
+    duration = _duration(clip)
+    frame = max(1, int(round(frame_duration_ms(fps))))
+    minimum = max(1, int(min_frames)) * frame
+    new_start, new_duration = trim_bounds(
+        start, duration, edge, _frame_delta(delta_ms, fps), minimum
+    )
+    applied = (
+        new_start - start if edge == "start" else new_duration - duration
+    )
+    in_ms = int(_value(clip, "in_point_ms", "in", default=0))
+    out_ms = int(
+        _value(clip, "out_point_ms", "out", default=in_ms + duration)
+    )
+    source_shift = _source_delta(clip, applied)
+    if edge == "start":
+        in_ms = max(0, in_ms + source_shift)
+        out_ms = max(in_ms + 1, out_ms)
+    else:
+        out_ms = max(in_ms + 1, out_ms + source_shift)
+    return _updated(
+        clip,
+        start=new_start,
+        duration=new_duration,
+        in_point_ms=in_ms,
+        out_point_ms=out_ms,
+    )
+
+
+def roll_edit(
+    first: Any,
+    second: Any,
+    delta_ms: int,
+    fps: float,
+    min_frames: int = 1,
+) -> Optional[Tuple[Any, Any]]:
+    """Move the boundary between two adjacent clips without changing their sum."""
+    frame = max(1, int(round(frame_duration_ms(fps))))
+    delta = _frame_delta(delta_ms, fps)
+    first_duration = _duration(first)
+    second_duration = _duration(second)
+    minimum = max(1, int(min_frames)) * frame
+    delta = clamp(delta, minimum - first_duration, second_duration - minimum)
+    if delta == 0:
+        return first, second
+    first_in = int(_value(first, "in_point_ms", "in", default=0))
+    first_out = int(
+        _value(first, "out_point_ms", "out", default=first_in + first_duration)
+    )
+    second_in = int(_value(second, "in_point_ms", "in", default=0))
+    second_out = int(
+        _value(second, "out_point_ms", "out", default=second_in + second_duration)
+    )
+    updated_first = _updated(
+        first,
+        duration=first_duration + delta,
+        in_point_ms=first_in,
+        out_point_ms=first_out + _source_delta(first, delta),
+    )
+    updated_second = _updated(
+        second,
+        start=_start(second) + delta,
+        duration=second_duration - delta,
+        in_point_ms=second_in + _source_delta(second, delta),
+        out_point_ms=second_out,
+    )
+    return updated_first, updated_second
+
+
+def slip_edit(clip: Any, delta_ms: int, fps: float) -> Any:
+    """Shift source in/out points while keeping the timeline position fixed."""
+    in_ms = int(_value(clip, "in_point_ms", "in", default=0))
+    out_ms = int(
+        _value(clip, "out_point_ms", "out", default=in_ms + _duration(clip))
+    )
+    span = out_ms - in_ms
+    new_in = max(0, in_ms + _source_delta(clip, _frame_delta(delta_ms, fps)))
+    return _updated(clip, in_point_ms=new_in, out_point_ms=new_in + span)
+
+
+def slide_edit(
+    clip: Any,
+    peers: Sequence[Any],
+    delta_ms: int,
+    fps: float,
+) -> Tuple[Any, List[Tuple[str, int]]]:
+    """Move *clip* and shift same-track neighbours to keep them adjacent."""
+    delta = _frame_delta(delta_ms, fps)
+    if delta == 0:
+        return clip, []
+    start = _start(clip)
+    duration = _duration(clip)
+    new_start = max(0, start + delta)
+    applied = new_start - start
+    clip_id = _value(clip, "id", default=None)
+    track = _value(clip, "track_index", default=0)
+    updates: List[Tuple[str, int]] = []
+    if applied:
+        for peer in peers:
+            peer_id = _value(peer, "id", default=None)
+            if peer_id is None or peer_id == clip_id:
+                continue
+            if _value(peer, "track_index", default=0) != track:
+                continue
+            peer_start = _start(peer)
+            peer_end = peer_start + _duration(peer)
+            if applied > 0 and peer_start >= start + duration:
+                updates.append((peer_id, peer_start + applied))
+            elif applied < 0 and peer_end <= start:
+                updates.append((peer_id, peer_start + applied))
+    return _with_start(clip, new_start), updates
+
+
+def duplicate_clips(clips: Sequence[Any], ids: Sequence[str]) -> List[Any]:
+    """Copy selected clips, preserving all metadata, with fresh ids."""
+    selected = {str(item_id) for item_id in ids}
+    existing = {str(_value(clip, "id", default="")) for clip in clips}
+    copies: List[Any] = []
+    for clip in clips:
+        clip_id = str(_value(clip, "id", default=""))
+        if clip_id not in selected:
+            continue
+        duration = _duration(clip)
+        base = f"{clip_id}_copy"
+        new_id = base
+        counter = 1
+        while new_id in existing:
+            new_id = f"{base}_{counter}"
+            counter += 1
+        existing.add(new_id)
+        copies.append(_updated(clip, id=new_id, start=_start(clip) + duration))
+    return copies
+
+
+def move_clips(
+    clips: Sequence[Any],
+    ids: Sequence[str],
+    delta_ms: int,
+    fps: float,
+    target_track_delta: int = 0,
+    snap_points: Iterable[int] = (),
+    threshold_ms: int = 0,
+) -> Optional[List[Tuple[str, int, int]]]:
+    """Plan a collision-free multi-selection move preserving relative offsets."""
+    selected = {str(item_id) for item_id in ids}
+    chosen = [
+        clip for clip in clips if str(_value(clip, "id", default="")) in selected
+    ]
+    if not chosen:
+        return None
+    shift = snap_position(_frame_delta(delta_ms, fps), snap_points, threshold_ms)
+    others = [clip for clip in clips if clip not in chosen]
+    result: List[Tuple[str, int, int]] = []
+    for clip in chosen:
+        new_start = max(0, _start(clip) + shift)
+        new_track = _value(clip, "track_index", default=0) + target_track_delta
+        if new_track < 0 or overlapping_clip(
+            others, new_start, new_start + _duration(clip), track_index=new_track
+        ):
+            return None
+        result.append(
+            (str(_value(clip, "id", default="")), new_start, new_track)
+        )
     return result

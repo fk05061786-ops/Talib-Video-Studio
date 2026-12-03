@@ -28,6 +28,28 @@ class TestShortcutResolution(unittest.TestCase):
         self.assertEqual(resolve_shortcut("Shift+Delete").action_id, "ripple_delete")
         self.assertEqual(resolve_shortcut("i").action_id, "set_in")
 
+    def test_professional_editing_shortcuts(self):
+        expected = {
+            "B": "razor_tool",
+            "Ctrl+Z": "undo",
+            "Ctrl+Shift+Z": "redo",
+            "Ctrl+C": "copy",
+            "Ctrl+V": "paste",
+            "Shift+R": "roll_edit",
+            "Shift+S": "slip_edit",
+            "Shift+L": "slide_edit",
+            "Ctrl+D": "duplicate",
+            "+": "zoom_in",
+            "-": "zoom_out",
+            "M": "add_marker",
+            "Shift+M": "next_marker",
+            "Ctrl+M": "previous_marker",
+        }
+        for sequence, action_id in expected.items():
+            action = resolve_shortcut(sequence)
+            self.assertIsNotNone(action, sequence)
+            self.assertEqual(action.action_id, action_id, sequence)
+
     def test_resolve_unknown(self):
         self.assertIsNone(resolve_shortcut("F23"))
         self.assertIsNone(resolve_shortcut(""))

@@ -6,12 +6,121 @@ and clean safe output paths/filenames without any Qt dependency.
 
 from __future__ import annotations
 
+import math
 import re
+import threading
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
 
 from src.core.markers import Marker
+from src.core.render_presets import preset_output_suffix, preset_to_export_settings
 from src.core.subtitles import SubtitleCue, format_srt_time
+
+
+class ExportGuard:
+    """Keeps only one export running at a time.
+
+    The application exposes two export entry points (the export panel and
+    the main-window toolbar). Both share this guard so a second render can
+    never start while another one owns the FFmpeg processes.
+    """
+
+    def __init__(self) -> None:
+        self._active = False
+        self._lock = threading.RLock()
+
+    def acquire(self) -> bool:
+        """Claim the guard; return False when an export is already running."""
+        with self._lock:
+            if self._active:
+                return False
+            self._active = True
+            return True
+
+    def release(self) -> None:
+        """Release the guard so another export may start."""
+        with self._lock:
+            self._active = False
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._active
+
+
+EXPORT_GUARD = ExportGuard()
+
+_PRESET_SETTING_KEYS = (
+    "video_bitrate", "audio_bitrate", "codec", "audio_codec", "crf",
+    "encoder_preset", "pixel_format", "audio_only",
+)
+
+
+def sequence_render_geometry(
+    settings: dict, sequence: dict
+) -> tuple[str, float]:
+    """Return ``(resolution, fps)`` for a timeline render.
+
+    A concrete render preset defines the output geometry (a Shorts preset
+    renders vertically); without a preset the timeline keeps the project's
+    own resolution and frame rate. Fractional frame rates (29.97, 23.976,
+    59.94) are preserved; invalid values fall back to 30.
+    """
+    preset = preset_to_export_settings(str(settings.get("preset") or "")) or {}
+    resolution = str(
+        preset.get("resolution")
+        or sequence.get("resolution")
+        or settings.get("resolution")
+        or "1920x1080"
+    )
+    fps_raw = (
+        preset.get("fps")
+        or sequence.get("fps")
+        or settings.get("fps")
+        or 30
+    )
+    try:
+        fps = float(fps_raw)
+    except (TypeError, ValueError):
+        fps = 30.0
+    if not math.isfinite(fps) or fps <= 0:
+        fps = 30.0
+    return resolution, fps
+
+
+def merge_export_settings(
+    panel_settings: dict, dialog_settings: dict
+) -> dict:
+    """Merge export-dialog settings into the export-panel settings.
+
+    The panel owns the render controls, so the dialog only contributes the
+    output path and - when a concrete preset is chosen there - that preset's
+    settings. ``"custom"`` in the dialog must never erase a preset the user
+    picked in the panel.
+    """
+    merged = dict(panel_settings)
+    if dialog_settings.get("output_path") is not None:
+        merged["output_path"] = dialog_settings["output_path"]
+    dialog_preset = dialog_settings.get("preset")
+    if dialog_preset and dialog_preset != "custom":
+        merged["preset"] = dialog_preset
+        # A concrete dialog preset fully redefines preset-controlled keys;
+        # stale panel values must not leak through keys the preset omits.
+        for key in _PRESET_SETTING_KEYS:
+            merged.pop(key, None)
+        preset_settings = preset_to_export_settings(str(dialog_preset)) or {}
+        for key, value in preset_settings.items():
+            if key != "preset":
+                merged[key] = value
+        for key in _PRESET_SETTING_KEYS:
+            if dialog_settings.get(key) is not None:
+                merged[key] = dialog_settings[key]
+    suffix = preset_output_suffix(str(merged.get("preset") or ""))
+    if suffix and merged.get("output_path"):
+        output = Path(str(merged["output_path"]))
+        if output.suffix.lower() in ("", ".mp4"):
+            merged["output_path"] = output.with_suffix(suffix)
+    return merged
 
 
 def build_srt_document(cues: Iterable[SubtitleCue]) -> str:
@@ -109,3 +218,17 @@ def write_sidecars(
             )
             written.append(ffmeta_path)
     return written
+
+
+__all__ = [
+    "EXPORT_GUARD",
+    "ExportGuard",
+    "build_ffmetadata_chapters",
+    "build_srt_document",
+    "escape_ffmetadata",
+    "merge_export_settings",
+    "sanitize_output_stem",
+    "sequence_render_geometry",
+    "sidecar_paths",
+    "write_sidecars",
+]

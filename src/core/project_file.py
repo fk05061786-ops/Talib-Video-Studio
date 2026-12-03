@@ -40,6 +40,7 @@ class ProjectDocument:
     playhead_ms: int = 0
     export_settings: Dict[str, Any] = field(default_factory=dict)
     text_style: Optional[Dict[str, Any]] = None
+    view: Dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     modified_at: str = ""
 
@@ -55,9 +56,12 @@ class ProjectDocument:
                 "transitions": _jsonable(self.timeline.transitions),
                 "muted_tracks": list(self.timeline.muted_tracks),
                 "locked_tracks": list(self.timeline.locked_tracks),
+                "hidden_tracks": list(self.timeline.hidden_tracks),
+                "markers": _jsonable(self.timeline.markers),
             },
             "export_settings": _jsonable(self.export_settings),
             "text_style": _jsonable(self.text_style),
+            "view": _jsonable(self.view),
         }
 
 
@@ -96,6 +100,33 @@ def _as_int(value: Any, field_name: str, minimum: int = 0) -> int:
     if number < minimum:
         raise ProjectError(f"'{field_name}' must be >= {minimum}", field_name)
     return number
+
+
+def _parse_markers(values: List[Any]) -> List[Dict[str, Any]]:
+    markers: List[Dict[str, Any]] = []
+    for index, raw in enumerate(values):
+        marker = _require_dict(raw, f"timeline.markers[{index}]")
+        label = str(marker.get("label", "")).strip()
+        if not label:
+            raise ProjectError(
+                f"Marker {index} has an empty label", "timeline.markers"
+            )
+        markers.append(
+            {
+                "time_ms": _as_int(
+                    marker.get("time_ms", 0),
+                    f"timeline.markers[{index}].time_ms",
+                ),
+                "label": label,
+                "duration_ms": _as_int(
+                    marker.get("duration_ms", 0),
+                    f"timeline.markers[{index}].duration_ms",
+                ),
+                "color": str(marker.get("color", "#ffffff")),
+                "notes": str(marker.get("notes", "")),
+            }
+        )
+    return markers
 
 
 def deserialize_project(data: Any) -> ProjectDocument:
@@ -157,6 +188,13 @@ def deserialize_project(data: Any) -> ProjectDocument:
             _as_int(value, "timeline.locked_tracks")
             for value in _require_list(timeline_data.get("locked_tracks", []), "timeline.locked_tracks")
         ],
+        hidden_tracks=[
+            _as_int(value, "timeline.hidden_tracks")
+            for value in _require_list(timeline_data.get("hidden_tracks", []), "timeline.hidden_tracks")
+        ],
+        markers=_parse_markers(
+            _require_list(timeline_data.get("markers", []), "timeline.markers")
+        ),
     )
 
     export_settings = dict(
@@ -165,6 +203,7 @@ def deserialize_project(data: Any) -> ProjectDocument:
     text_style = root.get("text_style")
     if text_style is not None:
         text_style = dict(_require_dict(text_style, "text_style"))
+    view = dict(_require_dict(root.get("view", {}), "view"))
 
     return ProjectDocument(
         name=str(root.get("name", "Untitled Project")),
@@ -172,6 +211,7 @@ def deserialize_project(data: Any) -> ProjectDocument:
         playhead_ms=_as_int(root.get("playhead_ms", 0), "playhead_ms"),
         export_settings=export_settings,
         text_style=text_style,
+        view=view,
         created_at=str(root.get("created_at", "")),
         modified_at=str(root.get("modified_at", "")),
     )

@@ -6,8 +6,11 @@ Provides effect controls and export configuration with FFmpeg integration.
 from __future__ import annotations
 
 import math
-from typing import Optional, Dict, Any
-from PySide6.QtCore import Qt, Signal, Slot
+import threading
+from pathlib import Path
+from typing import Optional, Dict, Any, List
+from PySide6.QtCore import Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -23,6 +26,9 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QMessageBox,
+    QProgressBar,
+    QTextEdit,
+    QScrollArea,
 )
 
 from src.core.text_styles import (
@@ -34,9 +40,44 @@ from src.core.render_presets import preset_choices, preset_to_export_settings
 from src.core.grading import normalize_grade
 from src.core.chroma import CHROMA_PRESETS, normalize_chroma
 from src.core.proxy import normalize_proxy
+from src.core.export_helpers import (
+    EXPORT_GUARD,
+    merge_export_settings,
+    sequence_render_geometry,
+)
+from src.core.ffmpeg_capabilities import usable_hardware_encoders
 from src.ui.panels.base_panel import BasePanel
-from src.utils.ffmpeg import FFmpegExporter, ExportWorkerThread
+from src.core.sequence_renderer import SequenceRenderer
+from src.utils.ffmpeg import (
+    FFmpegExporter,
+    ExportWorkerThread,
+    SequenceRenderWorker,
+    export_kwargs,
+)
+from src.utils.ffmpeg_manager import FFmpegManager
 from src.app.project import MediaClip
+from src.ui.colors import expand
+
+
+def _num_or(value: Any, default: float) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if result != result or result in (float("inf"), float("-inf")):
+        return default
+    return result
+
+
+def _safe_spin_value(value: Any, default: int) -> int:
+    """Coerce to a finite int for QSpinBox; fall back to *default*."""
+    try:
+        result = int(round(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if result != result:
+        return default
+    return result
 
 
 class ExportPanel(BasePanel):
@@ -47,6 +88,7 @@ class ExportPanel(BasePanel):
     export_progress = Signal(float)
     export_completed = Signal(bool, str)
     proxy_requested = Signal(str)
+    _encoders_found = Signal(list)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -54,6 +96,62 @@ class ExportPanel(BasePanel):
         self._export_thread: Optional[ExportWorkerThread] = None
         self._current_settings: Dict[str, Any] = {}
         self._is_exporting = False
+        self._applying_settings = False
+        self._ffmpeg_manager: Optional[FFmpegManager] = None
+        self._sequence_provider: Optional[Any] = None
+        self._proxy_manager: Optional[Any] = None
+
+    def set_proxy_manager(self, manager: Any) -> None:
+        """Share the proxy manager so panel exports can use proxies."""
+        self._proxy_manager = manager
+
+    def set_ffmpeg_manager(self, manager: FFmpegManager) -> None:
+        """Use the shared FFmpeg manager for validation and export."""
+        self._ffmpeg_manager = manager
+        self._refresh_encoders()
+
+    def _ffmpeg_binary(self) -> str:
+        """Return the FFmpeg binary the export will actually use."""
+        if self._ffmpeg_manager is not None:
+            return self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
+        return str(self._current_settings.get("ffmpeg_path") or "ffmpeg")
+
+    def _refresh_encoders(self) -> None:
+        """List the hardware encoders that really work on this machine.
+
+        The verification runs a real test encode per encoder, so it happens
+        off the GUI thread and the combo is filled when the result arrives.
+        """
+        if not hasattr(self, "_encoder_combo"):
+            return
+        binary = self._ffmpeg_binary()
+        threading.Thread(
+            target=self._probe_encoders, args=(binary,), daemon=True
+        ).start()
+
+    def _probe_encoders(self, binary: str) -> None:
+        try:
+            usable = usable_hardware_encoders(binary)
+        except Exception:  # pragma: no cover - defensive, ffmpeg may be absent
+            usable = {}
+        names = [name for name, works in sorted(usable.items()) if works]
+        self._encoders_found.emit(names)
+
+    def _apply_encoders(self, names: List[str]) -> None:
+        combo = self._encoder_combo
+        current = combo.currentText()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Auto (render preset)")
+        combo.addItems(names)
+        combo.setCurrentText(
+            current if combo.findText(current) >= 0 else "Auto (render preset)"
+        )
+        combo.blockSignals(False)
+
+    def set_sequence_provider(self, provider: Any) -> None:
+        """Provide the current timeline state for sequence rendering."""
+        self._sequence_provider = provider
 
     def setup_ui(self) -> None:
         """Build the export panel UI with Premiere Pro-inspired dark theme."""
@@ -63,13 +161,23 @@ class ExportPanel(BasePanel):
 
         header = QLabel("Export Panel")
         header.setObjectName("panel-title")
-        header.setStyleSheet("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);")
+        header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         main_layout.addWidget(header)
+
+        # Scroll area keeps the Export button reachable in short docks
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(content)
+        main_layout.addWidget(scroll)
 
         # Settings
         settings_frame = QFrame()
         settings_frame.setObjectName("panel-container")
-        settings_frame.setStyleSheet("background-color: var(--bg-light); border: 1px solid var(--border-dark);")
+        settings_frame.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-dark);"))
         settings_layout = QVBoxLayout(settings_frame)
         settings_layout.setContentsMargins(8, 8, 8, 8)
 
@@ -92,6 +200,15 @@ class ExportPanel(BasePanel):
         res_layout.addWidget(QLabel("Resolution:"))
         res_layout.addWidget(self._resolution_combo, 1)
         settings_layout.addLayout(res_layout)
+
+        # Encoder (auto or a verified hardware encoder)
+        encoder_layout = QHBoxLayout()
+        self._encoder_combo = QComboBox()
+        self._encoder_combo.addItem("Auto (render preset)")
+        self._encoders_found.connect(self._apply_encoders)
+        encoder_layout.addWidget(QLabel("Encoder:"))
+        encoder_layout.addWidget(self._encoder_combo, 1)
+        settings_layout.addLayout(encoder_layout)
 
         # FPS
         fps_layout = QHBoxLayout()
@@ -220,31 +337,97 @@ class ExportPanel(BasePanel):
         self._export_btn.clicked.connect(self._start_export)
         settings_layout.addWidget(self._export_btn)
 
-        main_layout.addWidget(settings_frame)
+        content_layout.addWidget(settings_frame)
 
         # Progress
         self._progress_frame = QFrame()
         self._progress_frame.setObjectName("panel-container")
-        self._progress_frame.setStyleSheet("background-color: var(--bg-light); border: 1px solid var(--border-dark);")
+        self._progress_frame.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-dark);"))
         progress_layout = QVBoxLayout(self._progress_frame)
-        self._progress_label = QLabel("Export Status")
-        self._progress_bar = QLabel("0%")
+        self._progress_label = QLabel("Export Status: idle")
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._status_label = QLabel("")
+        self._status_label.setWordWrap(True)
+        self._output_label = QLabel("")
+        self._output_label.setWordWrap(True)
+        self._error_details = QTextEdit()
+        self._error_details.setReadOnly(True)
+        self._error_details.setMaximumHeight(100)
+        self._error_details.setVisible(False)
+        self._cancel_btn = QPushButton("Cancel Export")
+        self._cancel_btn.clicked.connect(self.cancel_export)
+        self._open_folder_btn = QPushButton("Open Output Folder")
+        self._open_folder_btn.clicked.connect(self._open_output_folder)
+        self._open_folder_btn.setVisible(False)
         progress_layout.addWidget(self._progress_label)
         progress_layout.addWidget(self._progress_bar)
-        main_layout.addWidget(self._progress_frame)
+        progress_layout.addWidget(self._status_label)
+        progress_layout.addWidget(self._output_label)
+        progress_layout.addWidget(self._error_details)
+        progress_layout.addWidget(self._cancel_btn)
+        progress_layout.addWidget(self._open_folder_btn)
+        content_layout.addWidget(self._progress_frame)
         self._progress_frame.setVisible(False)
+        self._connect_effect_preview_signals()
+
+    def _connect_effect_preview_signals(self) -> None:
+        """Emit settings changes so the Program Monitor refreshes effects."""
+        for slider in (
+            self._brightness_slider,
+            self._contrast_slider,
+            self._saturation_slider,
+            self._vibrance_slider,
+            self._warmth_slider,
+            self._tint_slider,
+            self._chroma_similarity_slider,
+            self._chroma_blend_slider,
+            self._volume_slider,
+            self._speed_slider,
+        ):
+            slider.valueChanged.connect(self._emit_settings_changed)
+        self._chroma_enabled.toggled.connect(self._emit_settings_changed)
+        for combo in (
+            self._chroma_color_combo,
+            self._preset_combo,
+            self._position_combo,
+        ):
+            combo.currentTextChanged.connect(self._emit_settings_changed)
+        self._text_edit.textChanged.connect(self._emit_settings_changed)
+        for spin in (self._start_spin, self._end_spin):
+            spin.valueChanged.connect(self._emit_settings_changed)
+
+    def _emit_settings_changed(self, *_args) -> None:
+        if self._applying_settings:
+            return
+        self.export_settings_changed.emit(self.current_settings())
 
     def connect_signals(self) -> None:
         pass
 
     def set_export_settings(self, settings: Dict[str, Any]) -> None:
-        self._resolution_combo.setCurrentText(settings.get("resolution", "1920x1080"))
-        self._fps_spin.setValue(settings.get("fps", 30))
+        self._applying_settings = True
+        try:
+            self._apply_export_settings(settings)
+        finally:
+            self._applying_settings = False
+
+    def _apply_export_settings(self, settings: Dict[str, Any]) -> None:
+        resolution = str(settings.get("resolution", "1920x1080") or "1920x1080")
+        if self._resolution_combo.findText(resolution) < 0:
+            self._resolution_combo.addItem(resolution)
+        self._resolution_combo.setCurrentText(resolution)
+        self._fps_spin.setValue(_safe_spin_value(settings.get("fps", 30), 30))
         preset_key = settings.get("preset")
+        matched = False
         for label, key in self._render_preset_labels.items():
             if key == preset_key:
                 self._render_preset_combo.setCurrentText(label)
+                matched = True
                 break
+        if not matched:
+            self._render_preset_combo.setCurrentText("Custom")
         style = settings.get("text_style")
         if isinstance(style, dict):
             self._text_edit.setText(style.get("text", ""))
@@ -255,9 +438,9 @@ class ExportPanel(BasePanel):
             self._start_spin.setValue(float(style.get("start_sec") or 0))
             self._end_spin.setValue(float(style.get("end_sec") or 0))
         if "speed" in settings:
-            self._speed_slider.setValue(int(float(settings["speed"]) * 5))
+            self._speed_slider.setValue(_safe_spin_value(_num_or(settings["speed"], 1.0) * 5, 5))
         if "volume" in settings:
-            self._volume_slider.setValue(int(float(settings["volume"]) * 100))
+            self._volume_slider.setValue(_safe_spin_value(_num_or(settings["volume"], 1.0) * 100, 100))
         grade = normalize_grade(settings.get("grade"))
         for name, slider in (
             ("brightness", self._brightness_slider),
@@ -297,17 +480,23 @@ class ExportPanel(BasePanel):
             self._render_preset_labels.get(self._render_preset_combo.currentText())
             or "custom"
         )
+        encoder = self._encoder_combo.currentText()
+        if encoder and encoder != "Auto (render preset)":
+            settings["codec"] = encoder
         return settings
 
     def _apply_render_preset(self, label: str) -> None:
         preset = preset_to_export_settings(self._render_preset_labels.get(label))
         if preset is None:
             return
-        resolution = preset["resolution"]
-        if self._resolution_combo.findText(resolution) < 0:
-            self._resolution_combo.addItem(resolution)
-        self._resolution_combo.setCurrentText(resolution)
-        self._fps_spin.setValue(preset["fps"])
+        resolution = preset.get("resolution")
+        if resolution:
+            if self._resolution_combo.findText(resolution) < 0:
+                self._resolution_combo.addItem(resolution)
+            self._resolution_combo.setCurrentText(resolution)
+        fps = preset.get("fps")
+        if fps:
+            self._fps_spin.setValue(int(fps))
 
     def _apply_text_preset(self, name: str) -> None:
         position = TEXT_PRESETS.get(name, {}).get("position")
@@ -378,60 +567,195 @@ class ExportPanel(BasePanel):
 
     def _request_proxy(self) -> None:
         source = self._current_settings.get("input_path")
+        if not source and self._sequence_provider is not None:
+            # Fall back to the first timeline clip when no single source is set.
+            try:
+                sequence = self._sequence_provider() or {}
+                clips = sequence.get("clips") or []
+                if clips and clips[0].get("path"):
+                    source = clips[0].get("path")
+            except Exception:
+                source = None
         if not source:
             QMessageBox.warning(self, "Proxy Error", "No media file loaded.")
             return
         self.proxy_requested.emit(str(source))
 
     def _start_export(self) -> None:
-        if self._is_exporting: return
-
-        speed = self._speed_slider.value() / 5.0
-        volume = self._volume_slider.value() / 100.0
-
-        if not self._current_settings.get("input_path"):
-            QMessageBox.warning(self, "Export Error", "No media file loaded.")
+        """Validate settings and start a background export with all controls."""
+        if self._is_exporting:
+            return
+        if not EXPORT_GUARD.acquire():
+            QMessageBox.warning(
+                self,
+                "Export Busy",
+                "Another export is already running. Wait for it to finish.",
+            )
             return
 
-        if not self._current_settings.get("output_path"):
+        settings = self.current_settings()
+        sequence = (
+            self._sequence_provider() if self._sequence_provider is not None else None
+        )
+        has_timeline = bool(sequence and sequence.get("clips"))
+        proxy_settings = settings.get("proxy")
+        if self._proxy_manager is not None and proxy_settings is not None:
+            self._proxy_manager.set_settings(proxy_settings)
+        if not settings.get("input_path") and not has_timeline:
+            EXPORT_GUARD.release()
+            QMessageBox.warning(self, "Export Error", "No media file loaded.")
+            return
+        if not settings.get("output_path"):
             from src.ui.dialogs import show_export_dialog
-            res = show_export_dialog(self._current_settings["input_path"], parent=self)
-            if res: self._current_settings.update(res)
-            else: return
+            source_path = settings.get("input_path") or next(
+                (
+                    item.get("path")
+                    for item in sequence.get("clips", [])
+                    if item.get("path")
+                ),
+                "",
+            )
+            result = show_export_dialog(Path(source_path), parent=self)
+            if not result:
+                EXPORT_GUARD.release()
+                return
+            settings = merge_export_settings(settings, result)
+            self._current_settings.update(settings)
+
+        if self._ffmpeg_manager is not None:
+            error = self._ffmpeg_manager.validate()
+            if error:
+                EXPORT_GUARD.release()
+                QMessageBox.critical(self, "Export Error", error)
+                self.export_completed.emit(False, error)
+                return
+            ffmpeg_bin = self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
+            config = self._ffmpeg_manager.as_config()
+        else:
+            ffmpeg_bin = settings.get("ffmpeg_path", "ffmpeg")
+            config = None
 
         self._is_exporting = True
         self._export_btn.setEnabled(False)
+        self._cancel_btn.setEnabled(True)
         self._progress_frame.setVisible(True)
+        self._progress_bar.setValue(0)
+        self._progress_label.setText("Export Status: starting")
+        self._status_label.setText("")
+        self._output_label.setText(f"Output: {settings['output_path']}")
+        self._error_details.clear()
+        self._error_details.setVisible(False)
+        self._open_folder_btn.setVisible(False)
         self.export_started.emit()
 
-        exporter = FFmpegExporter(self._current_settings.get("ffmpeg_path", "ffmpeg"))
-        self._export_thread = ExportWorkerThread(
-            exporter,
-            self._current_settings["input_path"],
-            self._current_settings["output_path"],
-            resolution=self._resolution_combo.currentText(),
-            fps=self._fps_spin.value(),
-            start_sec=self._current_settings.get("start_sec"),
-            duration_sec=self._current_settings.get("duration_sec"),
-            speed=speed,
-            volume=volume,
-            text_style=self._build_text_style(),
-            grade=self.grade_settings(),
-            chroma=self.chroma_settings(),
-        )
-        self._export_thread.finished_export.connect(self._on_export_finished)
-        self._export_thread.start()
+        try:
+            if self._proxy_manager is not None:
+                if has_timeline and sequence is not None:
+                    for clip in sequence.get("clips", []):
+                        clip_path = clip.get("path")
+                        if clip_path:
+                            clip["path"] = str(self._proxy_manager.resolve(clip_path))
+                elif settings.get("input_path"):
+                    settings["input_path"] = str(
+                        self._proxy_manager.resolve(settings["input_path"])
+                    )
+            if has_timeline:
+                ffprobe_bin = (
+                    self._ffmpeg_manager.resolve("ffprobe")
+                    if self._ffmpeg_manager is not None
+                    else "ffprobe"
+                ) or "ffprobe"
+                renderer = SequenceRenderer(ffmpeg_bin, ffprobe_bin)
+                resolution, fps = sequence_render_geometry(settings, sequence)
+                self._export_thread = SequenceRenderWorker(
+                    renderer,
+                    sequence["clips"],
+                    settings["output_path"],
+                    fps=fps,
+                    resolution=resolution,
+                    transitions=sequence.get("transitions"),
+                    muted_tracks=sequence.get("muted_tracks"),
+                    track_types=sequence.get("track_types"),
+                    defaults=export_kwargs(settings),
+                    options=export_kwargs(settings),
+                )
+                self._progress_label.setText(
+                    f"Export Status: rendering sequence ({resolution} @ {fps}fps)"
+                )
+            else:
+                exporter = FFmpegExporter(ffmpeg_bin, config=config)
+                self._export_thread = ExportWorkerThread(
+                    exporter,
+                    settings["input_path"],
+                    settings["output_path"],
+                    options=export_kwargs(settings),
+                )
+            self._export_thread.finished_export.connect(self._on_export_finished)
+            self._export_thread.progress.connect(self.update_progress)
+            self._export_thread.status.connect(self._status_label.setText)
+            self._export_thread.finished.connect(self._clear_export_thread)
+            self._export_thread.start()
+        except Exception:
+            # Never leave the shared guard / busy flag stuck if setup fails.
+            self._is_exporting = False
+            EXPORT_GUARD.release()
+            self._export_thread = None
+            self._export_btn.setEnabled(True)
+            self._cancel_btn.setEnabled(False)
+            raise
+
+    def cancel_export(self) -> None:
+        """Request cancellation of the running export."""
+        if self._export_thread is not None:
+            self._cancel_btn.setEnabled(False)
+            self._export_thread.cancel()
+
+    def shutdown(self) -> None:
+        """Cancel a running export and wait for the worker to stop."""
+        thread = self._export_thread
+        if thread is None:
+            return
+        thread.cancel()
+        # The runner stops FFmpeg within five seconds; waiting longer keeps
+        # the process from being orphaned by a forced thread kill.
+        thread.wait(10000)
+
+    def _clear_export_thread(self) -> None:
+        """Drop the worker reference once the thread has really finished."""
+        self._export_thread = None
+        # Idempotent cleanup on every completion/failure/cancellation path.
+        self._is_exporting = False
+        EXPORT_GUARD.release()
+
+    def _open_output_folder(self) -> None:
+        """Reveal the rendered file in the system file browser."""
+        output = str(self._current_settings.get("output_path") or "")
+        folder = Path(output).parent if output else Path.cwd()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _on_export_finished(self, success: bool, message: str) -> None:
         self._is_exporting = False
+        EXPORT_GUARD.release()
         self._export_btn.setEnabled(True)
-        self._progress_frame.setVisible(False)
+        self._cancel_btn.setEnabled(False)
+        self._progress_bar.setValue(100 if success else self._progress_bar.value())
+        self._progress_label.setText(
+            "Export Status: complete" if success else "Export Status: failed"
+        )
         self.export_completed.emit(success, message)
         if success:
-            QMessageBox.information(self, "Export Complete", message)
+            self._open_folder_btn.setVisible(True)
+            QMessageBox.information(
+                self,
+                "Export Complete",
+                f"{message}\n\nOutput: {self._output_label.text()}",
+            )
         else:
+            self._error_details.setPlainText(message)
+            self._error_details.setVisible(True)
             QMessageBox.critical(self, "Export Failed", message)
 
     def update_progress(self, progress: float) -> None:
         if self._is_exporting:
-            self._progress_bar.setText(f"{progress:.0f}%")
+            self._progress_bar.setValue(int(max(0, min(100, progress))))
+            self._progress_label.setText(f"Export Status: {int(progress)}%")

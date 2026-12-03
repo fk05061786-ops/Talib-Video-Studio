@@ -27,6 +27,8 @@ class TimelineState:
     transitions: List[Dict[str, Any]] = field(default_factory=list)
     muted_tracks: List[int] = field(default_factory=list)
     locked_tracks: List[int] = field(default_factory=list)
+    hidden_tracks: List[int] = field(default_factory=list)
+    markers: List[Dict[str, Any]] = field(default_factory=list)
 
     def copy(self) -> "TimelineState":
         return TimelineState(
@@ -34,6 +36,8 @@ class TimelineState:
             transitions=copy.deepcopy(self.transitions),
             muted_tracks=list(self.muted_tracks),
             locked_tracks=list(self.locked_tracks),
+            hidden_tracks=list(self.hidden_tracks),
+            markers=copy.deepcopy(self.markers),
         )
 
 
@@ -135,6 +139,7 @@ def state_from_manager(manager: TimelineManager) -> TimelineState:
         clips=clips,
         muted_tracks=[t.index for t in manager.tracks if t.is_muted],
         locked_tracks=[t.index for t in manager.tracks if t.is_locked],
+        hidden_tracks=[],
     )
 
 

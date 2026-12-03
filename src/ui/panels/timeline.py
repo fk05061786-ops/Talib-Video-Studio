@@ -8,7 +8,8 @@ with a Premiere Pro-inspired dark theme.
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF
 from PySide6.QtGui import (
@@ -18,6 +19,7 @@ from PySide6.QtGui import (
     QPainter,
     QFont,
     QTransform,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QWidget,
@@ -32,12 +34,16 @@ from PySide6.QtWidgets import (
     QGraphicsLineItem,
     QPushButton,
     QToolButton,
+    QMenu,
+    QInputDialog,
+    QSpinBox,
 )
 
 from src.ui.panels.base_panel import BasePanel
 from src.core.timeline import TimelineItem as CoreItem, TimelineTrack as CoreTrack
 from src.core.timecode import format_timecode
-from src.core.audio import extract_waveform_peaks, peaks_to_bars
+from src.core.audio import peaks_to_bars, resample_peaks
+from src.core.media_cache import MediaAssetCache
 from src.core.transitions import make_transition
 from src.core.undo import TimelineState, UndoStack
 from src.core.timeline_ops import (
@@ -49,6 +55,18 @@ from src.core.timeline_ops import (
     resolve_trim,
     ripple_shift,
     razor_segments,
+    quantize_to_frame,
+    frame_duration_ms,
+    zoom_around,
+    visible_time_range,
+    apply_ripple_plan,
+    duplicate_clips,
+    ripple_delete_plan,
+    roll_edit,
+    slip_edit,
+    slide_edit,
+    trim_clip,
+    move_clips,
 )
 
 
@@ -91,10 +109,12 @@ class VisualClipItem(QGraphicsItem):
         self._drag: Optional[Dict] = None
         self._preview: Optional[tuple] = None
         self.waveform: List[float] = []
+        self.thumbnails: List[QPixmap] = []
         self.is_audio = False
         self.transition_in_ms = 0
         self.transition_out_ms = 0
         self.setFlag(QGraphicsItem.ItemIsSelectable)
+        self.setFlag(QGraphicsItem.ItemIsMovable, False)
         self.setAcceptHoverEvents(True)
         self._update_geometry()
 
@@ -106,15 +126,41 @@ class VisualClipItem(QGraphicsItem):
     def boundingRect(self) -> QRectF:
         return QRectF(0, 0, self.w, self.h)
 
+    def set_thumbnails(self, pixmaps: List[QPixmap]) -> None:
+        """Attach cached filmstrip pixmaps for a video clip."""
+        self.thumbnails = [pixmap for pixmap in pixmaps if not pixmap.isNull()]
+        self.update()
+
     def paint(self, painter: QPainter, option, widget) -> None:
         color = QColor("#4a90e2") if self.isSelected() else QColor("#2c3e50")
         painter.setBrush(QBrush(color))
         painter.setPen(QPen(QColor("#34495e"), 1))
         painter.drawRoundedRect(self.boundingRect(), 4, 4)
 
+        hidden = self.panel is not None and self.panel.is_track_hidden(
+            int(self.clip_data.get("track_index", 0))
+        )
+        if hidden:
+            painter.setBrush(QBrush(QColor(20, 20, 20, 170)))
+            painter.drawRoundedRect(self.boundingRect(), 4, 4)
+
+        if self.thumbnails:
+            tile_width = max(1.0, self.w / len(self.thumbnails))
+            for index, pixmap in enumerate(self.thumbnails):
+                painter.drawPixmap(
+                    QRectF(index * tile_width, 14, tile_width, self.h - 18),
+                    pixmap,
+                    QRectF(pixmap.rect()),
+                )
+        elif not self.is_audio:
+            painter.setPen(QPen(QColor("#3d5a75"), 1))
+            painter.drawLine(4, 32, max(4, self.w - 4), 32)
+
         if self.is_audio and self.waveform:
+            buckets = min(len(self.waveform), max(8, int(self.w) // 2))
+            peaks = resample_peaks(self.waveform, buckets)
             painter.setPen(QPen(QColor("#9ad1ff"), 1))
-            for x, top, bottom in peaks_to_bars(self.waveform, self.w, self.h):
+            for x, top, bottom in peaks_to_bars(peaks, self.w - 8, self.h - 22):
                 painter.drawLine(4 + x, 18 + top, 4 + x, 18 + bottom)
         elif self.is_audio:
             painter.setPen(QPen(QColor("#7f9bb3"), 1))
@@ -173,7 +219,17 @@ class VisualClipItem(QGraphicsItem):
         }
         self._preview = None
         self._undo_before = panel.snapshot()
-        self.setSelected(True)
+        if event.modifiers() & Qt.ControlModifier:
+            self.setSelected(not self.isSelected())
+            panel.notify_clip_selected()
+            event.accept()
+            return
+        if not self.isSelected():
+            for other in panel.scene.selectedItems():
+                if other is not self:
+                    other.setSelected(False)
+            self.setSelected(True)
+        panel.notify_clip_selected()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:
@@ -204,6 +260,92 @@ class TimelineView(QGraphicsView):
     def __init__(self, scene, panel: "TimelinePanel"):
         super().__init__(scene)
         self._panel = panel
+        self.setAcceptDrops(True)
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
+        """Overlay a hint while the timeline has no clips."""
+        super().drawForeground(painter, rect)
+        if self._panel.clip_count():
+            return
+        painter.setPen(QColor("#6f7a86"))
+        painter.drawText(
+            self.viewport().rect(),
+            Qt.AlignCenter,
+            "Drag media here or use Import Media to start editing",
+        )
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls() or event.mimeData().hasFormat(
+            "application/x-talib-clip"
+        ):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        """Import a media file dropped onto a timeline track."""
+        mime = event.mimeData()
+        paths: List[str] = []
+        if mime.hasUrls():
+            paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        elif mime.hasFormat("application/x-talib-clip"):
+            paths = [bytes(mime.data("application/x-talib-clip")).decode("utf-8")]
+        if not paths:
+            event.ignore()
+            return
+        scene_pos = self.mapToScene(event.pos())
+        panel = self._panel
+        scale = panel._scale()
+        position_ms = ms_from_x(scene_pos.x(), scale)
+        track_index = track_from_y(scene_pos.y(), len(panel._track_headers))
+        if panel.is_snap_enabled():
+            position_ms = snap_position(
+                position_ms, panel._snap_points(), panel._snap_threshold_ms()
+            )
+        from src.core.media import get_media_info
+
+        for path in paths:
+            if not Path(path).is_file():
+                continue
+            info = get_media_info(path)
+            duration = int(float(info.get("duration", 0) or 0) * 1000)
+            if duration <= 0:
+                continue
+            data = {
+                "id": f"clip_{Path(path).stem}_{int(position_ms)}",
+                "name": Path(path).name,
+                "path": path,
+                "duration": duration,
+                "in_point_ms": 0,
+                "out_point_ms": duration,
+                "speed": 1.0,
+            }
+            item = panel.add_clip_to_timeline(data, track_index, position_ms)
+            if item is not None:
+                position_ms += duration
+        event.acceptProposedAction()
+
+    def wheelEvent(self, event) -> None:
+        """Ctrl+wheel zooms around the cursor; plain wheel scrolls sideways."""
+        panel = self._panel
+        if event.modifiers() & Qt.ControlModifier:
+            cursor_ms = ms_from_x(
+                self.mapToScene(event.pos()).x(), panel._scale()
+            )
+            factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+            panel.zoom_at(factor, cursor_ms)
+            event.accept()
+            return
+        delta = event.angleDelta().x() or event.angleDelta().y()
+        bar = self.horizontalScrollBar()
+        if bar is not None:
+            bar.setValue(bar.value() - int(delta))
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def mousePressEvent(self, event) -> None:
         scene_pos = self.mapToScene(event.pos())
@@ -259,25 +401,43 @@ class TrackHeader(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
 
-        lbl = QLabel(name)
-        lbl.setStyleSheet("font-weight: bold; font-size: 10px; color: #aaa;")
-        layout.addWidget(lbl)
+        self.name_label = QLabel(name)
+        self.name_label.setStyleSheet(
+            "font-weight: bold; font-size: 10px; color: #aaa;"
+        )
+        layout.addWidget(self.name_label)
 
         btns = QHBoxLayout()
         self.mute_btn = QToolButton()
         self.mute_btn.setText("M")
         self.mute_btn.setCheckable(True)
         self.mute_btn.setFixedSize(20, 20)
+        self.mute_btn.setToolTip("Mute track")
 
         self.lock_btn = QToolButton()
         self.lock_btn.setText("L")
         self.lock_btn.setCheckable(True)
         self.lock_btn.setFixedSize(20, 20)
+        self.lock_btn.setToolTip("Lock track")
+
+        self.visibility_btn = QToolButton()
+        self.visibility_btn.setText("V")
+        self.visibility_btn.setCheckable(True)
+        self.visibility_btn.setChecked(True)
+        self.visibility_btn.setToolTip("Track visibility")
+        self.visibility_btn.setFixedSize(20, 20)
 
         btns.addWidget(self.mute_btn)
         btns.addWidget(self.lock_btn)
+        btns.addWidget(self.visibility_btn)
         btns.addStretch()
         layout.addLayout(btns)
+
+    def set_name(self, name: str) -> None:
+        self.name_label.setText(name)
+
+    def set_height(self, height: int) -> None:
+        self.setFixedHeight(max(40, int(height)))
 
 
 class TimelinePanel(BasePanel):
@@ -287,6 +447,7 @@ class TimelinePanel(BasePanel):
     clip_moved = Signal(dict, int, int)
     clip_trimmed = Signal(dict, int, int)
     clip_razored = Signal(str, list)
+    clip_selected = Signal(dict)
     clip_removed = Signal(str)
     transition_added = Signal(dict)
     transition_removed = Signal(dict)
@@ -294,13 +455,22 @@ class TimelinePanel(BasePanel):
     playhead_moved = Signal(int)
     track_mute_changed = Signal(int, bool)
     track_lock_changed = Signal(int, bool)
+    track_visibility_changed = Signal(int, bool)
 
     def __init__(self, parent: Optional[QWidget] = None):
+        self._fps = 30.0
+        self._hidden_tracks: set[int] = set()
+        self._asset_cache = MediaAssetCache()
+        self._thumbnail_pixmaps: Dict[str, List[QPixmap]] = {}
         self._zoom = 1.0
         self._ms_to_px = 0.1
         self._clips: List[VisualClipItem] = []
         self._track_headers: List[TrackHeader] = []
         self._track_types: List[str] = []
+        self._track_height = TRACK_HEIGHT
+        self._clipboard: List[Dict] = []
+        self._markers: List[Dict] = []
+        self._marker_items: List[QGraphicsLineItem] = []
         self._transitions: List[Dict] = []
         self._muted_tracks: set[int] = set()
         self._locked_tracks: set[int] = set()
@@ -357,31 +527,75 @@ class TimelinePanel(BasePanel):
         self._snap_btn.setCheckable(True)
         self._snap_btn.setChecked(True)
         self._snap_btn.clicked.connect(self._toggle_snap)
+        self._snap_btn.setToolTip("Snap to clip edges, playhead and markers")
         self._ripple_btn = QPushButton("Ripple")
         self._ripple_btn.setCheckable(True)
         self._ripple_btn.clicked.connect(self._toggle_ripple)
+        self._ripple_btn.setToolTip("Ripple trims pull later clips along the track")
         self._xfade_btn = QPushButton("Xfade")
         self._xfade_btn.clicked.connect(self.add_transition_from_selection)
+        self._add_video_track_btn = QPushButton("+V")
+        self._add_video_track_btn.clicked.connect(
+            lambda: self.add_track("video")
+        )
+        self._add_audio_track_btn = QPushButton("+A")
+        self._add_audio_track_btn.clicked.connect(
+            lambda: self.add_track("audio")
+        )
+        self._rename_track_btn = QPushButton("Rename")
+        self._rename_track_btn.clicked.connect(self.rename_track_dialog)
+        self._marker_btn = QToolButton()
+        self._marker_btn.setText("Marker")
+        self._marker_btn.setToolTip("Marker actions")
+        self._marker_btn.setPopupMode(QToolButton.InstantPopup)
+        marker_menu = QMenu(self._marker_btn)
+        marker_menu.addAction("Add Marker", self.add_marker)
+        marker_menu.addAction("Rename Marker...", self.rename_marker_dialog)
+        marker_menu.addAction("Delete Marker", self.delete_marker_at_playhead)
+        self._marker_btn.setMenu(marker_menu)
+        self._track_height_spin = QSpinBox()
+        self._track_height_spin.setRange(40, 160)
+        self._track_height_spin.setValue(TRACK_HEIGHT)
+        self._track_height_spin.setToolTip("Track height in pixels")
+        self._track_height_spin.setFixedWidth(64)
+        self._track_height_spin.valueChanged.connect(self.set_track_height)
         for button in (
             self._select_tool_btn,
             self._razor_tool_btn,
             self._snap_btn,
             self._ripple_btn,
             self._xfade_btn,
+            self._add_video_track_btn,
+            self._add_audio_track_btn,
+            self._rename_track_btn,
+            self._marker_btn,
         ):
             button.setFixedHeight(24)
             ctrl_layout.addWidget(button)
+        ctrl_layout.addWidget(self._track_height_spin)
 
         zoom_in = QPushButton("+")
         zoom_in.setFixedSize(24, 24)
+        zoom_in.setToolTip("Zoom in")
         zoom_in.clicked.connect(self._zoom_in)
         zoom_out = QPushButton("-")
         zoom_out.setFixedSize(24, 24)
+        zoom_out.setToolTip("Zoom out")
         zoom_out.clicked.connect(self._zoom_out)
         ctrl_layout.addWidget(zoom_out)
         ctrl_layout.addWidget(zoom_in)
 
-        self.layout.addWidget(ctrl_bar)
+        ctrl_scroll = QScrollArea()
+        ctrl_scroll.setWidgetResizable(False)
+        ctrl_scroll.setFixedHeight(46)
+        ctrl_scroll.setFrameShape(QFrame.NoFrame)
+        ctrl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        ctrl_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        ctrl_scroll.setWidget(ctrl_bar)
+        ctrl_scroll.setStyleSheet(
+            "background-color: #1e1e1e; border-bottom: 1px solid #333;"
+        )
+        self.layout.addWidget(ctrl_scroll)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -411,6 +625,9 @@ class TimelinePanel(BasePanel):
         self.view.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.view.setRenderHint(QPainter.Antialiasing)
+        self.view.horizontalScrollBar().valueChanged.connect(
+            self._refresh_visible_assets
+        )
 
         self.playhead = PlayheadItem(1000)
         self.scene.addItem(self.playhead)
@@ -455,6 +672,170 @@ class TimelinePanel(BasePanel):
         self._ripple_enabled = bool(enabled)
         self._ripple_btn.setChecked(self._ripple_enabled)
 
+    def set_fps(self, fps: float) -> None:
+        """Set the project frame rate used for snapping and seeking."""
+        try:
+            rate = float(fps)
+        except (TypeError, ValueError):
+            rate = 30.0
+        self._fps = rate if rate > 0 else 30.0
+
+    @property
+    def frame_ms(self) -> int:
+        return max(1, int(round(frame_duration_ms(self._fps))))
+
+    def _snap_ms(self, position_ms: float, ignore_id: Optional[str] = None) -> int:
+        """Snap to nearby clip edges/playhead, then to the frame grid."""
+        result = max(0, int(round(position_ms)))
+        if self.is_snap_enabled():
+            result = snap_position(
+                result, self._snap_points(ignore_id), self._snap_threshold_ms()
+            )
+        return quantize_to_frame(result, self._fps)
+
+    def zoom_at(self, factor: float, anchor_ms: Optional[float] = None) -> None:
+        """Zoom smoothly while keeping the anchor (playhead/cursor) in place."""
+        scale = self._scale()
+        anchor = float(anchor_ms) if anchor_ms is not None else float(self._playhead_ms)
+        new_scale, left_ms = zoom_around(anchor, scale, factor, MIN_ZOOM, MAX_ZOOM)
+        self._zoom = new_scale / self._ms_to_px
+        self._set_zoom(self._zoom)
+        bar = self.view.horizontalScrollBar()
+        if bar is not None:
+            bar.setValue(int(round(left_ms * new_scale)))
+        self._refresh_visible_assets()
+
+    def zoom_fit(self) -> None:
+        """Fit the whole sequence into the visible timeline width."""
+        duration = max(
+            [1] + [
+                int(item.clip_data.get("start", 0))
+                + int(item.clip_data.get("duration", 0))
+                for item in self._clips
+            ]
+        )
+        width = max(200, self.view.viewport().width() - 20)
+        self._zoom = max(MIN_ZOOM, min(MAX_ZOOM, width / (duration * self._ms_to_px)))
+        self._set_zoom(self._zoom)
+        bar = self.view.horizontalScrollBar()
+        if bar is not None:
+            bar.setValue(0)
+        self._refresh_visible_assets()
+
+    def scroll_to_ms(self, position_ms: int) -> None:
+        """Scroll horizontally so *position_ms* is visible."""
+        bar = self.view.horizontalScrollBar()
+        if bar is None:
+            return
+        scale = self._scale()
+        x = int(position_ms * scale)
+        left, right = bar.value(), bar.value() + self.view.viewport().width()
+        if x < left + 20 or x > right - 40:
+            bar.setValue(max(0, x - self.view.viewport().width() // 3))
+
+    def _refresh_visible_assets(self) -> None:
+        """Load thumbnails/waveforms only for clips near the visible range."""
+        scale = self._scale()
+        bar = self.view.horizontalScrollBar()
+        left_ms = (bar.value() / scale) if bar is not None and scale > 0 else 0
+        start, end = visible_time_range(
+            left_ms, self.view.viewport().width(), scale, margin_px=300
+        )
+        for item in self._clips:
+            clip_start = int(item.clip_data.get("start", 0))
+            clip_end = clip_start + int(item.clip_data.get("duration", 0))
+            if clip_end < start or clip_start > end:
+                continue
+            self._ensure_assets(item)
+
+    def _ensure_assets(self, item: VisualClipItem) -> None:
+        """Attach cached waveform/thumbnail assets for one visible clip."""
+        path = str(item.clip_data.get("path", "") or "")
+        if not path or not Path(path).is_file():
+            return
+        data = item.clip_data
+        if item.is_audio:
+            in_ms = int(data.get("in_point_ms", 0))
+            out_ms = int(data.get("out_point_ms", data.get("duration", 0)))
+            key = f"{path}|{in_ms}|{out_ms}"
+            if key not in self._waveform_cache:
+                self._waveform_cache[key] = self._asset_cache.waveform(
+                    path, 160, in_ms / 1000.0, (out_ms - in_ms) / 1000.0
+                )
+            item.waveform = self._waveform_cache[key]
+            return
+        key = f"{path}|{int(item.w)}"
+        if key not in self._thumbnail_pixmaps:
+            files = self._asset_cache.thumbnails(path, count=3, width=96, height=54)
+            self._thumbnail_pixmaps[key] = [QPixmap(str(file)) for file in files]
+        item.set_thumbnails(self._thumbnail_pixmaps[key])
+
+    def set_asset_bins(self, ffmpeg_bin: str, ffprobe_bin: str) -> None:
+        """Point asset generation at verified FFmpeg executables."""
+        self._asset_cache = MediaAssetCache(
+            ffmpeg_bin=ffmpeg_bin, ffprobe_bin=ffprobe_bin
+        )
+        self._waveform_cache.clear()
+        self._thumbnail_pixmaps.clear()
+
+    def set_track_visibility(self, track_index: int, hidden: bool) -> None:
+        """Hide a track visually without muting or deleting its clips."""
+        before = self.snapshot()
+        if hidden:
+            self._hidden_tracks.add(track_index)
+        else:
+            self._hidden_tracks.discard(track_index)
+        for index, header in enumerate(self._track_headers):
+            header.visibility_btn.blockSignals(True)
+            header.visibility_btn.setChecked(index not in self._hidden_tracks)
+            header.visibility_btn.blockSignals(False)
+        for item in self._clips:
+            item.update()
+        self.track_visibility_changed.emit(track_index, hidden)
+        self._commit("Hide track" if hidden else "Show track", before)
+
+    def is_track_hidden(self, track_index: int) -> bool:
+        return track_index in self._hidden_tracks
+
+    def get_hidden_tracks(self) -> List[int]:
+        return sorted(self._hidden_tracks)
+
+    def select_all(self) -> None:
+        """Select every clip on editable tracks."""
+        for item in self._clips:
+            track = int(item.clip_data.get("track_index", 0))
+            item.setSelected(not self.is_track_locked(track))
+        if self._clips:
+            self.notify_clip_selected()
+
+    def select_clips(self, ids: List[str]) -> None:
+        """Select clips by id (public API for keyboard shortcuts)."""
+        wanted = set(ids)
+        for item in self._clips:
+            item.setSelected(str(item.clip_data.get("id")) in wanted)
+        self.notify_clip_selected()
+
+    def nudge_selected(self, delta_frames: int) -> None:
+        """Move selected clips by whole frames with snapping disabled."""
+        ids = self.selected_clip_ids()
+        if not ids:
+            return
+        before = self.snapshot()
+        shift = delta_frames * self.frame_ms
+        self._batching = True
+        try:
+            for item in list(self._clips):
+                if str(item.clip_data.get("id")) not in ids:
+                    continue
+                self.move_clip(
+                    str(item.clip_data.get("id")),
+                    int(item.clip_data.get("track_index", 0)),
+                    int(item.clip_data.get("start", 0)) + shift,
+                )
+        finally:
+            self._batching = False
+        self._commit("Nudge clips", before)
+
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
@@ -469,6 +850,9 @@ class TimelinePanel(BasePanel):
         header.lock_btn.toggled.connect(
             lambda checked, i=index: self.set_track_lock(i, checked)
         )
+        header.visibility_btn.toggled.connect(
+            lambda checked, i=index: self.set_track_visibility(i, not checked)
+        )
         self._track_headers.append(header)
         self.headers_vbox.addWidget(header)
 
@@ -481,6 +865,7 @@ class TimelinePanel(BasePanel):
 
     def _snap_points(self, ignore_id: Optional[str] = None) -> List[int]:
         points = {0, self._playhead_ms}
+        points.update(int(marker["time_ms"]) for marker in self._markers)
         for item in self._clips:
             data = item.clip_data
             if ignore_id is not None and data.get("id") == ignore_id:
@@ -488,8 +873,6 @@ class TimelinePanel(BasePanel):
             start = int(data.get("start", 0))
             points.add(start)
             points.add(start + int(data.get("duration", 0)))
-        grid_end = max(points, default=10000) + 1000
-        points.update(range(0, grid_end, 1000))
         return sorted(points)
 
     def _item_data(self, ignore_id: Optional[str] = None) -> List[Dict]:
@@ -513,9 +896,10 @@ class TimelinePanel(BasePanel):
             item._update_geometry()
             item.setPos(
                 item.clip_data.get("start", 0) * scale,
-                item.clip_data.get("track_index", 0) * TRACK_HEIGHT + 5,
+                item.clip_data.get("track_index", 0) * self._track_height + 5,
             )
             item.update()
+        self._render_markers()
         self.set_playhead(self._playhead_ms)
 
     def _zoom_in(self):
@@ -575,6 +959,10 @@ class TimelinePanel(BasePanel):
     # Undo / Redo
     # ------------------------------------------------------------------
 
+    def clip_count(self) -> int:
+        """Return the number of clips currently on the timeline."""
+        return len(self._clips)
+
     def snapshot(self) -> TimelineState:
         """Capture the current editable timeline state."""
         return TimelineState(
@@ -582,6 +970,8 @@ class TimelinePanel(BasePanel):
             transitions=[dict(item) for item in self._transitions],
             muted_tracks=sorted(self._muted_tracks),
             locked_tracks=sorted(self._locked_tracks),
+            hidden_tracks=sorted(self._hidden_tracks),
+            markers=[dict(marker) for marker in self._markers],
         )
 
     def can_undo(self) -> bool:
@@ -669,6 +1059,9 @@ class TimelinePanel(BasePanel):
             self._transitions = [dict(item) for item in state.transitions]
             self._muted_tracks = set(state.muted_tracks)
             self._locked_tracks = set(state.locked_tracks)
+            self._hidden_tracks = set(state.hidden_tracks)
+            self._markers = [dict(marker) for marker in state.markers]
+            self._render_markers()
             for data in state.clips:
                 self._create_clip_item(
                     dict(data),
@@ -678,6 +1071,7 @@ class TimelinePanel(BasePanel):
                 )
             self._sync_track_buttons()
             self._apply_transition_markers()
+            self._refresh_visible_assets()
         finally:
             self._restoring = False
 
@@ -685,10 +1079,13 @@ class TimelinePanel(BasePanel):
         for index, header in enumerate(self._track_headers):
             header.mute_btn.blockSignals(True)
             header.lock_btn.blockSignals(True)
+            header.visibility_btn.blockSignals(True)
             header.mute_btn.setChecked(index in self._muted_tracks)
             header.lock_btn.setChecked(index in self._locked_tracks)
+            header.visibility_btn.setChecked(index not in self._hidden_tracks)
             header.mute_btn.blockSignals(False)
             header.lock_btn.blockSignals(False)
+            header.visibility_btn.blockSignals(False)
 
     def _apply_transition_markers(self) -> None:
         for item in self._clips:
@@ -803,6 +1200,49 @@ class TimelinePanel(BasePanel):
             if isinstance(item, VisualClipItem) and item.clip_data.get("id")
         ]
 
+    def notify_clip_selected(self) -> None:
+        """Publish the first selected clip for the Properties panel."""
+        ids = self.selected_clip_ids()
+        if not ids:
+            return
+        item = self._find_item(ids[0])
+        if item is not None:
+            self.clip_selected.emit(dict(item.clip_data))
+
+    def update_clip(self, item_id: str, updates: Dict) -> bool:
+        """Apply Properties-panel edits to a clip and re-draw it."""
+        item = self._find_item(item_id)
+        if item is None:
+            return False
+        track = int(item.clip_data.get("track_index", 0))
+        if self.is_track_locked(track):
+            return False
+        before = self.snapshot()
+        in_point = int(updates.get("in_point_ms", item.clip_data.get("in_point_ms", 0)))
+        out_point = int(
+            updates.get(
+                "out_point_ms",
+                item.clip_data.get("out_point_ms", item.clip_data.get("duration", 0)),
+            )
+        )
+        speed = float(updates.get("speed", item.clip_data.get("speed", 1.0)))
+        out_point = max(in_point, out_point)
+        speed = max(0.25, min(4.0, speed))
+        duration = max(1, int((out_point - in_point) / speed))
+        item.clip_data.update(
+            {
+                "in_point_ms": in_point,
+                "out_point_ms": out_point,
+                "speed": speed,
+                "duration": duration,
+            }
+        )
+        item._update_geometry()
+        item.update()
+        self.clip_trimmed.emit(item.clip_data, in_point, out_point)
+        self._commit("Edit clip properties", before)
+        return True
+
     def _clip_id_at_playhead(self) -> Optional[str]:
         """Return the first clip spanning the playhead, if any."""
         position = self.get_playhead()
@@ -888,16 +1328,46 @@ class TimelinePanel(BasePanel):
     # ------------------------------------------------------------------
 
     def set_playhead(self, position_ms: int, emit: bool = False) -> None:
-        """Move the playhead; emit ``playhead_moved`` only for local edits."""
-        self._playhead_ms = max(0, int(position_ms))
+        """Move the playhead to the nearest frame of the project frame rate."""
+        self._playhead_ms = quantize_to_frame(position_ms, self._fps)
         self.playhead.setPos(self._playhead_ms * self._scale(), 0)
-        self.timecode_lbl.setText(format_timecode(self._playhead_ms))
+        self.timecode_lbl.setText(format_timecode(self._playhead_ms, self._fps))
+        self.scroll_to_ms(self._playhead_ms)
         if emit:
             self.playhead_moved.emit(self._playhead_ms)
 
     def get_playhead(self) -> int:
         """Return the current playhead position in milliseconds."""
         return self._playhead_ms
+
+    def view_state(self) -> Dict[str, float]:
+        """Return zoom/scroll state for project persistence."""
+        bar = self.view.horizontalScrollBar()
+        return {
+            "zoom": float(self._zoom),
+            "scroll_x": float(bar.value() if bar else 0),
+            "track_height": int(self._track_height),
+        }
+
+    def apply_view_state(self, state: Optional[Dict[str, Any]]) -> None:
+        """Restore saved zoom/scroll state (tolerating incomplete data)."""
+        if not state:
+            return
+        try:
+            zoom = max(MIN_ZOOM, min(MAX_ZOOM, float(state.get("zoom", self._zoom))))
+            self._zoom = zoom
+            self._set_zoom(zoom)
+            height = int(float(state.get("track_height", self._track_height)))
+            if height != self._track_height:
+                self._track_height_spin.blockSignals(True)
+                self.set_track_height(height)
+                self._track_height_spin.setValue(height)
+                self._track_height_spin.blockSignals(False)
+            bar = self.view.horizontalScrollBar()
+            if bar is not None:
+                bar.setValue(max(0, int(float(state.get("scroll_x", 0)))))
+        except (TypeError, ValueError):
+            logger.warning("Ignoring invalid saved timeline view state")
 
     # ------------------------------------------------------------------
     # Clip creation, drag, trim and razor
@@ -918,17 +1388,7 @@ class TimelinePanel(BasePanel):
         item = VisualClipItem(data, self)
         item.ms_to_px = self._scale()
         item.is_audio = self.is_audio_track(track_index)
-        clip_id = str(data.get("id", ""))
-        waveform = self._waveform_cache.get(clip_id)
-        if waveform is None and item.is_audio and data.get("path"):
-            # shortcut: first 60s only, upgrade to background extraction for long files
-            waveform = extract_waveform_peaks(
-                data["path"], 160, duration_sec=60
-            )
-        if waveform is not None:
-            self._waveform_cache[clip_id] = list(waveform)
-            item.waveform = list(waveform)
-        item.setPos(position_ms * item.ms_to_px, track_index * TRACK_HEIGHT + 5)
+        item.setPos(position_ms * item.ms_to_px, track_index * self._track_height + 5)
         self.scene.addItem(item)
         self._clips.append(item)
         if emit:
@@ -953,6 +1413,7 @@ class TimelinePanel(BasePanel):
             return None
 
         item = self._create_clip_item(data, track_index, position_ms)
+        self._ensure_assets(item)
         self._commit("Add clip", before)
         return item
 
@@ -987,8 +1448,9 @@ class TimelinePanel(BasePanel):
             )
             if result is None:
                 return
+            result = quantize_to_frame(result, self._fps)
             item._preview = ("move", result, duration, target_track)
-            item.setPos(result * scale, target_track * TRACK_HEIGHT + 5)
+            item.setPos(result * scale, target_track * self._track_height + 5)
             return
 
         edge = "start" if drag["mode"] == "trim_start" else "end"
@@ -1006,12 +1468,29 @@ class TimelinePanel(BasePanel):
         if result is None:
             return
         new_start, new_duration = result
-        item._preview = (drag["mode"], new_start, new_duration, track)
+        new_start = quantize_to_frame(new_start, self._fps)
+        end = quantize_to_frame(new_start + new_duration, self._fps)
+        new_duration = max(self.frame_ms, end - new_start)
+        original = dict(item.clip_data)
+        original["start"] = start
+        original["duration"] = duration
+        applied = (
+            new_start - start if edge == "start" else new_duration - duration
+        )
+        trimmed = trim_clip(original, edge, applied, self._fps)
+        item._preview = (
+            drag["mode"],
+            new_start,
+            new_duration,
+            track,
+            trimmed["in_point_ms"],
+            trimmed["out_point_ms"],
+        )
         item.clip_data["start"] = new_start
         item.clip_data["duration"] = new_duration
         item.ms_to_px = scale
         item._update_geometry()
-        item.setPos(new_start * scale, track * TRACK_HEIGHT + 5)
+        item.setPos(new_start * scale, track * self._track_height + 5)
         item.update()
 
     def commit_item_drag(self, item: VisualClipItem) -> None:
@@ -1020,11 +1499,14 @@ class TimelinePanel(BasePanel):
         drag = item._drag
         if preview is None or drag is None:
             return
-        mode, start, duration, track = preview
+        mode, start, duration, track = preview[:4]
         cid = item.clip_data.get("id")
         item.clip_data["start"] = start
         item.clip_data["duration"] = duration
         item.clip_data["track_index"] = track
+        if len(preview) > 4:
+            item.clip_data["in_point_ms"] = preview[4]
+            item.clip_data["out_point_ms"] = preview[5]
 
         if mode == "move":
             self.clip_moved.emit(item.clip_data, track, start)
@@ -1042,6 +1524,351 @@ class TimelinePanel(BasePanel):
             getattr(item, "_undo_before", self.snapshot()),
         )
 
+    def _selected_items(self) -> List[VisualClipItem]:
+        return [
+            item
+            for item in self._clips
+            if item.isSelected() and not self.is_track_locked(
+                int(item.clip_data.get("track_index", 0))
+            )
+        ]
+
+    def _replace_item_data(self, item_id: str, data: Dict) -> bool:
+        item = self._find_item(item_id)
+        if item is None:
+            return False
+        item.clip_data = data
+        item.ms_to_px = self._scale()
+        item._update_geometry()
+        item.setPos(
+            int(data.get("start", 0)) * item.ms_to_px,
+            int(data.get("track_index", 0)) * self._track_height + 5,
+        )
+        item.update()
+        return True
+
+    def copy_selected(self) -> int:
+        """Copy selected clips to the internal clipboard."""
+        self._clipboard = [
+            dict(item.clip_data) for item in self._selected_items()
+        ]
+        return len(self._clipboard)
+
+    def paste_clips(self) -> bool:
+        """Paste copied clips at the playhead on their original tracks."""
+        if not self._clipboard:
+            return False
+        before = self.snapshot()
+        used = {str(data.get("id", "")) for data in self._item_data()}
+        cursor = self.get_playhead()
+        for data in self._clipboard:
+            clip = dict(data)
+            base = f"{clip.get('id', 'clip')}_paste"
+            new_id = base
+            counter = 1
+            while new_id in used:
+                new_id = f"{base}_{counter}"
+                counter += 1
+            used.add(new_id)
+            clip["id"] = new_id
+            clip["start"] = cursor
+            track = int(clip.get("track_index", 0))
+            duration = int(clip.get("duration", 0))
+            if self.is_track_locked(track) or overlapping_clip(
+                self._item_data(),
+                cursor,
+                cursor + duration,
+                track_index=track,
+            ):
+                cursor += duration
+                continue
+            self._create_clip_item(clip, track, cursor)
+            cursor += int(clip.get("duration", 0))
+        self._commit("Paste clips", before)
+        return True
+
+    def duplicate_selected(self) -> bool:
+        """Duplicate selected clips immediately after their originals."""
+        items = self._selected_items()
+        if not items:
+            return False
+        before = self.snapshot()
+        ids = [item.clip_data.get("id") for item in items]
+        for clip in duplicate_clips(self._item_data(), ids):
+            track = int(clip.get("track_index", 0))
+            start = int(clip.get("start", 0))
+            duration = int(clip.get("duration", 0))
+            if self.is_track_locked(track) or overlapping_clip(
+                self._item_data(),
+                start,
+                start + duration,
+                track_index=track,
+            ):
+                continue
+            self._create_clip_item(clip, track, start)
+        self._commit("Duplicate clips", before)
+        return True
+
+    def roll_selected(self, delta_frames: int) -> bool:
+        """Roll the boundary between the selected clip and its next neighbour."""
+        items = self._selected_items()
+        if len(items) != 1:
+            return False
+        item = items[0]
+        first = dict(item.clip_data)
+        track = int(first.get("track_index", 0))
+        neighbours = sorted(
+            (
+                data
+                for data in self._item_data(first.get("id"))
+                if int(data.get("track_index", 0)) == track
+            ),
+            key=lambda data: int(data.get("start", 0)),
+        )
+        second = next(
+            (
+                data
+                for data in neighbours
+                if int(data.get("start", 0))
+                >= int(first.get("start", 0)) + int(first.get("duration", 0))
+            ),
+            None,
+        )
+        if second is None:
+            return False
+        rolled = roll_edit(
+            first, second, delta_frames * self.frame_ms, self._fps
+        )
+        if rolled is None:
+            return False
+        before = self.snapshot()
+        self._replace_item_data(first["id"], rolled[0])
+        self._replace_item_data(second["id"], rolled[1])
+        self._commit("Roll edit", before)
+        return True
+
+    def slip_selected(self, delta_frames: int) -> bool:
+        """Shift source in/out points without moving the clip on the timeline."""
+        items = self._selected_items()
+        if len(items) != 1:
+            return False
+        before = self.snapshot()
+        item = items[0]
+        updated = slip_edit(
+            dict(item.clip_data), delta_frames * self.frame_ms, self._fps
+        )
+        self._replace_item_data(item.clip_data["id"], updated)
+        self._commit("Slip edit", before)
+        return True
+
+    def slide_selected(self, delta_frames: int) -> bool:
+        """Move a clip and ripple same-track neighbours to keep them adjacent."""
+        items = self._selected_items()
+        if len(items) != 1:
+            return False
+        before = self.snapshot()
+        item = items[0]
+        moved, shifts = slide_edit(
+            dict(item.clip_data),
+            self._item_data(item.clip_data.get("id")),
+            delta_frames * self.frame_ms,
+            self._fps,
+        )
+        self._replace_item_data(moved["id"], moved)
+        for cid, new_start in shifts:
+            peer = self._find_item(cid)
+            if peer is None or self.is_track_locked(
+                int(peer.clip_data.get("track_index", 0))
+            ):
+                continue
+            track = int(peer.clip_data.get("track_index", 0))
+            peer.clip_data["start"] = new_start
+            peer.setPos(new_start * self._scale(), track * self._track_height + 5)
+        self._commit("Slide edit", before)
+        return True
+
+    def add_track(self, track_type: str = "video") -> int:
+        """Append a track and return its index."""
+        before = self.snapshot()
+        index = len(self._track_headers)
+        self._add_track_header(f"{'A' if track_type == 'audio' else 'V'}{index + 1}", track_type)
+        self._commit("Add track", before)
+        self.track_visibility_changed.emit(index, True)
+        return index
+
+    def remove_track(self, index: int) -> bool:
+        """Remove an empty, unlocked track; never silently removes clips."""
+        if not 0 <= index < len(self._track_headers) or len(self._track_headers) <= 1:
+            return False
+        if any(
+            int(data.get("track_index", 0)) == index
+            for data in self._item_data()
+        ):
+            return False
+        before = self.snapshot()
+        header = self._track_headers.pop(index)
+        self.headers_vbox.removeWidget(header)
+        header.deleteLater()
+        self._track_types.pop(index)
+        for data in self._item_data():
+            current = int(data.get("track_index", 0))
+            if current > index:
+                self._replace_item_data(
+                    data["id"], {**data, "track_index": current - 1}
+                )
+        for group in (self._muted_tracks, self._locked_tracks, self._hidden_tracks):
+            shifted = [value - 1 for value in group if value > index]
+            group.discard(index)
+            group.update(shifted)
+        self._commit("Remove track", before)
+        return True
+
+    def rename_track(self, index: int, name: str) -> bool:
+        if not 0 <= index < len(self._track_headers) or not str(name).strip():
+            return False
+        before = self.snapshot()
+        self._track_headers[index].set_name(str(name).strip())
+        self._commit("Rename track", before)
+        return True
+
+    def rename_track_dialog(self) -> bool:
+        selected = self._selected_items()
+        index = (
+            int(selected[0].clip_data.get("track_index", 0))
+            if selected
+            else max(0, len(self._track_headers) - 1)
+        )
+        if not 0 <= index < len(self._track_headers):
+            return False
+        current = self._track_headers[index].name_label.text()
+        name, accepted = QInputDialog.getText(
+            self, "Rename Track", "Track name:", text=current
+        )
+        return bool(accepted and self.rename_track(index, str(name)))
+
+    def set_track_height(self, height: int) -> None:
+        """Apply a uniform track height to headers and clips."""
+        self._track_height = max(40, int(height))
+        for header in self._track_headers:
+            header.set_height(self._track_height)
+        self._set_zoom(self._zoom)
+
+    def add_marker(self, position_ms: Optional[int] = None, label: Optional[str] = None) -> bool:
+        """Add a frame-accurate marker at the playhead."""
+        before = self.snapshot()
+        time_ms = quantize_to_frame(
+            self.get_playhead() if position_ms is None else position_ms,
+            self._fps,
+        )
+        if any(int(marker["time_ms"]) == time_ms for marker in self._markers):
+            return False
+        name = str(label or f"Marker {len(self._markers) + 1}")
+        self._markers.append(
+            {
+                "time_ms": time_ms,
+                "label": name,
+                "duration_ms": 0,
+                "color": "#ffffff",
+                "notes": "",
+            }
+        )
+        self._markers.sort(key=lambda marker: marker["time_ms"])
+        self._render_markers()
+        return self._commit("Add marker", before)
+
+    def rename_marker(self, time_ms: int, label: str) -> bool:
+        marker = next(
+            (item for item in self._markers if int(item["time_ms"]) == time_ms),
+            None,
+        )
+        if marker is None or not str(label).strip():
+            return False
+        before = self.snapshot()
+        marker["label"] = str(label).strip()
+        self._render_markers()
+        return self._commit("Rename marker", before)
+
+    def delete_marker(self, time_ms: int) -> bool:
+        before = self.snapshot()
+        remaining = [
+            marker
+            for marker in self._markers
+            if int(marker["time_ms"]) != time_ms
+        ]
+        if len(remaining) == len(self._markers):
+            return False
+        self._markers = remaining
+        self._render_markers()
+        return self._commit("Delete marker", before)
+
+    def rename_marker_dialog(self) -> bool:
+        time_ms = quantize_to_frame(self.get_playhead(), self._fps)
+        marker = next(
+            (item for item in self._markers if int(item["time_ms"]) == time_ms),
+            None,
+        )
+        if marker is None:
+            nearest = min(
+                self._markers,
+                key=lambda item: abs(int(item["time_ms"]) - self.get_playhead()),
+                default=None,
+            )
+            if nearest is None:
+                return False
+            time_ms = int(nearest["time_ms"])
+            marker = nearest
+        label, accepted = QInputDialog.getText(
+            self, "Rename Marker", "Marker name:", text=marker["label"]
+        )
+        return bool(accepted and self.rename_marker(time_ms, str(label)))
+
+    def delete_marker_at_playhead(self) -> bool:
+        time_ms = quantize_to_frame(self.get_playhead(), self._fps)
+        if not any(
+            int(marker["time_ms"]) == time_ms for marker in self._markers
+        ):
+            return False
+        return self.delete_marker(time_ms)
+
+    def next_marker(self) -> Optional[int]:
+        current = self.get_playhead()
+        following = [
+            marker["time_ms"]
+            for marker in self._markers
+            if int(marker["time_ms"]) > current
+        ]
+        if not following:
+            return None
+        target = min(following)
+        self.set_playhead(target, emit=True)
+        return target
+
+    def previous_marker(self) -> Optional[int]:
+        current = self.get_playhead()
+        earlier = [
+            marker["time_ms"]
+            for marker in self._markers
+            if int(marker["time_ms"]) < current
+        ]
+        if not earlier:
+            return None
+        target = max(earlier)
+        self.set_playhead(target, emit=True)
+        return target
+
+    def _render_markers(self) -> None:
+        for item in self._marker_items:
+            self.scene.removeItem(item)
+        self._marker_items.clear()
+        scale = self._scale()
+        height = max(1000, len(self._track_headers) * self._track_height + RULER_HEIGHT)
+        for marker in self._markers:
+            line = QGraphicsLineItem(0, RULER_HEIGHT, 0, height)
+            line.setPen(QPen(QColor("#f0c674"), 2))
+            line.setPos(int(marker["time_ms"]) * scale, 0)
+            self.scene.addItem(line)
+            self._marker_items.append(line)
+
     def _apply_ripple(
         self, from_ms: int, delta_ms: int, ignore_ids: tuple
     ) -> None:
@@ -1056,11 +1883,12 @@ class TimelinePanel(BasePanel):
             if self.is_track_locked(track):
                 continue
             item.clip_data["start"] = new_start
-            item.setPos(new_start * self._scale(), track * TRACK_HEIGHT + 5)
+            item.setPos(new_start * self._scale(), track * self._track_height + 5)
             self.clip_moved.emit(item.clip_data, track, new_start)
 
     def razor_clip(self, item_id: str, split_ms: int) -> None:
-        """Split a clip into two distinct items at *split_ms*."""
+        """Split a clip into two distinct items at a frame boundary."""
+        split_ms = quantize_to_frame(split_ms, self._fps)
         item = self._find_item(item_id)
         if item is None:
             return
@@ -1103,7 +1931,7 @@ class TimelinePanel(BasePanel):
             new_item.ms_to_px = scale
             new_item.is_audio = item.is_audio
             new_item.waveform = list(item.waveform)
-            new_item.setPos(new_start * scale, track * TRACK_HEIGHT + 5)
+            new_item.setPos(new_start * scale, track * self._track_height + 5)
             self.scene.addItem(new_item)
             self._clips.append(new_item)
             created.append(segment)
@@ -1120,7 +1948,7 @@ class TimelinePanel(BasePanel):
             return
         before = self.snapshot()
         scale = self._scale()
-        item.setPos(new_start_ms * scale, new_track_index * TRACK_HEIGHT + 5)
+        item.setPos(new_start_ms * scale, new_track_index * self._track_height + 5)
         item.clip_data["start"] = new_start_ms
         item.clip_data["track_index"] = new_track_index
         self.clip_moved.emit(item.clip_data, new_track_index, new_start_ms)

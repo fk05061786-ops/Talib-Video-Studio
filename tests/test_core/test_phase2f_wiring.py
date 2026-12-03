@@ -28,7 +28,14 @@ from src.core.render_presets import (
 from src.core.subtitles import SubtitleCue
 
 
-if "PySide6.QtCore" not in sys.modules:
+try:  # real Qt needs no stub
+    import PySide6.QtCore  # noqa: F401
+
+    _NEED_QT_STUB = False
+except ImportError:
+    _NEED_QT_STUB = True
+
+if _NEED_QT_STUB and "PySide6.QtCore" not in sys.modules:
     qt_core = types.ModuleType("PySide6.QtCore")
 
     class _QThread:
