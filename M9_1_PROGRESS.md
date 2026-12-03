@@ -115,3 +115,41 @@ management). The toolbar entry used the bare one.
 
 **Status:** Linux offscreen verified. Windows runtime: **unverified**.
 Wave 1 `timeline.py` untouched.
+
+## Wave 5 — Preview OverflowError root cause + fix (2026-12-03, DONE)
+
+**Bug covered:** #6b (`preview_engine.py:366 OverflowError` from
+`position_changed.emit`). Bug #6a (`GraphicsView::dragLeaveEvent` warning) is
+**deferred** — its fix lives in `TimelineView` (`timeline.py`), which is
+frozen until Wave 1 is verified on Windows.
+
+**Root cause (reproduced in a test before fixing):**
+`position_changed = Signal(int)` is a 32-bit C++ int. `_emit_position`
+emits `ms_from_frame(frame, fps)` unbounded; a huge frame index (e.g. 10**9)
+produces ms = 33,333,333,333 → shiboken raises
+`OverflowError: Value ... exceeds limits of type [signed] "i"` (with
+wraparound to -1026405035 on some paths). Tiny/garbage fps passes the old
+`> 0` guards (`set_project` / `_timeline_data`), multiplying frames into the
+overflow range (e.g. fps 0.001 → frame 86000 → 2.15e9 ms).
+
+**Changes (`src/ui/preview_engine.py` only):**
+- `_normalise_fps()` helper: finite, 1.0–240.0, else fallback — used in
+  `__init__`, `set_project`, `_timeline_data`.
+- `_emit_position()` clamps the emitted ms to `2147483647` (int32 max).
+
+**Tests:**
+- `tests/test_ui/test_m9_1_wave5_preview.py` — 5 tests; the clamp test
+  **reproduced the exact OverflowError before the fix** and passes after.
+  **5/5 PASS offscreen.**
+- Full suite: **504 tests, OK, 0 skipped.**
+
+**Status:** Linux offscreen verified. Windows runtime: **unverified**.
+Wave 1 `timeline.py` untouched.
+
+## Deferred (needs user decision / Windows verify)
+
+- **#6a dragLeaveEvent fix**: one-line `dragLeaveEvent` override in
+  `TimelineView` — blocked by the Wave 1 freeze on `timeline.py`. Revisit
+  after Windows verification of Wave 1.
+- **Wave 4 thumbnails**: not started (user instruction).
+- **M10**: not started (user instruction).

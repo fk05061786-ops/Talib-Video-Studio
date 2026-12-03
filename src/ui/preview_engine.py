@@ -7,6 +7,7 @@ in a bounded LRU cache keyed by timeline revision, frame and preview mode.
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -282,7 +283,7 @@ class PreviewEngine(QObject):
         super().__init__(parent)
         self.ffmpeg_bin = str(ffmpeg_bin)
         self.ffprobe_bin = str(ffprobe_bin)
-        self._fps = float(fps) if fps and float(fps) > 0 else 30.0
+        self._fps = self._normalise_fps(fps, 30.0)
         self._resolution = str(resolution or "1920x1080")
         self._mode = "full"
         self._frame = 0
@@ -307,8 +308,19 @@ class PreviewEngine(QObject):
     def set_state_provider(self, provider: Callable[[], Optional[Dict[str, Any]]]) -> None:
         self._state_provider = provider
 
+    @staticmethod
+    def _normalise_fps(value: Any, fallback: float) -> float:
+        """Reject absurd frame rates; Signal(int) positions are 32-bit."""
+        try:
+            rate = float(value)
+        except (TypeError, ValueError):
+            return fallback
+        if not math.isfinite(rate) or not 1.0 <= rate <= 240.0:
+            return fallback
+        return rate
+
     def set_project(self, fps: float, resolution: str) -> None:
-        rate = float(fps) if fps and float(fps) > 0 else self._fps
+        rate = self._normalise_fps(fps, self._fps)
         if rate != self._fps or str(resolution) != self._resolution:
             self._fps = rate
             self._resolution = str(resolution or self._resolution)
@@ -363,7 +375,9 @@ class PreviewEngine(QObject):
 
     def _emit_position(self, frame: int) -> None:
         self._display_frame = max(0, int(frame))
-        self.position_changed.emit(ms_from_frame(self._display_frame, self._fps))
+        position_ms = ms_from_frame(self._display_frame, self._fps)
+        # Signal(int) is a 32-bit C++ int; huge frames must not overflow it.
+        self.position_changed.emit(min(position_ms, 2147483647))
 
     def _stop_audio(self, wait: bool = False) -> None:
         self._audio_timer.stop()
@@ -490,7 +504,7 @@ class PreviewEngine(QObject):
         data = provider() if provider is not None else None
         if not data or not data.get("clips"):
             return None
-        fps = float(data.get("fps", self._fps) or self._fps)
+        fps = self._normalise_fps(data.get("fps", self._fps), self._fps)
         resolution = str(data.get("resolution", self._resolution) or self._resolution)
         state = TimelineState(
             clips=[dict(clip) for clip in data.get("clips", [])],
