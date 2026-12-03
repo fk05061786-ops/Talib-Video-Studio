@@ -148,6 +148,32 @@ def scrub_position_ms(
     return quantize_to_frame(position, fps)
 
 
+def thumbnail_layout(w: float) -> tuple[int, int]:
+    """Return ``(count, thumb_width)`` for a filmstrip across *w* pixels."""
+    count = clamp(int(round(w / 80.0)), 3, 16)
+    width = clamp(int(round(w / count)), 96, 240)
+    return count, width
+
+
+def thumbnail_source_rect(
+    source_w: float, source_h: float, tile_w: float, tile_h: float
+) -> tuple[float, float, float, float]:
+    """Return the ``(x, y, w, h)`` source crop that fills a tile unstretched.
+
+    The largest slice of the source frame matching the tile aspect is
+    centre-cropped, so drawing never distorts the frame.
+    """
+    if source_w <= 0 or source_h <= 0 or tile_w <= 0 or tile_h <= 0:
+        return (0.0, 0.0, max(0.0, source_w), max(0.0, source_h))
+    source_aspect = source_w / source_h
+    tile_aspect = tile_w / tile_h
+    if source_aspect > tile_aspect:
+        crop_w = source_h * tile_aspect
+        return ((source_w - crop_w) / 2.0, 0.0, crop_w, source_h)
+    crop_h = source_w / tile_aspect
+    return (0.0, (source_h - crop_h) / 2.0, source_w, crop_h)
+
+
 def snap_position(
     position_ms: int, targets: Iterable[int], threshold_ms: int
 ) -> int:

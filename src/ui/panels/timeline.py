@@ -53,6 +53,8 @@ from src.core.timeline_ops import (
     clip_scene_y,
     resolve_press_action,
     scrub_position_ms,
+    thumbnail_layout,
+    thumbnail_source_rect,
     snap_position,
     overlapping_clip,
     resolve_move,
@@ -151,11 +153,15 @@ class VisualClipItem(QGraphicsItem):
 
         if self.thumbnails:
             tile_width = max(1.0, self.w / len(self.thumbnails))
+            tile_height = self.h - 18
             for index, pixmap in enumerate(self.thumbnails):
+                crop_x, crop_y, crop_w, crop_h = thumbnail_source_rect(
+                    pixmap.width(), pixmap.height(), tile_width, tile_height
+                )
                 painter.drawPixmap(
-                    QRectF(index * tile_width, 14, tile_width, self.h - 18),
+                    QRectF(index * tile_width, 14, tile_width, tile_height),
                     pixmap,
-                    QRectF(pixmap.rect()),
+                    QRectF(crop_x, crop_y, crop_w, crop_h),
                 )
         elif not self.is_audio:
             painter.setPen(QPen(QColor("#3d5a75"), 1))
@@ -839,7 +845,13 @@ class TimelinePanel(BasePanel):
             return
         key = f"{path}|{int(item.w)}"
         if key not in self._thumbnail_pixmaps:
-            files = self._asset_cache.thumbnails(path, count=3, width=96, height=54)
+            count, thumb_width = thumbnail_layout(int(item.w))
+            files = self._asset_cache.thumbnails(
+                path,
+                count=count,
+                width=thumb_width,
+                height=max(2, thumb_width * 9 // 16),
+            )
             self._thumbnail_pixmaps[key] = [QPixmap(str(file)) for file in files]
         item.set_thumbnails(self._thumbnail_pixmaps[key])
 

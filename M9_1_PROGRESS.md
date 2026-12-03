@@ -146,10 +146,31 @@ overflow range (e.g. fps 0.001 → frame 86000 → 2.15e9 ms).
 **Status:** Linux offscreen verified. Windows runtime: **unverified**.
 Wave 1 `timeline.py` untouched.
 
-## Deferred (needs user decision / Windows verify)
+## Wave 4 — Thumbnail aspect ratio + density (2026-12-03, DONE)
 
-- **#6a dragLeaveEvent fix**: one-line `dragLeaveEvent` override in
-  `TimelineView` — blocked by the Wave 1 freeze on `timeline.py`. Revisit
-  after Windows verification of Wave 1.
-- **Wave 4 thumbnails**: not started (user instruction).
-- **M10**: not started (user instruction).
+**Bug covered:** #5 (V1 clip thumbnails stretched and blocky).
+
+**Root cause:** `VisualClipItem.paint` stretched every 96×54 pixmap into a
+tile of arbitrary aspect (`QRectF(pixmap.rect())` as source), and only 3
+thumbnails were generated per clip regardless of clip width.
+
+**Changes:**
+- `src/core/timeline_ops.py`: new Qt-free helpers `thumbnail_layout()`
+  (count = clip-width/80 clamped 3..16, thumb width clamped 96..240) and
+  `thumbnail_source_rect()` (centre-crop of the source frame to the tile
+  aspect — drawing can no longer distort frames).
+- `src/ui/panels/timeline.py` (thumbnail code only; Wave 1 code untouched):
+  `paint()` draws each pixmap through the aspect-preserving source crop;
+  `_ensure_assets()` requests count/width/height from `thumbnail_layout()`
+  (height = width × 9/16). Disk cache already keys on clip width, so zooming
+  regenerates at the right density.
+
+**Tests:**
+- `tests/test_core/test_m9_1_wave4_thumbs.py` — 7 Qt-free tests (layout
+  bounds, crop math incl. degenerate dims). All pass WITHOUT PySide6.
+- `tests/test_ui/test_m9_1_wave4_paint_smoke.py` — 2 offscreen paint tests
+  (thumbnail band actually painted; no-thumbnail path). PASS.
+- Full suite: **513 tests, OK, 0 skipped.**
+
+**Status:** Linux offscreen verified. Windows runtime: **unverified**.
+Wave 1 code untouched.
