@@ -47,3 +47,34 @@ selectable/movable).
 **Status:** Linux offscreen fully verified (Qt-free + QTest + full suite,
 including a real offscreen export via the pre-existing export-panel test).
 Windows runtime: **unverified** (user to re-test on Windows build).
+
+## Wave 2 — Slider value labels + live preview proof (2026-12-03, DONE)
+
+**Bug covered:** #3 (sliders "don't work" and show no value).
+
+**Root cause confirmed:** wiring was already correct (sliders →
+`export_settings_changed` → preview refresh + export filters). What was
+missing: no value readout next to any slider.
+
+**Changes (`src/ui/panels/export_panel.py` only):**
+- Every slider row now has a live value label: Speed "1.4x", Volume "150%",
+  Brightness/Vibrance/Warmth/Tint "+25"/"-30", Contrast/Saturation/Similarity/
+  Blend/Scale "130%".
+- `slider_row()` helper creates label + auto-updates on `valueChanged`;
+  readouts tracked in `self._slider_readouts`. Speed/Volume rows migrated to
+  the same helper (single code path).
+
+**Preview actually changes (user condition):** chain verified end-to-end —
+slider `valueChanged` → `export_settings_changed` → MainWindow
+`_refresh_preview_after_edit` → `preview_engine.invalidate_cache()` +
+`seek(playhead)`. Pinned by
+`TestSliderPreviewRefresh.test_slider_change_refreshes_preview_engine`.
+
+**Tests:**
+- `tests/test_ui/test_m9_1_wave2_sliders.py` — 7 tests (labels for all 11
+  sliders, settings flow + signal, programmatic label update, preview-refresh
+  chain). **7/7 PASS offscreen.**
+- Full suite: **498 tests, OK, 0 skipped.**
+
+**Status:** Linux offscreen verified. Windows runtime: **unverified**.
+Wave 1 `timeline.py` untouched.

@@ -219,23 +219,38 @@ class ExportPanel(BasePanel):
         fps_layout.addWidget(self._fps_spin, 1)
         settings_layout.addLayout(fps_layout)
 
+        self._slider_readouts = {}
+
+        def signed(value: int) -> str:
+            return str(value) if value <= 0 else f"+{value}"
+
+        def slider_row(container, label, low, high, value, fmt):
+            row = QHBoxLayout()
+            control = QSlider(Qt.Horizontal)
+            control.setRange(low, high)
+            control.setValue(value)
+            readout = QLabel(fmt(value))
+            readout.setMinimumWidth(56)
+            readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            row.addWidget(QLabel(label))
+            row.addWidget(control, 1)
+            row.addWidget(readout)
+            container.addLayout(row)
+            self._slider_readouts[control] = readout
+            control.valueChanged.connect(
+                lambda val, widget=readout, fn=fmt: widget.setText(fn(val))
+            )
+            return control
+
         # Speed
-        speed_layout = QHBoxLayout()
-        self._speed_slider = QSlider(Qt.Horizontal)
-        self._speed_slider.setRange(1, 10)
-        self._speed_slider.setValue(5)
-        speed_layout.addWidget(QLabel("Speed:"))
-        speed_layout.addWidget(self._speed_slider, 1)
-        settings_layout.addLayout(speed_layout)
+        self._speed_slider = slider_row(
+            settings_layout, "Speed:", 1, 10, 5, lambda v: f"{v / 5.0:.1f}x"
+        )
 
         # Volume
-        vol_layout = QHBoxLayout()
-        self._volume_slider = QSlider(Qt.Horizontal)
-        self._volume_slider.setRange(0, 200)
-        self._volume_slider.setValue(100)
-        vol_layout.addWidget(QLabel("Volume:"))
-        vol_layout.addWidget(self._volume_slider, 1)
-        settings_layout.addLayout(vol_layout)
+        self._volume_slider = slider_row(
+            settings_layout, "Volume:", 0, 200, 100, lambda v: f"{v}%"
+        )
 
         # Text overlay
         self._text_edit = QLineEdit()
@@ -266,27 +281,27 @@ class ExportPanel(BasePanel):
         duration_layout.addWidget(self._end_spin, 1)
         settings_layout.addLayout(duration_layout)
 
-        def slider_row(container, label, low, high, value):
-            row = QHBoxLayout()
-            control = QSlider(Qt.Horizontal)
-            control.setRange(low, high)
-            control.setValue(value)
-            row.addWidget(QLabel(label))
-            row.addWidget(control, 1)
-            container.addLayout(row)
-            return control
-
         # Color grading
         grade_frame = QFrame()
         grade_frame.setObjectName("panel-container")
         grade_layout = QVBoxLayout(grade_frame)
         grade_layout.addWidget(QLabel("Color Grading:"))
-        self._brightness_slider = slider_row(grade_layout, "Brightness", -100, 100, 0)
-        self._contrast_slider = slider_row(grade_layout, "Contrast", 0, 200, 100)
-        self._saturation_slider = slider_row(grade_layout, "Saturation", 0, 200, 100)
-        self._vibrance_slider = slider_row(grade_layout, "Vibrance", -100, 100, 0)
-        self._warmth_slider = slider_row(grade_layout, "Warmth", -100, 100, 0)
-        self._tint_slider = slider_row(grade_layout, "Tint", -100, 100, 0)
+        self._brightness_slider = slider_row(
+            grade_layout, "Brightness", -100, 100, 0, signed
+        )
+        self._contrast_slider = slider_row(
+            grade_layout, "Contrast", 0, 200, 100, lambda v: f"{v}%"
+        )
+        self._saturation_slider = slider_row(
+            grade_layout, "Saturation", 0, 200, 100, lambda v: f"{v}%"
+        )
+        self._vibrance_slider = slider_row(
+            grade_layout, "Vibrance", -100, 100, 0, signed
+        )
+        self._warmth_slider = slider_row(
+            grade_layout, "Warmth", -100, 100, 0, signed
+        )
+        self._tint_slider = slider_row(grade_layout, "Tint", -100, 100, 0, signed)
         settings_layout.addWidget(grade_frame)
 
         # Chroma key
@@ -308,9 +323,11 @@ class ExportPanel(BasePanel):
         preset_row.addWidget(self._chroma_color_combo, 1)
         chroma_layout.addLayout(preset_row)
         self._chroma_similarity_slider = slider_row(
-            chroma_layout, "Similarity", 0, 100, 20
+            chroma_layout, "Similarity", 0, 100, 20, lambda v: f"{v}%"
         )
-        self._chroma_blend_slider = slider_row(chroma_layout, "Blend", 0, 100, 5)
+        self._chroma_blend_slider = slider_row(
+            chroma_layout, "Blend", 0, 100, 5, lambda v: f"{v}%"
+        )
         settings_layout.addWidget(chroma_frame)
 
         # Proxy editing
@@ -319,7 +336,9 @@ class ExportPanel(BasePanel):
         proxy_layout = QVBoxLayout(proxy_frame)
         self._proxy_enabled = QCheckBox("Use Proxy Media")
         proxy_layout.addWidget(self._proxy_enabled)
-        self._proxy_scale_slider = slider_row(proxy_layout, "Scale", 10, 100, 50)
+        self._proxy_scale_slider = slider_row(
+            proxy_layout, "Scale", 10, 100, 50, lambda v: f"{v}%"
+        )
         proxy_row = QHBoxLayout()
         self._proxy_resolution_combo = QComboBox()
         self._proxy_resolution_combo.addItems(["960x540", "1280x720", "640x360"])
