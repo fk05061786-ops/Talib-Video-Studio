@@ -333,6 +333,11 @@ class TimelineView(QGraphicsView):
     def dragMoveEvent(self, event) -> None:
         event.acceptProposedAction()
 
+    def dragLeaveEvent(self, event) -> None:
+        # Qt logs "drag leave received before drag enter" when a media-bin
+        # drag is cancelled mid-flight; consuming the leave silences it.
+        event.accept()
+
     def dropEvent(self, event) -> None:
         """Import a media file dropped onto a timeline track."""
         mime = event.mimeData()

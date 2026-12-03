@@ -174,3 +174,33 @@ thumbnails were generated per clip regardless of clip width.
 
 **Status:** Linux offscreen verified. Windows runtime: **unverified**.
 Wave 1 code untouched.
+
+## Wave 6 — dragLeaveEvent fix, bug #6a (2026-12-03, DONE)
+
+**Bug covered:** #6a (`GraphicsView::dragLeaveEvent: drag leave received
+before drag enter` warning in logs).
+
+**Root cause:** `TimelineView` accepted drops and handled
+enter/move/drop, but had no `dragLeaveEvent` override; when a media-bin
+`QDrag` (media_bin.py:136) is cancelled mid-flight, Qt delivers a leave
+without a matching enter and logs the warning.
+
+**Changes (`src/ui/panels/timeline.py`, add-only — no Wave 1 logic touched):**
+- `TimelineView.dragLeaveEvent` override that accepts the event, silencing
+  the warning without affecting drop handling.
+
+**Tests:**
+- `tests/test_ui/test_m9_1_dragleave.py` — a leave event dispatched without
+  a prior enter is accepted. **PASS offscreen.**
+- Full suite: **514 tests, OK, 0 skipped.**
+
+**Status:** Linux offscreen verified. Windows runtime: **unverified**.
+
+## M9.1 wrap-up
+
+All six reported Windows bugs are now addressed in code: #1/#2 (Wave 1),
+#3 (Wave 2), #4 (Wave 3), #5 (Wave 4), #6a (Wave 6), #6b (Wave 5).
+Remaining: **manual Windows verification of every wave** (each section above
+is marked unverified) — test on the Windows build with the tag `m9-rc1-safe`
+as rollback. **M10 not started** (user instruction). Local commits only; no
+push.
