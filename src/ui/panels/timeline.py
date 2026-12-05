@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QRunnable,
     QRectF,
     QThreadPool,
+    QTimer,
     Qt,
     Signal,
 )
@@ -176,6 +177,11 @@ class VisualClipItem(QGraphicsItem):
         self._update_geometry()
 
     def _update_geometry(self) -> None:
+        # boundingRect() depends on w/h: notify the scene BEFORE changing
+        # them so its spatial index never keeps a stale rect for this item
+        # (a stale index entry becomes a dangling pointer once the item is
+        # deleted during undo/razor/delete and aborts on the next event).
+        self.prepareGeometryChange()
         duration = int(self.clip_data.get("duration", 1000))
         self.w = max(MIN_CLIP_WIDTH_PX, duration * self.ms_to_px)
         self.h = TRACK_HEIGHT - 10
@@ -617,6 +623,8 @@ class TimelinePanel(BasePanel):
         self._undo_stack = UndoStack()
         self._restoring = False
         self._batching = False
+        self._retired_items: List[VisualClipItem] = []
+        self._retire_scheduled = False
         self._waveform_cache: Dict[str, List[float]] = {}
         self._asset_pending: set[str] = set()
         self._asset_epoch = 0
@@ -1284,12 +1292,32 @@ class TimelinePanel(BasePanel):
         self._emit_history_state()
         return True
 
+    def _retire_clip_item(self, item: VisualClipItem) -> None:
+        """Remove a clip item now; free its C++ object next event-loop turn.
+
+        Deleting QGraphicsItems synchronously inside event dispatch (for
+        example undo triggered by a Ctrl+Z key press) aborts natively on
+        Windows: Qt may still deliver the pending key/paint events of the
+        current dispatch to the freed item. Keeping a Python reference
+        until the next tick lets the current dispatch finish safely.
+        """
+        self.scene.removeItem(item)
+        self._retired_items.append(item)
+        if not self._retire_scheduled:
+            self._retire_scheduled = True
+            QTimer.singleShot(0, self._delete_retired_items)
+
+    def _delete_retired_items(self) -> None:
+        """Drop deferred references so retired clip items are freed now."""
+        self._retire_scheduled = False
+        self._retired_items.clear()
+
     def _restore_state(self, state: TimelineState) -> None:
         """Rebuild visual clips/track flags from a snapshot."""
         self._restoring = True
         try:
             for item in list(self._clips):
-                self.scene.removeItem(item)
+                self._retire_clip_item(item)
             self._clips.clear()
             self._transitions = [dict(item) for item in state.transitions]
             self._muted_tracks = set(state.muted_tracks)
@@ -1409,7 +1437,7 @@ class TimelinePanel(BasePanel):
         duration = int(item.clip_data.get("duration", 0))
         end = start + duration
 
-        self.scene.removeItem(item)
+        self._retire_clip_item(item)
         self._clips.remove(item)
         self._transitions = [
             t
@@ -2168,7 +2196,7 @@ class TimelinePanel(BasePanel):
         if not segments:
             return
 
-        self.scene.removeItem(item)
+        self._retire_clip_item(item)
         self._clips.remove(item)
         self._transitions = [
             t

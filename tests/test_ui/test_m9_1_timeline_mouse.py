@@ -172,6 +172,19 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         self.assertTrue(trimmed, "clip_trimmed was not emitted")
         self.assertEqual(item.clip_data["duration"], 3000)
 
+    def test_undo_retires_old_items_before_deleting_them(self):
+        item = self._add_clip(1, 1000, duration=2000)
+        self.assertIn(item, self.panel._clips)
+        self.assertTrue(self.panel.undo())
+        # The old item leaves the scene at once, but its C++ object must
+        # stay alive until the next event-loop turn: deleting it inside
+        # key-event dispatch (Ctrl+Z undo) aborts natively on Windows.
+        self.assertNotIn(item, self.panel._clips)
+        self.assertNotIn(item, self.panel.scene.items())
+        self.assertIn(item, self.panel._retired_items)
+        self.panel._delete_retired_items()
+        self.assertEqual(self.panel._retired_items, [])
+
     def test_clip_top_stays_below_ruler_band(self):
         from src.ui.panels.timeline import LANE_TOP_OFFSET, VisualClipItem
 
