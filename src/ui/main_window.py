@@ -1,0 +1,1548 @@
+"""MainWindow for Talib Video Studio.
+
+Provides the central application window with a dark-themed UI, action bar,
+video player viewport, and status bar. Designed so Parts 2–4 can plug in
+via clear method hooks without rewriting the window structure.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional
+
+from typing import Any
+from PySide6.QtCore import Qt, Signal, QObject, QEvent, QByteArray
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QPushButton,
+    QLabel,
+    QStatusBar,
+    QFrame,
+    QSplitter,
+    QTabWidget,
+    QStackedWidget,
+    QDockWidget,
+    QFileDialog,
+    QMessageBox,
+    QToolBar,
+    QWidgetAction,
+    QComboBox,
+    QMenuBar,
+)
+
+from .dialogs import show_import_dialog, show_export_dialog, show_ffmpeg_settings
+from .panels import (
+    ColorPanel,
+    EffectsPanel,
+    ExportPanel,
+    MediaBinPanel,
+    MonitorPanel,
+    PropertiesPanel,
+    TimelinePanel,
+)
+from src.core.media import get_media_info
+from src.core.export_helpers import EXPORT_GUARD, merge_export_settings
+from src.core.undo import TimelineState
+from src.core.project_file import (
+    PROJECT_EXTENSION,
+    ProjectDocument,
+    load_project,
+    save_project as write_project,
+)
+from src.core.proxy import ProxyManager, normalize_proxy
+from src.core.timeline_ops import frame_from_ms
+from src.core.shortcuts import (
+    SHORTCUTS,
+    ShortcutAction,
+    dispatch_shortcut,
+    is_text_input_class,
+    resolve_shortcut,
+)
+from src.core.workspace_state import (
+    decode_dock_state,
+    encode_dock_state,
+    normalize_workspace,
+)
+from src.app.project import Project
+from src.app.startup import init_effect_registry
+from src.utils.ffmpeg import export_kwargs
+from src.utils.ffmpeg_manager import FFmpegManager
+from src.app.session import Session
+from src.ui.preview_engine import PreviewEngine
+
+logger = logging.getLogger(__name__)
+
+
+class MainWindow(QMainWindow):
+    """Main application window for Talib Video Studio.
+
+    Parameters
+    ----------
+    config: dict | None, optional
+        Configuration dictionary. Window title is derived from
+        ``config.get("APP_NAME", "Talib Video Studio")`` if provided.
+    """
+
+    cleanup_finished = Signal()
+
+    def __init__(
+        self,
+        config: Optional[dict] = None,
+        registry: Optional[Any] = None,
+    ) -> None:
+        super().__init__()
+        self._config = config or {}
+        self.effect_registry = (
+            registry if registry is not None else init_effect_registry(self._config)
+        )
+        self._video_player: Optional["VideoPlayerWidget"] = None
+        self._monitor_panel: Optional[MonitorPanel] = None
+        self._timeline_panel: Optional[TimelinePanel] = None
+        self._export_panel: Optional[ExportPanel] = None
+        self._import_seq = 0
+        self._main_splitter: Optional[QSplitter] = None
+        self._project = Project()
+        self._session = Session()
+        self._dirty = False
+        self._saved_workspace: dict = {}
+        self._ffmpeg_manager = FFmpegManager(config=self._config)
+        self._proxy_manager = ProxyManager(
+            ffmpeg_bin=self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
+        )
+        self._preview_engine = PreviewEngine(
+            ffmpeg_bin=self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg",
+            ffprobe_bin=self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+            fps=float(self._project.settings.get("fps", 30.0) or 30.0),
+            resolution=str(self._project.settings.get("resolution", "1920x1080")),
+        )
+        self._setup_ui()
+        self._wire_signals()
+        self._install_shortcuts()
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+
+    def _setup_ui(self) -> None:
+        """Build a dockable, non-linear editing workspace."""
+        app_name = self._config.get("APP_NAME", "Talib Video Studio")
+        self.setWindowTitle(app_name)
+        self.setMinimumSize(900, 600)
+        screen = QApplication.instance().primaryScreen() if QApplication.instance() else None
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.resize(
+                max(900, int(available.width() * 0.88)),
+                max(600, int(available.height() * 0.88)),
+            )
+
+        # ------------------------------------------------------------------
+        # Toolbar and keyboard actions
+        # ------------------------------------------------------------------
+        self._undo_action = QAction("Undo", self)
+        self._undo_action.setShortcut("Ctrl+Z")
+        self._undo_action.triggered.connect(self.undo)
+        self._redo_action = QAction("Redo", self)
+        self._redo_action.setShortcut("Ctrl+Y")
+        self._redo_action.triggered.connect(self.redo)
+        self._redo_alt_action = QAction("Redo", self)
+        self._redo_alt_action.setShortcut("Ctrl+Shift+Z")
+        self._redo_alt_action.triggered.connect(self.redo)
+        self._open_action = QAction("Open Project", self)
+        self._open_action.setShortcut("Ctrl+O")
+        self._open_action.triggered.connect(self.open_project)
+        self._save_action = QAction("Save Project", self)
+        self._save_action.setShortcut("Ctrl+S")
+        self._save_action.triggered.connect(self.save_project)
+        self._save_as_action = QAction("Save Project As...", self)
+        self._save_as_action.setShortcut("Ctrl+Shift+S")
+        self._save_as_action.triggered.connect(self.save_as_project)
+        self._generate_proxy_action = QAction("Generate Proxy", self)
+        self._generate_proxy_action.setShortcut("Ctrl+P")
+        self._generate_proxy_action.triggered.connect(self.generate_proxy)
+        self._use_proxies_action = QAction("Use Proxy Media", self)
+        self._use_proxies_action.setCheckable(True)
+        self._use_proxies_action.toggled.connect(self.toggle_proxies)
+        self._configure_ffmpeg_action = QAction("Configure FFmpeg...", self)
+        self._configure_ffmpeg_action.triggered.connect(self.configure_ffmpeg)
+        for action in (
+            self._undo_action,
+            self._redo_action,
+            self._redo_alt_action,
+            self._open_action,
+            self._save_action,
+            self._save_as_action,
+            self._generate_proxy_action,
+            self._use_proxies_action,
+            self._configure_ffmpeg_action,
+        ):
+            self.addAction(action)
+
+        toolbar = QToolBar("Main", self)
+        toolbar.setObjectName("main_toolbar")
+        toolbar.setMovable(False)
+
+        def tool(text: str, slot, enabled: bool = True) -> QAction:
+            action = QAction(text, self)
+            action.triggered.connect(slot)
+            action.setEnabled(enabled)
+            toolbar.addAction(action)
+            return action
+
+        self.import_btn = tool("Import Media", self.handle_import)
+        toolbar.addSeparator()
+        self.open_btn = self._open_action
+        self.save_btn = self._save_action
+        self.undo_btn = self._undo_action
+        self.redo_btn = self._redo_action
+        toolbar.addAction(self._open_action)
+        toolbar.addAction(self._save_action)
+        toolbar.addSeparator()
+        toolbar.addAction(self._undo_action)
+        toolbar.addAction(self._redo_action)
+        toolbar.addSeparator()
+        toolbar.addAction(self._generate_proxy_action)
+        toolbar.addAction(self._use_proxies_action)
+        toolbar.addAction(self._configure_ffmpeg_action)
+        toolbar.addSeparator()
+        self.export_btn = tool("Export Video", self.handle_export, enabled=False)
+
+        self.file_status = QLabel("No file loaded")
+        self.file_status.setObjectName("file-status")
+        status_action = QWidgetAction(self)
+        status_action.setDefaultWidget(self.file_status)
+        toolbar.addSeparator()
+        toolbar.addAction(status_action)
+        self._timecode_label = QLabel("00:00:00:00")
+        self._timecode_label.setObjectName("timecode-display")
+        tc_action = QWidgetAction(self)
+        tc_action.setDefaultWidget(self._timecode_label)
+        toolbar.addAction(tc_action)
+
+        self._preview_mode_combo = QComboBox()
+        self._preview_mode_combo.setObjectName("preview_mode")
+        self._preview_mode_combo.addItems(["Full", "Half", "Quarter"])
+        self._preview_mode_combo.setToolTip("Program Monitor preview resolution")
+        self._preview_mode_combo.currentTextChanged.connect(self._set_preview_mode)
+        preview_action = QWidgetAction(self)
+        preview_action.setDefaultWidget(self._preview_mode_combo)
+        toolbar.addAction(preview_action)
+        self.addToolBar(toolbar)
+
+        # ------------------------------------------------------------------
+        # Central workspace: Program Monitor over Timeline
+        # ------------------------------------------------------------------
+        from .player import VideoPlayerWidget
+
+        self._video_player = VideoPlayerWidget()
+        self._program_monitor = self._video_player
+        self._timeline_panel = TimelinePanel(self)
+        self._main_splitter = QSplitter(Qt.Vertical)
+        self._main_splitter.setObjectName("workspace-splitter")
+        self._main_splitter.addWidget(self._video_player)
+        self._main_splitter.addWidget(self._timeline_panel)
+        self._main_splitter.setStretchFactor(0, 3)
+        self._main_splitter.setStretchFactor(1, 2)
+        self._main_splitter.setChildrenCollapsible(False)
+        self._video_player.setMinimumSize(320, 180)
+        self._timeline_panel.setMinimumHeight(180)
+        self.setCentralWidget(self._main_splitter)
+
+        # ------------------------------------------------------------------
+        # Docked panels
+        # ------------------------------------------------------------------
+        def dock(title: str, name: str, widget: QWidget, area) -> QDockWidget:
+            widget_dock = QDockWidget(title, self)
+            widget_dock.setObjectName(name)
+            widget_dock.setWidget(widget)
+            widget_dock.setFeatures(
+                QDockWidget.DockWidgetMovable
+                | QDockWidget.DockWidgetFloatable
+                | QDockWidget.DockWidgetClosable
+            )
+            widget_dock.setMinimumWidth(220)
+            widget_dock.setMaximumWidth(640)
+            widget_dock.setToolTip(f"{title} panel — drag to dock, double-click title to float")
+            self.addDockWidget(area, widget_dock)
+            return widget_dock
+
+        self._media_bin_panel = MediaBinPanel(self)
+        self._media_bin_dock = dock(
+            "Project / Media Bin", "media_bin_dock", self._media_bin_panel,
+            Qt.LeftDockWidgetArea,
+        )
+        self._monitor_panel = MonitorPanel(self, mode="source")
+        self._source_monitor_dock = dock(
+            "Source Monitor", "source_monitor_dock", self._monitor_panel,
+            Qt.LeftDockWidgetArea,
+        )
+        self._effects_panel = EffectsPanel(self)
+        self._effects_dock = dock(
+            "Effects", "effects_dock", self._effects_panel,
+            Qt.LeftDockWidgetArea,
+        )
+        self.tabifyDockWidget(self._media_bin_dock, self._source_monitor_dock)
+        self.tabifyDockWidget(self._media_bin_dock, self._effects_dock)
+
+        self._properties_panel = PropertiesPanel(self)
+        self._properties_dock = dock(
+            "Properties", "properties_dock", self._properties_panel,
+            Qt.RightDockWidgetArea,
+        )
+        self._color_panel = ColorPanel(self)
+        self._color_dock = dock(
+            "Color", "color_dock", self._color_panel, Qt.RightDockWidgetArea,
+        )
+        self._export_panel = ExportPanel(self)
+        self._export_dock = dock(
+            "Export", "export_dock", self._export_panel, Qt.RightDockWidgetArea,
+        )
+        self.tabifyDockWidget(self._properties_dock, self._color_dock)
+        self.tabifyDockWidget(self._properties_dock, self._export_dock)
+        self._media_bin_dock.raise_()
+        self._export_dock.raise_()
+
+        if hasattr(self, "resizeDocks"):
+            self.resizeDocks(
+                [self._media_bin_dock, self._properties_dock],
+                [280, 320],
+                Qt.Horizontal,
+            )
+
+        self._build_menu_bar()
+
+        # Bottom status bar
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("Ready")
+        self._dirty_label = QLabel("Saved")
+        self._dirty_label.setObjectName("dirty-status")
+        self.status_bar.addPermanentWidget(self._dirty_label)
+        self._timeline_status_label = QLabel("Timeline: empty")
+        self._timeline_status_label.setObjectName("timeline-status")
+        self.status_bar.addPermanentWidget(self._timeline_status_label)
+        self._ffmpeg_status_label = QLabel()
+        self._ffmpeg_status_label.setObjectName("ffmpeg-status")
+        self.status_bar.addPermanentWidget(self._ffmpeg_status_label)
+        self._refresh_ffmpeg_status()
+
+    def _build_menu_bar(self) -> None:
+        """Build application menus with panel visibility and workspace tools."""
+        menu_bar: QMenuBar = self.menuBar()
+        menu_bar.setObjectName("main_menu_bar")
+
+        def item(menu, text: str, slot) -> QAction:
+            action = QAction(text, self)
+            action.triggered.connect(slot)
+            menu.addAction(action)
+            return action
+
+        file_menu = menu_bar.addMenu("File")
+        file_menu.addAction(self.import_btn)
+        file_menu.addAction(self._open_action)
+        file_menu.addAction(self._save_action)
+        file_menu.addAction(self._save_as_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self._generate_proxy_action)
+        file_menu.addAction(self._use_proxies_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self._configure_ffmpeg_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.export_btn)
+
+        edit_menu = menu_bar.addMenu("Edit")
+        edit_menu.addAction(self._undo_action)
+        edit_menu.addAction(self._redo_alt_action)
+        edit_menu.addSeparator()
+        # Shortcut keys stay in the global event filter so they never fire while typing.
+        item(edit_menu, "Copy  (Ctrl+C)", self._shortcut_copy)
+        item(edit_menu, "Paste  (Ctrl+V)", self._shortcut_paste)
+        item(edit_menu, "Duplicate  (Ctrl+D)", self._shortcut_duplicate)
+        item(edit_menu, "Delete  (Del)", self._shortcut_delete)
+        edit_menu.addSeparator()
+        item(edit_menu, "Add Marker  (M)", self._shortcut_add_marker)
+        item(edit_menu, "Next Marker  (Shift+M)", self._shortcut_next_marker)
+        item(edit_menu, "Previous Marker  (Ctrl+M)", self._shortcut_previous_marker)
+
+        view_menu = menu_bar.addMenu("View")
+        self._panel_actions = {}
+        panels = (
+            ("Project / Media Bin", self._media_bin_dock),
+            ("Source Monitor", self._source_monitor_dock),
+            ("Effects", self._effects_dock),
+            ("Properties", self._properties_dock),
+            ("Color", self._color_dock),
+            ("Export", self._export_dock),
+        )
+        for title, dock in panels:
+            action = QAction(title, self)
+            action.setCheckable(True)
+            action.setChecked(not dock.isHidden())
+            action.toggled.connect(
+                lambda visible, target=dock: self._set_panel_visible(
+                    target, visible
+                )
+            )
+            dock.visibilityChanged.connect(
+                lambda _visible, source=action, target=dock: (
+                    self._sync_panel_action(source, target)
+                )
+            )
+            view_menu.addAction(action)
+            self._panel_actions[dock.objectName()] = action
+
+        workspace_menu = menu_bar.addMenu("Workspace")
+        item(workspace_menu, "Save Workspace", self.save_workspace)
+        item(workspace_menu, "Restore Workspace", self.restore_workspace)
+        item(workspace_menu, "Reset to Default", self.reset_workspace)
+
+        help_menu = menu_bar.addMenu("Help")
+        item(help_menu, "Keyboard Shortcuts", self.show_keyboard_shortcuts)
+        item(help_menu, "About Talib Video Studio", self.show_about)
+
+    def show_about(self) -> None:
+        """Show application version and environment info."""
+        from src import __version__ as app_version
+
+        QMessageBox.about(
+            self,
+            "About Talib Video Studio",
+            f"Talib Video Studio {app_version}\n"
+            "Professional non-linear video editor.\n"
+            "FFmpeg-based export engine.\n"
+            "Not production-ready; see release checklist.",
+        )
+
+    def _encode_state(self, state) -> str:
+        return encode_dock_state(bytes(state))
+
+    def _decode_state(self, value: str):
+        raw = decode_dock_state(value)
+        return None if raw is None else QByteArray(raw)
+
+    def workspace_state(self) -> dict:
+        """Return the current dock/window layout for project persistence."""
+        return {
+            "docks": self._encode_state(self.saveState()),
+            "splitter": list(self._main_splitter.sizes()),
+            "panels": {
+                dock.objectName(): not dock.isHidden()
+                for dock in (
+                    self._media_bin_dock,
+                    self._source_monitor_dock,
+                    self._effects_dock,
+                    self._properties_dock,
+                    self._color_dock,
+                    self._export_dock,
+                )
+            },
+        }
+
+    def apply_workspace_state(self, state: dict) -> bool:
+        """Restore a saved dock/window layout, ignoring malformed values."""
+        payload = normalize_workspace(state)
+        if not payload:
+            return False
+        docks = self._decode_state(payload.get("docks", ""))
+        if docks is not None:
+            self.restoreState(docks)
+        splitter = payload.get("splitter")
+        if splitter is not None:
+            try:
+                self._main_splitter.setSizes([int(value) for value in splitter])
+            except (TypeError, ValueError):
+                pass
+        for name, visible in payload.get("panels", {}).items():
+            dock = self.findChild(QDockWidget, str(name))
+            if dock is not None:
+                dock.setVisible(bool(visible))
+        self._sync_panel_actions()
+        return True
+
+    def _set_panel_visible(self, dock: QDockWidget, visible: bool) -> None:
+        """Show or hide a dock panel, raising it when shown."""
+        if visible:
+            dock.show()
+            dock.raise_()
+        else:
+            dock.hide()
+
+    def _sync_panel_action(self, action: QAction, dock: QDockWidget) -> None:
+        """Reflect a dock's own visibility change back into its menu action."""
+        action.blockSignals(True)
+        action.setChecked(not dock.isHidden())
+        action.blockSignals(False)
+
+    def _sync_panel_actions(self) -> None:
+        for name, action in getattr(self, "_panel_actions", {}).items():
+            dock = self.findChild(QDockWidget, name)
+            if dock is not None:
+                action.blockSignals(True)
+                action.setChecked(not dock.isHidden())
+                action.blockSignals(False)
+
+    def save_workspace(self) -> bool:
+        """Remember the current workspace for this session."""
+        self._saved_workspace = self.workspace_state()
+        self._session.ui_preferences["workspace"] = self._saved_workspace
+        self.status_bar.showMessage("Workspace saved", 2000)
+        return True
+
+    def restore_workspace(self) -> bool:
+        """Restore the workspace saved in this session, if any."""
+        state = (
+            self._saved_workspace
+            or self._session.ui_preferences.get("workspace")
+            or {}
+        )
+        if not state:
+            self.status_bar.showMessage("No saved workspace", 2000)
+            return False
+        self.apply_workspace_state(state)
+        self.status_bar.showMessage("Workspace restored", 2000)
+        return True
+
+    def reset_workspace(self) -> bool:
+        """Return docks to the default editing arrangement."""
+        self._media_bin_dock.show()
+        self._source_monitor_dock.hide()
+        self._effects_dock.show()
+        self._properties_dock.show()
+        self._color_dock.hide()
+        self._export_dock.show()
+        self._media_bin_dock.raise_()
+        self._export_dock.raise_()
+        self._main_splitter.setSizes([600, 400])
+        self.resizeDocks(
+            [self._media_bin_dock, self._properties_dock],
+            [280, 320],
+            Qt.Horizontal,
+        )
+        self._sync_panel_actions()
+        self.status_bar.showMessage("Workspace reset", 2000)
+        return True
+
+    def show_keyboard_shortcuts(self) -> None:
+        lines = [
+            f"{action.key}: {action.description}" for action in SHORTCUTS
+        ]
+        QMessageBox.information(
+            self,
+            "Keyboard Shortcuts",
+            "\n".join(lines),
+        )
+
+    def mark_dirty(self, *_args) -> None:
+        """Flag unsaved changes and reflect them in the title/status bar."""
+        if self._dirty:
+            return
+        self._dirty = True
+        label = getattr(self, "_dirty_label", None)
+        if label is not None:
+            label.setText("Unsaved changes")
+        base = self._project.name or "Untitled"
+        self.setWindowTitle(f"*{base} — Talib Video Studio")
+
+    def clear_dirty(self) -> None:
+        label = getattr(self, "_dirty_label", None)
+        if label is not None:
+            label.setText("Saved")
+        self._dirty = False
+        self.setWindowTitle(f"{self._project.name} — Talib Video Studio")
+
+    def update_timeline_status(self) -> None:
+        label = getattr(self, "_timeline_status_label", None)
+        panel = getattr(self, "_timeline_panel", None)
+        if label is None or panel is None:
+            return
+        count = panel.clip_count()
+        text = "Timeline: empty" if count == 0 else f"Timeline: {count} clip(s)"
+        label.setText(text)
+
+    # ------------------------------------------------------------------
+    # FFmpeg configuration
+    # ------------------------------------------------------------------
+
+    def _refresh_ffmpeg_status(self) -> None:
+        """Show detected FFmpeg versions (or the reason they are missing)."""
+        if self._ffmpeg_status_label is None:
+            return
+        status = self._ffmpeg_manager.detect()
+        text = (
+            f"FFmpeg: {status.ffmpeg.version or 'missing'}"
+            f"  |  ffprobe: {status.ffprobe.version or 'missing'}"
+        )
+        self._ffmpeg_status_label.setText(text)
+        self._ffmpeg_status_label.setStyleSheet(
+            "color: #2ecc71;" if status.ok else "color: #e74c3c;"
+        )
+
+    def configure_ffmpeg(self) -> None:
+        """Open the FFmpeg settings dialog and refresh dependent components."""
+        if show_ffmpeg_settings(self._ffmpeg_manager, self):
+            paths = self._ffmpeg_manager.as_config()
+            self._config.update(paths)
+            ffmpeg_bin = self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
+            self._proxy_manager.ffmpeg_bin = ffmpeg_bin
+            self._preview_engine.set_bins(
+                ffmpeg_bin,
+                self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+            )
+            if self._timeline_panel is not None:
+                self._timeline_panel.set_asset_bins(
+                    ffmpeg_bin,
+                    self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+                )
+            if self._export_panel is not None:
+                settings = self._export_panel.current_settings()
+                settings["ffmpeg_path"] = ffmpeg_bin
+                self._export_panel.set_export_settings(settings)
+            self._refresh_ffmpeg_status()
+            status = self._ffmpeg_manager.validate()
+            self.status_bar.showMessage(
+                status or "FFmpeg configured and verified.", 5000
+            )
+
+    # ------------------------------------------------------------------
+    # Signal wiring
+    # ------------------------------------------------------------------
+
+    def _wire_signals(self) -> None:
+        """Connect monitor playback/scrub to the timeline playhead (two-way)."""
+        if self._monitor_panel is None or self._timeline_panel is None:
+            return
+        self._monitor_panel.playhead_position.connect(
+            self._timeline_panel.set_playhead
+        )
+        self._timeline_panel.playhead_moved.connect(
+            self._monitor_panel.set_position
+        )
+        self._timeline_panel.playhead_moved.connect(self._update_timecode)
+        self._timeline_panel.playhead_moved.connect(self._sync_program_preview)
+        self._timeline_panel.set_fps(self._project.settings.get("fps", 30))
+        self._timeline_panel.set_asset_bins(
+            self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg",
+            self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+        )
+        self._preview_engine.set_state_provider(self._sequence_export_data)
+        self._preview_engine.set_project(
+            float(self._project.settings.get("fps", 30.0) or 30.0),
+            str(self._project.settings.get("resolution", "1920x1080")),
+        )
+        self._preview_engine.set_bins(
+            self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg",
+            self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+        )
+        if self._video_player is not None:
+            self._video_player.set_preview_engine(self._preview_engine)
+            self._preview_engine.frame_ready.connect(
+                self._video_player.show_preview_frame
+            )
+        self._preview_engine.position_changed.connect(
+            self._timeline_panel.set_playhead
+        )
+        self._preview_engine.position_changed.connect(self._update_timecode)
+        self._preview_engine.error.connect(
+            lambda message: self.status_bar.showMessage(
+                f"Preview error: {message}", 5000
+            )
+        )
+        for signal in (
+            self._timeline_panel.clip_added,
+            self._timeline_panel.clip_moved,
+            self._timeline_panel.clip_trimmed,
+            self._timeline_panel.clip_razored,
+            self._timeline_panel.clip_removed,
+            self._timeline_panel.transition_added,
+            self._timeline_panel.transition_removed,
+            self._timeline_panel.track_mute_changed,
+            self._timeline_panel.track_visibility_changed,
+            self._timeline_panel.undo_state_changed,
+        ):
+            signal.connect(self._refresh_preview_after_edit)
+            signal.connect(self.mark_dirty)
+        self._timeline_panel.track_lock_changed.connect(self.mark_dirty)
+        self._color_panel.grade_changed.connect(self.mark_dirty)
+        self._timeline_panel.clip_selected.connect(self._properties_panel.set_clip)
+        self._timeline_panel.clip_trimmed.connect(
+            lambda data, _start, _end: self._properties_panel.set_clip(data)
+        )
+        self._monitor_panel.in_point_set.connect(
+            lambda ms: self.status_bar.showMessage(f"In point: {ms} ms", 3000)
+        )
+        self._monitor_panel.out_point_set.connect(
+            lambda ms: self.status_bar.showMessage(f"Out point: {ms} ms", 3000)
+        )
+        self._timeline_panel.clip_razored.connect(
+            lambda _old_id, parts: self.status_bar.showMessage(
+                f"Split clip into {len(parts)} parts", 3000
+            )
+        )
+        self._timeline_panel.transition_added.connect(
+            lambda data: self.status_bar.showMessage(
+                f"{data['kind']} added ({data['duration_ms']} ms)", 3000
+            )
+        )
+        self._timeline_panel.undo_state_changed.connect(
+            self._on_history_changed
+        )
+        if self._export_panel is not None:
+            self._export_panel.proxy_requested.connect(self.generate_proxy)
+            self._export_panel.set_ffmpeg_manager(self._ffmpeg_manager)
+            self._export_panel.set_proxy_manager(self._proxy_manager)
+            self._export_panel.set_sequence_provider(self._sequence_export_data)
+            self._export_panel.export_settings_changed.connect(
+                self._refresh_preview_after_edit
+            )
+            self._export_panel.export_settings_changed.connect(self.mark_dirty)
+            self._export_panel.export_completed.connect(
+                lambda ok, message: self.status_bar.showMessage(
+                    message if not ok else "Export complete: " + message, 5000
+                )
+            )
+            self._export_panel.export_started.connect(self._on_export_started)
+            self._export_panel.export_completed.connect(
+                self._on_export_completed
+            )
+        self._media_bin_panel.clip_selected.connect(self._on_media_selected)
+        self._effects_panel.effect_requested.connect(self._focus_panel)
+        self._properties_panel.properties_changed.connect(
+            self._apply_clip_properties
+        )
+        self._color_panel.grade_changed.connect(self._apply_grade)
+        self._color_panel.set_grade(
+            self._export_panel.grade_settings() if self._export_panel else {}
+        )
+
+    def _sequence_export_data(self) -> Optional[dict]:
+        """Return the live timeline as sequence-renderer input."""
+        if self._timeline_panel is None:
+            return None
+        state = self._timeline_panel.snapshot()
+        if not state.clips:
+            return None
+        settings = (
+            self._export_panel.current_settings()
+            if self._export_panel is not None
+            else {}
+        )
+        return {
+            "clips": [dict(data) for data in state.clips],
+            "transitions": [dict(data) for data in state.transitions],
+            "muted_tracks": list(state.muted_tracks),
+            "track_types": dict(enumerate(self._timeline_panel._track_types)),
+            "fps": self._project.settings.get("fps", 30),
+            "resolution": self._project.settings.get("resolution", "1920x1080"),
+            "defaults": export_kwargs(settings) if settings else {},
+        }
+
+    def _update_timecode(self, position_ms: int) -> None:
+        """Mirror the timeline playhead in the toolbar timecode display."""
+        from src.core.timecode import format_timecode
+
+        self._timecode_label.setText(format_timecode(position_ms))
+
+    def _refresh_preview_after_edit(self, *args) -> None:
+        """Drop stale frames and re-render the current timeline position."""
+        self.update_timeline_status()
+        if self._preview_engine is None or self._timeline_panel is None:
+            return
+        self._preview_engine.invalidate_cache()
+        self._preview_engine.seek(self._timeline_panel.get_playhead())
+
+    def _set_preview_mode(self, label: str) -> None:
+        """Change Program Monitor preview resolution."""
+        mode = {"full": "full", "half": "half", "quarter": "quarter"}.get(
+            str(label).strip().lower(), "full"
+        )
+        if self._preview_engine is not None:
+            self._preview_engine.set_mode(mode)
+
+    def _sync_program_preview(self, position_ms: int) -> None:
+        """Render the timeline playhead in the Program Monitor."""
+        if self._preview_engine is not None:
+            fps = float(self._project.settings.get("fps", 30.0) or 30.0)
+            self._preview_engine.seek(frame_from_ms(position_ms, fps))
+            return
+        player = getattr(self, "_video_player", None)
+        if player is not None and hasattr(player, "seek_to"):
+            player.seek_to(position_ms)
+
+    def _on_media_selected(self, data: dict) -> None:
+        """Load a media-bin clip into the source monitor."""
+        path = data.get("path")
+        if not path:
+            return
+        self._monitor_panel.set_source_media(str(path))
+        self.status_bar.showMessage(f"Source: {Path(str(path)).name}", 3000)
+
+    def _focus_panel(self, target: str) -> None:
+        """Raise the dock that owns the requested effect control."""
+        docks = {
+            "text": self._export_dock,
+            "chroma": self._export_dock,
+            "export": self._export_dock,
+            "color": self._color_dock,
+            "properties": self._properties_dock,
+        }
+        dock = docks.get(target)
+        if dock is not None:
+            dock.show()
+            dock.raise_()
+            dock.widget().setFocus()
+
+    def _apply_grade(self, grade: dict) -> None:
+        """Push Color-panel values into the export grade settings."""
+        if self._export_panel is None:
+            return
+        settings = self._export_panel.current_settings()
+        settings["grade"] = grade
+        self._export_panel.set_export_settings(settings)
+        self._refresh_preview_after_edit()
+
+    def _apply_clip_properties(self, values: dict) -> None:
+        """Apply Properties-panel edits to the selected timeline clip."""
+        if self._timeline_panel is None:
+            return
+        clip_id = values.pop("id", None)
+        if not clip_id or not self._timeline_panel.update_clip(clip_id, values):
+            self.status_bar.showMessage("No editable clip selected", 3000)
+            return
+        self.status_bar.showMessage("Clip properties updated", 3000)
+
+    # ------------------------------------------------------------------
+    # Proxy editing
+    # ------------------------------------------------------------------
+
+    def toggle_proxies(self, enabled: bool) -> None:
+        """Enable/disable proxy playback using the export-panel settings."""
+        settings = (
+            self._export_panel.proxy_settings()
+            if self._export_panel is not None
+            else {}
+        )
+        settings["enabled"] = bool(enabled)
+        self._proxy_manager.set_settings(settings)
+        if self._export_panel is not None:
+            current = self._export_panel.current_settings()
+            current["proxy"] = self._proxy_manager.settings.to_dict()
+            self._export_panel.set_export_settings(current)
+        self.status_bar.showMessage(
+            "Proxy media enabled" if enabled else "Proxy media disabled", 3000
+        )
+
+    def generate_proxy(self, source: Optional[str] = None) -> bool:
+        """Generate a proxy for the current source media with error handling."""
+        if not source:
+            source = getattr(self._video_player, "_media_path", None)
+        if not source:
+            QMessageBox.warning(self, "Proxy Error", "No media file loaded.")
+            return False
+        try:
+            self._proxy_manager.set_settings(
+                self._export_panel.proxy_settings()
+                if self._export_panel is not None
+                else None
+            )
+            self._proxy_manager.ffmpeg_bin = (
+                self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
+            )
+            error = self._ffmpeg_manager.validate()
+            if error:
+                QMessageBox.critical(self, "Proxy Error", error)
+                return False
+            ok, message = self._proxy_manager.ensure(source)
+        except Exception:
+            logger.exception("Proxy generation failed")
+            QMessageBox.critical(self, "Proxy Error", "Unexpected proxy error.")
+            return False
+        if not ok:
+            logger.error("Proxy generation failed: %s", message)
+            QMessageBox.critical(self, "Proxy Error", message)
+            self.status_bar.showMessage(message, 5000)
+            return False
+        self.status_bar.showMessage(f"Proxy ready: {message}", 5000)
+        return True
+
+    # ------------------------------------------------------------------
+    # Undo / Redo
+    # ------------------------------------------------------------------
+
+    def _on_history_changed(self, can_undo: bool, can_redo: bool) -> None:
+        """Keep buttons, shortcuts and status in sync with the history stack."""
+        self.undo_btn.setEnabled(bool(can_undo))
+        self.redo_btn.setEnabled(bool(can_redo))
+        self._undo_action.setEnabled(bool(can_undo))
+        self._redo_action.setEnabled(bool(can_redo))
+        self._redo_alt_action.setEnabled(bool(can_redo))
+
+    def undo(self) -> None:
+        """Undo the latest timeline edit with guarded error handling."""
+        if self._timeline_panel is None:
+            return
+        try:
+            if self._timeline_panel.undo():
+                self.status_bar.showMessage("Undo", 2000)
+        except Exception:
+            logger.exception("Undo failed")
+            self.status_bar.showMessage("Undo failed (see log)", 5000)
+
+    def redo(self) -> None:
+        """Redo the latest undone timeline edit with guarded error handling."""
+        if self._timeline_panel is None:
+            return
+        try:
+            if self._timeline_panel.redo():
+                self.status_bar.showMessage("Redo", 2000)
+        except Exception:
+            logger.exception("Redo failed")
+            self.status_bar.showMessage("Redo failed (see log)", 5000)
+
+    # ------------------------------------------------------------------
+    # Keyboard shortcuts
+    # ------------------------------------------------------------------
+
+    def _install_shortcuts(self) -> None:
+        """Register NLE key handlers and an application-wide event filter."""
+        self._shortcut_handlers = {
+            "play_pause": self._shortcut_play_pause,
+            "previous_frame": self._shortcut_previous_frame,
+            "next_frame": self._shortcut_next_frame,
+            "set_in": self._shortcut_set_in,
+            "set_out": self._shortcut_set_out,
+            "clear_trim": self._shortcut_clear_trim,
+            "split": self._shortcut_split,
+            "roll_edit": self._shortcut_roll_edit,
+            "slip_edit": self._shortcut_slip_edit,
+            "slide_edit": self._shortcut_slide_edit,
+            "duplicate": self._shortcut_duplicate,
+            "delete": self._shortcut_delete,
+            "ripple_delete": self._shortcut_ripple_delete,
+            "select_tool": self._shortcut_select_tool,
+            "razor_tool": self._shortcut_razor_tool,
+            "zoom_in": self._shortcut_zoom_in,
+            "zoom_out": self._shortcut_zoom_out,
+            "zoom_fit": self._shortcut_zoom_fit,
+            "go_start": self._shortcut_go_start,
+            "go_end": self._shortcut_go_end,
+            "select_all": self._shortcut_select_all,
+            "undo": self._shortcut_undo,
+            "redo": self._shortcut_redo,
+            "copy": self._shortcut_copy,
+            "paste": self._shortcut_paste,
+            "add_marker": self._shortcut_add_marker,
+            "next_marker": self._shortcut_next_marker,
+            "previous_marker": self._shortcut_previous_marker,
+            "toggle_snap": self._shortcut_toggle_snap,
+            "toggle_track_visibility": self._shortcut_toggle_visibility,
+        }
+        application = QApplication.instance()
+        if application is not None:
+            application.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        """Dispatch NLE shortcuts, ignoring keys typed into text widgets."""
+        if event.type() == QEvent.KeyPress and self.isActiveWindow():
+            class_name = (
+                obj.metaObject().className()
+                if hasattr(obj, "metaObject")
+                else type(obj).__name__
+            )
+            if not is_text_input_class(class_name):
+                sequence = QKeySequence(
+                    int(event.modifiers()) | event.key()
+                ).toString()
+                action = resolve_shortcut(sequence, context="nle")
+                if action is not None:
+                    self._dispatch_binding(action)
+                    return True
+        return super().eventFilter(obj, event)
+
+    def _dispatch_binding(self, action: ShortcutAction) -> None:
+        """Run a resolved shortcut with guarded error handling."""
+        try:
+            dispatch_shortcut(action, self._shortcut_handlers)
+        except Exception:
+            logger.exception("Shortcut %s failed", action.action_id)
+            self.status_bar.showMessage("Shortcut failed (see log)", 5000)
+
+    def _shortcut_play_pause(self) -> None:
+        if self._monitor_panel is not None:
+            self._monitor_panel.play_pause()
+
+    def _shortcut_previous_frame(self) -> None:
+        if self._monitor_panel is not None:
+            self._monitor_panel.previous_frame()
+
+    def _shortcut_next_frame(self) -> None:
+        if self._monitor_panel is not None:
+            self._monitor_panel.next_frame()
+
+    def _shortcut_set_in(self) -> None:
+        if self._monitor_panel is not None:
+            self._monitor_panel.set_in()
+
+    def _shortcut_set_out(self) -> None:
+        if self._monitor_panel is not None:
+            self._monitor_panel.set_out()
+
+    def _shortcut_clear_trim(self) -> None:
+        if self._monitor_panel is not None:
+            self._monitor_panel.clear_trim()
+
+    def _shortcut_split(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.split_at_playhead():
+            self.status_bar.showMessage("No editable clip at playhead", 3000)
+
+    def _shortcut_roll_edit(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.roll_selected(1):
+            self.status_bar.showMessage("No adjacent clip to roll", 2000)
+
+    def _shortcut_slip_edit(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.slip_selected(1):
+            self.status_bar.showMessage("Select one clip to slip", 2000)
+
+    def _shortcut_slide_edit(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.slide_selected(1):
+            self.status_bar.showMessage("Select one clip to slide", 2000)
+
+    def _shortcut_duplicate(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.duplicate_selected():
+            self.status_bar.showMessage("No editable clip selected", 2000)
+
+    def _confirm_delete(self, ripple: bool = False) -> bool:
+        if self._timeline_panel is None:
+            return False
+        count = len(self._timeline_panel.selected_clip_ids())
+        if count <= 1:
+            return True
+        action = "ripple delete" if ripple else "delete"
+        answer = QMessageBox.question(
+            self,
+            "Confirm Delete",
+            f"{action.title()} {count} selected clips?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
+
+    def _shortcut_delete(self) -> None:
+        if self._timeline_panel is None:
+            return
+        if not self._confirm_delete():
+            return
+        if not self._timeline_panel.delete_selected():
+            self.status_bar.showMessage("No editable clip selected", 3000)
+
+    def _shortcut_ripple_delete(self) -> None:
+        if self._timeline_panel is None:
+            return
+        if not self._confirm_delete(ripple=True):
+            return
+        if not self._timeline_panel.delete_selected(ripple=True):
+            self.status_bar.showMessage("No editable clip selected", 3000)
+
+    def _shortcut_select_tool(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.set_tool("select")
+
+    def _shortcut_razor_tool(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.set_tool("razor")
+
+    def _shortcut_zoom_in(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.zoom_at(1.25)
+
+    def _shortcut_zoom_out(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.zoom_at(1 / 1.25)
+
+    def _shortcut_zoom_fit(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.zoom_fit()
+
+    def _shortcut_go_start(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.set_playhead(0, emit=True)
+
+    def _shortcut_go_end(self) -> None:
+        if self._timeline_panel is None:
+            return
+        end = max(
+            [
+                0,
+                *(
+                    int(item.get("start", 0)) + int(item.get("duration", 0))
+                    for item in self._timeline_panel.snapshot().clips
+                ),
+            ]
+        )
+        self._timeline_panel.set_playhead(end, emit=True)
+
+    def _shortcut_select_all(self) -> None:
+        if self._timeline_panel is not None:
+            self._timeline_panel.select_all()
+
+    def _shortcut_undo(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.undo():
+            self.status_bar.showMessage("Nothing to undo", 2000)
+
+    def _shortcut_redo(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.redo():
+            self.status_bar.showMessage("Nothing to redo", 2000)
+
+    def _shortcut_copy(self) -> None:
+        if self._timeline_panel is None:
+            return
+        count = self._timeline_panel.copy_selected()
+        self.status_bar.showMessage(f"Copied {count} clip(s)", 2000)
+
+    def _shortcut_paste(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.paste_clips():
+            self.status_bar.showMessage("Clipboard is empty", 2000)
+
+    def _shortcut_add_marker(self) -> None:
+        if self._timeline_panel is not None and not self._timeline_panel.add_marker():
+            self.status_bar.showMessage("Marker already exists at playhead", 2000)
+
+    def _shortcut_next_marker(self) -> None:
+        if self._timeline_panel is None:
+            return
+        if self._timeline_panel.next_marker() is None:
+            self.status_bar.showMessage("No next marker", 2000)
+
+    def _shortcut_previous_marker(self) -> None:
+        if self._timeline_panel is None:
+            return
+        if self._timeline_panel.previous_marker() is None:
+            self.status_bar.showMessage("No previous marker", 2000)
+
+    def _shortcut_toggle_snap(self) -> None:
+        if self._timeline_panel is not None:
+            enabled = not self._timeline_panel.is_snap_enabled()
+            self._timeline_panel.set_snap_enabled(enabled)
+            self.status_bar.showMessage(
+                f"Snapping {'enabled' if enabled else 'disabled'}", 2000
+            )
+
+    def _shortcut_toggle_visibility(self) -> None:
+        if self._timeline_panel is None:
+            return
+        playhead = self._timeline_panel.get_playhead()
+        track = self._timeline_panel._clip_id_at_playhead()
+        if track is None:
+            self.status_bar.showMessage("No clip at playhead", 3000)
+            return
+        item = self._timeline_panel._find_item(track)
+        if item is None:
+            return
+        index = int(item.clip_data.get("track_index", 0))
+        self._timeline_panel.set_track_visibility(
+            index, not self._timeline_panel.is_track_hidden(index)
+        )
+
+    # ------------------------------------------------------------------
+    # Project save / load
+    # ------------------------------------------------------------------
+
+    def current_project_path(self) -> Optional[Path]:
+        """Return the path of the currently open project, if any."""
+        return self._session.project_path
+
+    def _build_document(self) -> ProjectDocument:
+        settings = (
+            self._export_panel.current_settings() if self._export_panel else {}
+        )
+        return ProjectDocument(
+            name=self._project.name,
+            timeline=(
+                self._timeline_panel.snapshot()
+                if self._timeline_panel
+                else TimelineState()
+            ),
+            playhead_ms=(
+                self._timeline_panel.get_playhead() if self._timeline_panel else 0
+            ),
+            export_settings=settings,
+            text_style=settings.get("text_style"),
+            view={
+                **(
+                    self._timeline_panel.view_state()
+                    if self._timeline_panel
+                    else {}
+                ),
+                "workspace": self.workspace_state(),
+            },
+            created_at=self._project.created_at.isoformat(),
+            modified_at=datetime.now().isoformat(),
+        )
+
+    def save_project(self) -> bool:
+        """Save to the current project path, or prompt with Save As."""
+        path = self._session.project_path
+        if path is None:
+            return self.save_as_project()
+        return self._write_project(path)
+
+    def save_as_project(self) -> bool:
+        """Prompt for a ``.tvs`` path and save the project there."""
+        default = Path.cwd() / f"{self._project.name.replace(' ', '_')}{PROJECT_EXTENSION}"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Project",
+            str(self._session.project_path or default),
+            f"Talib Video Studio Project (*{PROJECT_EXTENSION})",
+        )
+        if not path:
+            return False
+        return self._write_project(Path(path), update_path=True)
+
+    def _write_project(self, path: Path, update_path: bool = False) -> bool:
+        try:
+            success, message = write_project(path, self._build_document())
+        except Exception:
+            logger.exception("Save project failed")
+            QMessageBox.critical(self, "Save Failed", "Unexpected error while saving.")
+            return False
+        if not success:
+            logger.error("Save project failed: %s", message)
+            QMessageBox.critical(self, "Save Failed", message)
+            self.status_bar.showMessage(message, 5000)
+            return False
+
+        target = Path(message)
+        self._project.modified_at = datetime.now()
+        if update_path or self._session.project_path is None:
+            self._session.project_path = target
+        self._session.add_recent_project(target)
+        self._session.last_opened = datetime.now()
+        self.clear_dirty()
+        self.status_bar.showMessage(f"Saved {target.name}", 3000)
+        return True
+
+    def open_project(self) -> bool:
+        """Prompt for a ``.tvs`` project and restore its full state."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Project",
+            str(self._session.project_path or Path.cwd()),
+            f"Talib Video Studio Project (*{PROJECT_EXTENSION})",
+        )
+        if not path:
+            return False
+        try:
+            document, message = load_project(Path(path))
+        except Exception:
+            logger.exception("Open project failed")
+            QMessageBox.critical(self, "Open Failed", "Unexpected error while opening.")
+            return False
+        if document is None:
+            logger.error("Open project failed: %s", message)
+            QMessageBox.critical(self, "Open Failed", message)
+            self.status_bar.showMessage(message, 5000)
+            return False
+        try:
+            self._restore_document(document, Path(path))
+        except Exception:
+            logger.exception("Restoring project failed")
+            QMessageBox.critical(self, "Open Failed", "Could not restore project state.")
+            return False
+        self.clear_dirty()
+        self.update_timeline_status()
+
+        self.status_bar.showMessage(message, 5000)
+        if "missing" in message:
+            QMessageBox.warning(self, "Missing Source Media", message)
+        return True
+
+    def _restore_document(self, document: ProjectDocument, path: Path) -> None:
+        self._project.name = document.name
+        self._project.created_at = (
+            datetime.fromisoformat(document.created_at)
+            if document.created_at
+            else datetime.now()
+        )
+        self._project.modified_at = (
+            datetime.fromisoformat(document.modified_at)
+            if document.modified_at
+            else datetime.now()
+        )
+        if self._timeline_panel is not None:
+            fps = float(document.export_settings.get("fps", 30) or 30)
+            self._project.settings["fps"] = fps
+            self._timeline_panel.set_fps(fps)
+            self._timeline_panel.apply_state(
+                document.timeline, document.playhead_ms, reset_history=True
+            )
+            self._timeline_panel.apply_view_state(document.view)
+        if "workspace" in document.view:
+            self.apply_workspace_state(document.view["workspace"])
+        from src.app.project import MediaClip
+
+        restored: List[MediaClip] = []
+        seen_paths = set()
+        for data in document.timeline.clips:
+            clip_path = str(data.get("path", ""))
+            if (
+                not clip_path
+                or clip_path in seen_paths
+                or not Path(clip_path).is_file()
+            ):
+                continue
+            seen_paths.add(clip_path)
+            try:
+                size = Path(clip_path).stat().st_size
+            except OSError:
+                size = 0
+            restored.append(
+                MediaClip(
+                    id=str(data.get("id", f"m{len(restored)}")),
+                    name=Path(clip_path).name,
+                    path=Path(clip_path),
+                    duration=float(data.get("duration", 0)) / 1000.0,
+                    resolution=str(data.get("resolution", "1920x1080")),
+                    fps=float(data.get("fps", 30.0) or 30.0),
+                    format=str(
+                        data.get("format", Path(clip_path).suffix.lstrip("."))
+                    ),
+                    size=size,
+                    imported_at=datetime.now(),
+                )
+            )
+        self._project.media_clips = restored
+        self._media_bin_panel.set_clips(restored)
+        if self._export_panel is not None:
+            settings = dict(document.export_settings)
+            if document.text_style is not None:
+                settings["text_style"] = document.text_style
+            self._export_panel.set_export_settings(settings)
+        proxy_data = document.export_settings.get("proxy")
+        if proxy_data is not None:
+            self._proxy_manager.set_settings(proxy_data)
+            self._use_proxies_action.setChecked(
+                normalize_proxy(proxy_data).enabled
+            )
+
+        self._session.project_path = path
+        self._session.add_recent_project(path)
+        self._session.last_opened = datetime.now()
+        self.setWindowTitle(f"{document.name} — Talib Video Studio")
+
+        first_path = next(
+            (str(clip.get("path")) for clip in document.timeline.clips if clip.get("path")),
+            None,
+        )
+        if first_path and Path(first_path).is_file():
+            self._video_player.load_media(Path(first_path))
+            if self._monitor_panel is not None:
+                self._monitor_panel.set_source_media(first_path)
+            self.file_status.setText(f"File: {Path(first_path).name}")
+            self.export_btn.setEnabled(True)
+        else:
+            self.file_status.setText("No media loaded")
+            self.export_btn.setEnabled(False)
+        self._sync_program_preview(document.playhead_ms)
+
+    # ------------------------------------------------------------------
+    # Public API for Parts 2–4
+    # ------------------------------------------------------------------
+
+    def handle_import(self) -> None:
+        """Open ImportMediaDialog and, on acceptance, load the chosen file.
+
+        Enables the Export Video button and updates the status bar.
+        """
+        path = show_import_dialog(self)
+        if path is None:
+            return
+        self.file_status.setText(f"File: {path.name}")
+        self.export_btn.setEnabled(True)
+        # Load the chosen media into the player and the source monitor
+        try:
+            self._video_player.load_media(path)
+            if self._monitor_panel is not None:
+                self._monitor_panel.set_source_media(str(path))
+            info = get_media_info(str(path))
+            media_fps = float(info.get("fps", 30.0) or 30.0)
+            self._project.settings["fps"] = media_fps
+            if self._timeline_panel is not None:
+                self._timeline_panel.set_fps(media_fps)
+            duration_ms = int(info.get("duration", 0) * 1000)
+            self._import_seq += 1
+            base = {
+                "name": path.name,
+                "path": str(path),
+                "duration": duration_ms,
+                "format": info.get("format", ""),
+            }
+            if self._timeline_panel is not None and duration_ms > 0:
+                self._timeline_panel.add_clip_to_timeline(
+                    {**base, "id": f"v{self._import_seq}"}, 1, 0
+                )
+                self._timeline_panel.add_clip_to_timeline(
+                    {**base, "id": f"a{self._import_seq}"}, 2, 0
+                )
+            from src.app.project import MediaClip
+
+            try:
+                file_size = path.stat().st_size
+            except OSError:
+                file_size = 0
+            media_clip = MediaClip(
+                id=f"m{self._import_seq}",
+                name=path.name,
+                path=path,
+                duration=float(info.get("duration", 0) or 0),
+                resolution=str(info.get("resolution", "1920x1080")),
+                fps=float(info.get("fps", 30.0) or 30.0),
+                format=str(info.get("format", "") or path.suffix.lstrip(".")),
+                size=file_size,
+                imported_at=datetime.now(),
+            )
+            self._project.add_clip(media_clip)
+            self._media_bin_panel.set_clips(self._project.media_clips)
+            if self._export_panel is not None:
+                self._export_panel.set_export_settings(
+                    {
+                        "input_path": path,
+                        "resolution": "1920x1080",
+                        "fps": 30,
+                    }
+                )
+            self._sync_program_preview(0)
+        except Exception as exc:  # pragma: no cover
+            self.status_bar.showMessage(f"Error loading media: {exc}")
+
+    def handle_export(self) -> None:
+        """Export through the ExportPanel so both entries share one code path.
+
+        The toolbar entry contributes the trim range and output dialog; the
+        panel owns the guard, worker, progress bar and Cancel button.
+        """
+        # Gather trim range from player
+        trim_range = self._video_player.get_trim_range()
+        # Input path – the player stores the loaded media path as a private attr
+        input_path = getattr(self._video_player, "_media_path", Path(""))
+        sequence = self._sequence_export_data()
+        has_timeline = bool(sequence and sequence.get("clips"))
+        if (not input_path or not input_path.is_file()) and not has_timeline:
+            self.status_bar.showMessage("No valid media loaded for export.")
+            return
+        if not input_path or not input_path.is_file():
+            input_path = Path(sequence["clips"][0]["path"])
+
+        settings = show_export_dialog(
+            input_path,
+            trim_range_ms=trim_range,
+            parent=self,
+        )
+        if settings is None:
+            return
+
+        # Convert trim range (ms) to start/duration (seconds) if applicable
+        trim_in, trim_out = trim_range
+        if trim_out > trim_in:
+            settings["start_sec"] = trim_in / 1000.0
+            settings["duration_sec"] = (trim_out - trim_in) / 1000.0
+
+        # The export panel owns every effect control; the dialog contributes
+        # the output path and preset. Merge them into one settings dict.
+        settings = merge_export_settings(
+            self._export_panel.current_settings(), settings
+        )
+        # The merge only carries output_path and preset keys from the dialog,
+        # so the resolved source must be set after it.
+        settings["input_path"] = str(input_path)
+
+        # One execution path: the panel owns guard, worker, progress, cancel.
+        self._export_panel.set_export_settings(settings)
+        self._export_panel._start_export()
+        # Trim is per-export; drop it so later panel exports use the full clip.
+        for key in ("start_sec", "duration_sec"):
+            self._export_panel._current_settings.pop(key, None)
+
+    def _on_export_started(self) -> None:
+        """Mirror the shared export path's busy state on the toolbar."""
+        self.import_btn.setEnabled(False)
+        self.export_btn.setEnabled(False)
+
+    def _on_export_completed(self, _ok: bool, _message: str) -> None:
+        """Re-enable the toolbar once the shared export path finishes."""
+        self.import_btn.setEnabled(True)
+        self.export_btn.setEnabled(True)
+
+    # ------------------------------------------------------------------
+    # Video player integration hook
+    # ------------------------------------------------------------------
+
+    def set_video_player(self, widget: "VideoPlayerWidget") -> None:
+        """Assign a VideoPlayerWidget into the central viewport.
+
+        Parameters
+        ----------
+        widget: VideoPlayerWidget
+            The player widget to display in the main window's viewport.
+        """
+        self._video_player = widget
+        if self._video_player is None or self._main_splitter is None:
+            return
+        old = self._main_splitter.widget(0)
+        if old is not None:
+            old.setParent(None)
+            old.deleteLater()
+        self._main_splitter.insertWidget(0, self._video_player, 1)
+
+    # ------------------------------------------------------------------
+    # Cleanup
+    # ------------------------------------------------------------------
+
+    def _confirm_close(self) -> bool:
+        """Ask what to do with unsaved changes before closing."""
+        answer = QMessageBox.question(
+            self,
+            "Unsaved Changes",
+            "Save changes before closing?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Save,
+        )
+        if answer == QMessageBox.Cancel:
+            return False
+        if answer == QMessageBox.Discard:
+            return True
+        return bool(self.save_project())
+
+    def closeEvent(self, event) -> None:
+        """Handle window close event.
+
+        Stops any active export thread and notifies the main loop
+        that cleanup is complete.
+        """
+        if self._dirty and not self._confirm_close():
+            event.ignore()
+            return
+        # Stop any active export through the shared panel path
+        if self._export_panel is not None:
+            self._export_panel.shutdown()
+        EXPORT_GUARD.release()
+        if self._preview_engine is not None:
+            self._preview_engine.shutdown()
+        # Stop media playback
+        if self._video_player:
+            self._video_player._media_player.stop()
+        if self._monitor_panel:
+            self._monitor_panel.stop_all()
+        application = QApplication.instance()
+        if application is not None:
+            application.removeEventFilter(self)
+        # Notify cleanup complete
+        self.cleanup_finished.emit()
+        event.accept()

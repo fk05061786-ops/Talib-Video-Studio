@@ -1,0 +1,623 @@
+"""Timeline sequence rendering (Qt-free).
+
+Reads real timeline clip dictionaries, builds one FFmpeg filter graph for every
+track, and renders a single MP4 that represents the edited sequence. Invalid
+or missing clips are skipped with warnings instead of aborting the render.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from src.core.chroma import build_chroma_filter
+from src.core.grading import normalize_grade, build_grade_filter
+from src.core.media_probe import has_audio
+from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
+from src.core.transitions import transition_fade_map
+from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
+from src.core.ffmpeg_runner import (
+    format_elapsed,
+    format_progress_status,
+    run_ffmpeg,
+)
+
+AUDIO_SAMPLE_RATE = 48000
+AUDIO_CHANNELS = 2
+
+
+@dataclass(frozen=True)
+class SequenceClip:
+    """A validated clip placed on a timeline track."""
+
+    id: str
+    path: Path
+    start_ms: int
+    duration_ms: int
+    in_ms: int
+    out_ms: int
+    track_index: int
+    track_type: str
+    speed: float
+    volume: float
+    opacity: float
+    pos_x: int
+    pos_y: int
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    audio_fade_in_ms: int = 0
+    audio_fade_out_ms: int = 0
+    xfade_to: Optional[str] = None
+    xfade_duration_ms: int = 0
+    text_style: Optional[Any] = None
+    grade: Optional[Any] = None
+    chroma: Optional[Any] = None
+
+    @property
+    def end_ms(self) -> int:
+        return self.start_ms + self.duration_ms
+
+    @property
+    def source_seconds(self) -> float:
+        return max(0.001, (self.out_ms - self.in_ms) / 1000.0)
+
+    @property
+    def output_seconds(self) -> float:
+        return self.source_seconds / self.speed
+
+
+def _num(value: Any, default: float) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return result if result == result and abs(result) != float("inf") else default
+
+
+def normalize_clips(
+    clips: Sequence[Dict[str, Any]],
+    muted_tracks: Sequence[int] = (),
+    transitions: Optional[Sequence[Dict[str, Any]]] = None,
+    defaults: Optional[Dict[str, Any]] = None,
+    track_types: Optional[Dict[int, str]] = None,
+    ffprobe_bin: str = "ffprobe",
+) -> Tuple[List[SequenceClip], List[str]]:
+    """Validate timeline clips; return usable clips and warning messages."""
+    defaults = defaults or {}
+    track_types = track_types or {}
+    muted = set(int(index) for index in muted_tracks)
+    fade_map: Dict[str, Tuple[int, int]] = transition_fade_map(transitions)
+    xfade_map: Dict[str, Tuple[str, int]] = {}
+    for transition in transitions or ():
+        kind = str(transition.get("kind", "crossfade"))
+        if kind not in ("crossfade", "dissolve"):
+            continue
+        duration = max(0, int(transition.get("duration_ms", 0)))
+        if duration <= 0:
+            continue
+        from_id = str(transition.get("from_id", ""))
+        to_id = str(transition.get("to_id", ""))
+        if from_id and to_id:
+            xfade_map[from_id] = (to_id, duration)
+
+    usable: List[SequenceClip] = []
+    warnings: List[str] = []
+    for index, data in enumerate(clips):
+        source = str(data.get("path", "") or "")
+        clip_id = str(data.get("id", f"clip_{index}"))
+        if not source or not Path(source).is_file():
+            warnings.append(f"Skipped clip '{clip_id}': media not found ({source})")
+            continue
+        track = int(_num(data.get("track_index", 0), 0))
+        if track in muted:
+            warnings.append(f"Skipped clip '{clip_id}': track {track} is muted")
+            continue
+        in_ms = max(0, int(_num(data.get("in_point_ms", 0), 0)))
+        out_ms = int(_num(data.get("out_point_ms", 0), 0))
+        duration_ms = int(_num(data.get("duration", data.get("duration_ms", 0)), 0))
+        speed = _num(data.get("speed", defaults.get("speed", 1.0)), 1.0)
+        if speed <= 0:
+            warnings.append(f"Clip '{clip_id}': invalid speed {speed}, using 1.0")
+            speed = 1.0
+        speed = max(0.25, min(4.0, speed))
+        if out_ms <= in_ms:
+            if duration_ms > 0:
+                out_ms = in_ms + duration_ms
+        if out_ms > in_ms and duration_ms <= 0:
+            # Span-only clips: derive duration from in/out points + speed.
+            duration_ms = int((out_ms - in_ms) / speed)
+        if out_ms <= in_ms or duration_ms <= 0:
+            warnings.append(f"Skipped clip '{clip_id}': invalid duration or in/out points")
+            continue
+        expected = (out_ms - in_ms) / speed
+        if abs(expected - duration_ms) > max(50, duration_ms * 0.1):
+            warnings.append(
+                f"Clip '{clip_id}': duration {duration_ms} ms disagrees with "
+                f"in/out and speed; using {int(expected)} ms"
+            )
+            duration_ms = int(expected)
+        start_ms = max(0, int(_num(data.get("start", data.get("start_ms", 0)), 0)))
+        fade_in, fade_out = fade_map.get(clip_id, (0, 0))
+        fade_out = min(fade_out, duration_ms // 2)
+        fade_in = min(fade_in, duration_ms // 2)
+        # Audio keeps its own fades: clip-level fades plus the transition
+        # crossfade, so a transition no longer doubles the overlapping level.
+        audio_fade_in = min(
+            max(fade_in, int(_num(data.get("fade_in_ms", 0), 0))), duration_ms // 2
+        )
+        audio_fade_out = min(
+            max(fade_out, int(_num(data.get("fade_out_ms", 0), 0))), duration_ms // 2
+        )
+        xfade_to, xfade_ms = xfade_map.get(clip_id, (None, 0))
+        text_style = data.get("text_style", defaults.get("text_style"))
+        if text_style is None and data.get("text_overlay"):
+            text_style = {"text": data["text_overlay"]}
+        usable.append(
+            SequenceClip(
+                id=clip_id,
+                path=Path(source),
+                start_ms=start_ms,
+                duration_ms=duration_ms,
+                in_ms=in_ms,
+                out_ms=out_ms,
+                track_index=track,
+                track_type=track_types.get(track, "video"),
+                speed=speed,
+                volume=max(0.0, _num(data.get("volume", defaults.get("volume", 1.0)), 1.0)),
+                opacity=min(1.0, max(0.0, _num(data.get("opacity", 1.0), 1.0))),
+                pos_x=int(_num(data.get("pos_x", 0), 0)),
+                pos_y=int(_num(data.get("pos_y", 0), 0)),
+                fade_in_ms=fade_in,
+                fade_out_ms=fade_out,
+                audio_fade_in_ms=audio_fade_in,
+                audio_fade_out_ms=audio_fade_out,
+                xfade_to=xfade_to,
+                xfade_duration_ms=xfade_ms,
+                text_style=text_style,
+                grade=data.get("grade", defaults.get("grade")),
+                chroma=data.get("chroma", defaults.get("chroma")),
+            )
+        )
+    usable.sort(key=lambda clip: (clip.track_index, clip.start_ms, clip.id))
+    usable = _clamp_transition_overlaps(usable, xfade_map)
+    return usable, warnings
+
+
+def _clamp_transition_overlaps(
+    usable: List[SequenceClip], xfade_map: Dict[str, Tuple[str, int]]
+) -> List[SequenceClip]:
+    """Shorten transition durations that exceed the real clip overlap.
+
+    The preview clamps a crossfade to the overlap of the two clips; the
+    export must do the same or both paths show a different transition.
+    """
+    by_id = {clip.id: clip for clip in usable}
+    clamped: List[SequenceClip] = []
+    for clip in usable:
+        target = xfade_map.get(clip.id)
+        if target is None:
+            clamped.append(clip)
+            continue
+        to_id, duration = target
+        following = by_id.get(to_id)
+        if following is None:
+            clamped.append(clip)
+            continue
+        overlap = (
+            min(clip.end_ms, following.end_ms)
+            - max(clip.start_ms, following.start_ms)
+        )
+        new_duration = max(0, min(duration, overlap))
+        xfade_map[clip.id] = (to_id, new_duration)
+        clamped.append(replace(clip, xfade_duration_ms=new_duration))
+    return clamped
+
+
+def _atempo_filters(speed: float) -> List[str]:
+    """Chain atempo filters for speeds outside the native 0.5-2.0 range."""
+    filters: List[str] = []
+    if speed <= 0 or speed != speed or speed == float("inf") or speed == float("-inf"):
+        return filters
+    remaining = speed
+    while remaining > 2.0 + 1e-6:
+        filters.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5 - 1e-6:
+        filters.append("atempo=0.5")
+        remaining /= 0.5
+    if abs(remaining - 1.0) > 1e-6:
+        filters.append(f"atempo={remaining:.6f}")
+    return filters
+
+
+def _style_filter(
+    style: Any, drawtext: bool = True, time_shift: float = 0.0
+) -> str:
+    if style is None:
+        return ""
+    resolved = style_from_dict(style) if isinstance(style, dict) else style
+    if not isinstance(resolved, TextStyle) or not resolved.text:
+        return ""
+    if not drawtext:
+        return ""
+    if (
+        time_shift
+        and resolved.start_sec is not None
+        and resolved.end_sec is not None
+        and resolved.end_sec > resolved.start_sec
+    ):
+        start = max(0.0, resolved.start_sec + time_shift)
+        end = resolved.end_sec + time_shift
+        if end <= 0:
+            return ""
+        resolved = replace(resolved, start_sec=start, end_sec=end)
+    return strip_fontweight(build_drawtext(resolved))
+
+
+def _clip_video_filters(
+    clip: SequenceClip,
+    width: int,
+    height: int,
+    absolute: bool = True,
+    with_fades: bool = True,
+    skip_fade_out: bool = False,
+    time_shift: float = 0.0,
+    premultiply: bool = False,
+) -> List[str]:
+    offset = f"+{clip.start_ms / 1000.0:.3f}/TB" if absolute else ""
+    filters = [f"setpts=(PTS-STARTPTS)/{clip.speed:.6f}{offset}"]
+    chroma_filter = build_chroma_filter(clip.chroma)
+    if chroma_filter:
+        filters.append(chroma_filter)
+    grade_filter = build_grade_filter(normalize_grade(clip.grade))
+    if grade_filter:
+        filters.append(grade_filter)
+    filters.append(
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    )
+    drawtext = _style_filter(clip.text_style, time_shift=time_shift)
+    if drawtext:
+        filters.append(drawtext)
+    if clip.opacity < 1.0:
+        if premultiply:
+            # ``xfade`` has no alpha channel, so dim the RGB planes instead;
+            # an RGBA alpha channel would be dropped by the pixel format.
+            filters.append(
+                f"format=gbrp,colorchannelmixer=rr={clip.opacity:.3f}:"
+                f"gg={clip.opacity:.3f}:bb={clip.opacity:.3f}"
+            )
+        else:
+            filters.append(f"format=rgba,colorchannelmixer=aa={clip.opacity:.3f}")
+    if with_fades and (clip.fade_in_ms > 0 or clip.fade_out_ms > 0):
+        if clip.opacity >= 1.0:
+            filters.append("format=yuva420p")
+        base_sec = clip.start_ms / 1000.0 if absolute else 0.0
+        if clip.fade_in_ms > 0:
+            filters.append(
+                f"fade=t=in:st={base_sec:.3f}:"
+                f"d={clip.fade_in_ms / 1000.0:.3f}:alpha=1"
+            )
+        if clip.fade_out_ms > 0 and not skip_fade_out:
+            start = base_sec + (
+                clip.duration_ms - clip.fade_out_ms
+            ) / 1000.0
+            filters.append(
+                f"fade=t=out:st={start:.3f}:"
+                f"d={clip.fade_out_ms / 1000.0:.3f}:alpha=1"
+            )
+    return filters
+
+
+def _clip_audio_filters(clip: SequenceClip, absolute: bool = True) -> List[str]:
+    filters = ["asetpts=PTS-STARTPTS"]
+    filters.extend(_atempo_filters(clip.speed))
+    if clip.volume != 1.0:
+        filters.append(f"volume={clip.volume:.3f}")
+    if clip.audio_fade_in_ms > 0:
+        filters.append(
+            f"afade=t=in:st=0:d={clip.audio_fade_in_ms / 1000.0:.3f}"
+        )
+    if clip.audio_fade_out_ms > 0:
+        start = max(
+            0.0, (clip.duration_ms - clip.audio_fade_out_ms) / 1000.0
+        )
+        filters.append(
+            f"afade=t=out:st={start:.3f}:"
+            f"d={clip.audio_fade_out_ms / 1000.0:.3f}"
+        )
+    if absolute:
+        filters.append(f"adelay={clip.start_ms}:all=1")
+    return filters
+
+
+def build_sequence_command(
+    clips: Sequence[SequenceClip],
+    output: str | Path,
+    fps: float = 30,
+    resolution: str = "1920x1080",
+    ffmpeg_bin: str = "ffmpeg",
+    ffprobe_bin: str = "ffprobe",
+    audio_clips: Optional[Dict[str, bool]] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[str], float]:
+    """Build the FFmpeg command for a validated list of timeline clips."""
+    options = options or {}
+    audio_clips = audio_clips or {}
+    audio_only = bool(options.get("audio_only"))
+    try:
+        width, height = (int(part) for part in str(resolution).lower().split("x"))
+    except (ValueError, TypeError):
+        raise ValueError(f"Invalid resolution '{resolution}'")
+    if width <= 0 or height <= 0 or width % 2 or height % 2:
+        raise ValueError(f"Invalid resolution '{resolution}'")
+    if not clips:
+        raise ValueError("No valid timeline clips to render")
+
+    total_ms = max(int(clip.end_ms) for clip in clips)
+    total_sec = max(0.1, total_ms / 1000.0)
+    rate = max(1.0, float(_num(fps, 30)))
+
+    cmd: List[str] = [str(ffmpeg_bin), "-y"]
+    for clip in clips:
+        cmd.extend(
+            [
+                "-ss", f"{clip.in_ms / 1000.0:.3f}",
+                "-t", f"{clip.source_seconds:.3f}",
+                "-i", str(clip.path),
+            ]
+        )
+
+    parts: List[str] = []
+    video_tracks: Dict[int, List[int]] = {}
+    video_ids = {clip.id for clip in clips if clip.track_type != "audio"}
+    for index, clip in enumerate(clips):
+        if clip.track_type != "audio":
+            video_tracks.setdefault(clip.track_index, []).append(index)
+
+    track_indexes = sorted(video_tracks)
+    use_xfade = False
+    if len(track_indexes) == 1:
+        ordered = [clips[i] for i in video_tracks[track_indexes[0]]]
+        use_xfade = len(ordered) > 1 and all(
+            first.xfade_to == second.id and first.xfade_duration_ms > 0
+            for first, second in zip(ordered, ordered[1:])
+        )
+
+    if audio_only:
+        pass
+    elif use_xfade:
+        indexes = video_tracks[track_indexes[0]]
+        ordered = [clips[i] for i in indexes]
+        labels: List[str] = []
+        for step, index in enumerate(indexes):
+            label = f"v{index}"
+            filters = _clip_video_filters(
+                clips[index],
+                width,
+                height,
+                absolute=False,
+                with_fades=False,
+                time_shift=-clips[index].start_ms / 1000.0,
+                premultiply=True,
+            )
+            parts.append(f"[{index}:v]{','.join(filters)},format=yuv420p[{label}]")
+            labels.append(label)
+        current = labels[0]
+        for step in range(1, len(indexes)):
+            previous = ordered[step - 1]
+            following = ordered[step]
+            offset = (following.start_ms - ordered[0].start_ms) / 1000.0
+            duration = previous.xfade_duration_ms / 1000.0
+            output_label = f"xf{step}"
+            parts.append(
+                f"[{current}][{labels[step]}]xfade=transition=fade:"
+                f"duration={duration:.3f}:offset={offset:.3f}[{output_label}]"
+            )
+            current = output_label
+        first_start = ordered[0].start_ms / 1000.0
+        parts.append(
+            f"[{current}]setpts=PTS+{first_start:.3f}/TB,format=yuv420p[vout]"
+        )
+    else:
+        parts.append(
+            f"color=c=black:s={width}x{height}:r={rate}:d={total_sec:.3f}[base]"
+        )
+        current = "base"
+        for step, index in enumerate(
+            idx for indexes in video_tracks.values() for idx in indexes
+        ):
+            clip = clips[index]
+            label = f"v{index}"
+            filters = _clip_video_filters(
+                clip,
+                width,
+                height,
+                skip_fade_out=clip.xfade_to in video_ids,
+            )
+            parts.append(f"[{index}:v]{','.join(filters)}[{label}]")
+            output_label = f"mixv{step}"
+            x = max(0, min(width - 1, clip.pos_x))
+            y = max(0, min(height - 1, clip.pos_y))
+            parts.append(
+                f"[{current}][{label}]overlay=x={x}:y={y}:eof_action=pass"
+                f"[{output_label}]"
+            )
+            current = output_label
+        parts.append(f"[{current}]null[vout]")
+
+    audio_labels: List[str] = []
+    for index, clip in enumerate(clips):
+        if not audio_clips.get(clip.id, False):
+            continue
+        label = f"a{index}"
+        parts.append(
+            f"[{index}:a]{','.join(_clip_audio_filters(clip))}[{label}]"
+        )
+        audio_labels.append(label)
+
+    if audio_labels:
+        mixed = "".join(f"[{label}]" for label in audio_labels)
+        parts.append(
+            f"{mixed}amix=inputs={len(audio_labels)}:duration=longest:"
+            f"dropout_transition=0:normalize=0[amixed]"
+        )
+        parts.append(
+            f"[amixed]atrim=duration={total_sec:.3f},asetpts=PTS-STARTPTS[aout]"
+        )
+    else:
+        parts.append(
+            f"anullsrc=r={AUDIO_SAMPLE_RATE}:cl=stereo,"
+            f"atrim=duration={total_sec:.3f}[aout]"
+        )
+
+    cmd.extend(["-filter_complex", ";".join(parts)])
+    if audio_only:
+        cmd.extend(["-map", "[aout]", "-vn"])
+    else:
+        cmd.extend(["-map", "[vout]", "-map", "[aout]"])
+    cmd.extend(["-t", f"{total_sec:.3f}", "-r", str(rate)])
+    cmd.extend(["-c:a", str(options.get("audio_codec") or "aac")])
+    cmd.extend(["-b:a", str(options.get("audio_bitrate") or "128k")])
+    cmd.extend(["-ar", str(AUDIO_SAMPLE_RATE), "-ac", str(AUDIO_CHANNELS)])
+    if audio_only:
+        cmd.append(str(output))
+        return cmd, total_sec
+    codec = str(options.get("codec") or "libx264")
+    cmd.extend(["-c:v", codec])
+    if options.get("encoder_preset") and codec in ("libx264", "libx265"):
+        cmd.extend(["-preset", str(options["encoder_preset"])])
+    if options.get("video_bitrate"):
+        cmd.extend(["-b:v", str(options["video_bitrate"])])
+    else:
+        crf = options.get("crf")
+        if crf is not None and codec in CRF_CODECS:
+            cmd.extend(["-crf", str(int(crf))])
+        else:
+            cmd.extend(["-crf", "23"])
+    cmd.extend(["-pix_fmt", str(options.get("pixel_format") or "yuv420p")])
+    if Path(str(output)).suffix.lower() in (".mp4", ".mov", ".m4v"):
+        cmd.extend(["-movflags", "+faststart"])
+    cmd.append(str(output))
+    return cmd, total_sec
+
+
+class SequenceRenderer:
+    """Validate then render a timeline to a single MP4."""
+
+    def __init__(self, ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe"):
+        self.ffmpeg_bin = str(ffmpeg_bin)
+        self.ffprobe_bin = str(ffprobe_bin)
+
+    def prepare(
+        self,
+        clips: Sequence[Dict[str, Any]],
+        output: str | Path,
+        fps: float = 30,
+        resolution: str = "1920x1080",
+        transitions: Optional[Sequence[Dict[str, Any]]] = None,
+        muted_tracks: Sequence[int] = (),
+        defaults: Optional[Dict[str, Any]] = None,
+        track_types: Optional[Dict[int, str]] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[List[str]], float, List[str]]:
+        """Return ``(command, duration, warnings)`` or an error via warnings."""
+        usable, warnings = normalize_clips(
+            clips,
+            muted_tracks=muted_tracks,
+            transitions=transitions,
+            defaults=defaults,
+            track_types=track_types,
+            ffprobe_bin=self.ffprobe_bin,
+        )
+        if not usable:
+            return None, 0.0, warnings or ["No valid timeline clips to render"]
+        target = Path(output)
+        for clip in usable:
+            if Path(clip.path).resolve() == target.resolve():
+                return None, 0.0, warnings + [
+                    f"Output path must differ from the input clip: {clip.path}"
+                ]
+        options = dict(options or {})
+        codec, note = resolve_encoder(self.ffmpeg_bin, options.get("codec"))
+        if codec:
+            options["codec"] = codec
+        if note:
+            warnings.append(note)
+        audio_clips = {
+            clip.id: has_audio(clip.path, self.ffprobe_bin) for clip in usable
+        }
+        try:
+            command, duration = build_sequence_command(
+                usable,
+                output,
+                fps=fps,
+                resolution=resolution,
+                ffmpeg_bin=self.ffmpeg_bin,
+                ffprobe_bin=self.ffprobe_bin,
+                audio_clips=audio_clips,
+                options=options,
+            )
+        except ValueError as exc:
+            return None, 0.0, warnings + [str(exc)]
+        return command, duration, warnings
+
+    def render(
+        self,
+        clips: Sequence[Dict[str, Any]],
+        output: str | Path,
+        fps: float = 30,
+        resolution: str = "1920x1080",
+        transitions: Optional[Sequence[Dict[str, Any]]] = None,
+        muted_tracks: Sequence[int] = (),
+        defaults: Optional[Dict[str, Any]] = None,
+        track_types: Optional[Dict[int, str]] = None,
+        options: Optional[Dict[str, Any]] = None,
+        on_progress: Optional[Callable[[int, str], None]] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> Tuple[bool, str]:
+        """Render the timeline; return ``(success, message)``."""
+        command, duration, warnings = self.prepare(
+            clips, output, fps, resolution, transitions, muted_tracks,
+            defaults, track_types, options,
+        )
+        if command is None:
+            return False, " ".join(warnings)
+
+        target = Path(output)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"Could not create output directory: {exc}"
+
+        def report(progress) -> None:
+            if on_progress is None:
+                return
+            on_progress(progress.percent, format_progress_status(progress))
+
+        result = run_ffmpeg(
+            command,
+            target,
+            total_sec=duration,
+            on_progress=report,
+            should_cancel=should_cancel,
+            success_message="Timeline export completed successfully.",
+        )
+        if not result.ok:
+            return False, result.message
+
+        message = result.message
+        if warnings:
+            message += " Warnings: " + " | ".join(warnings)
+        message += f" Elapsed {format_elapsed(result.elapsed)}."
+        return True, message
+
+
+__all__ = [
+    "SequenceClip",
+    "SequenceRenderer",
+    "build_sequence_command",
+    "normalize_clips",
+    "has_audio",
+]
