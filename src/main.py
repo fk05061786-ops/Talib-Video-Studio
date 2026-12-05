@@ -77,12 +77,18 @@ def _find_env_hub() -> str:
     return ENV_HUB_PATH
 
 
-def _write_error_log() -> str:
-    """Append the current traceback to a log file and return its path."""
+def _write_error_log(exc_type=None, exc_value=None, exc_traceback=None) -> str:
+    """Append an exception traceback to a log file and return its path."""
     path = Path.cwd() / ERROR_LOG_NAME
+    if exc_type is not None:
+        text = "".join(
+            traceback.format_exception(exc_type, exc_value, exc_traceback)
+        )
+    else:
+        text = traceback.format_exc()
     try:
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(traceback.format_exc())
+            handle.write(text)
             handle.write("\n" + "=" * 60 + "\n")
     except OSError:
         return "<unwritable>"
@@ -142,7 +148,7 @@ def main() -> None:
 
     def handle_top_level_error(exc_type, exc_value, exc_traceback) -> None:
         """Log a fatal error, then shut down cleanly."""
-        log_path = _write_error_log()
+        log_path = _write_error_log(exc_type, exc_value, exc_traceback)
         print(
             f"\n=== ERROR ===\n{exc_type.__name__}: {exc_value}\n"
             f"Details written to: {log_path}\n=====\n"
