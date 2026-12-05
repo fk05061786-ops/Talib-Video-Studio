@@ -424,6 +424,7 @@ class TimelineView(QGraphicsView):
                 "name": Path(path).name,
                 "path": path,
                 "duration": duration,
+                "source_duration_ms": duration,
                 "in_point_ms": 0,
                 "out_point_ms": duration,
                 "speed": 1.0,
@@ -1720,6 +1721,8 @@ class TimelinePanel(BasePanel):
             new_start - start if edge == "start" else new_duration - duration
         )
         trimmed = trim_clip(original, edge, applied, self._fps)
+        new_start = trimmed["start"]
+        new_duration = trimmed["duration"]
         item._preview = (
             drag["mode"],
             new_start,

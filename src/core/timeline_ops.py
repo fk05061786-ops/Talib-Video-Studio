@@ -428,6 +428,9 @@ def trim_clip(
     new_start, new_duration = trim_bounds(
         start, duration, edge, _frame_delta(delta_ms, fps), minimum
     )
+    new_start = quantize_to_frame(new_start, fps)
+    end = quantize_to_frame(new_start + new_duration, fps)
+    new_duration = max(frame, end - new_start)
     applied = (
         new_start - start if edge == "start" else new_duration - duration
     )
@@ -441,6 +444,20 @@ def trim_clip(
         out_ms = max(in_ms + 1, out_ms)
     else:
         out_ms = max(in_ms + 1, out_ms + source_shift)
+    # Never extend the visible source window past the media length.
+    source_limit = int(_number(_value(clip, "source_duration_ms", default=0), 0))
+    if source_limit > 0:
+        if edge == "start":
+            in_ms = min(in_ms, source_limit - 1)
+        out_ms = min(max(in_ms + 1, out_ms), source_limit)
+        speed = _number(_value(clip, "speed", default=1.0), 1.0)
+        if speed <= 0:
+            speed = 1.0
+        max_duration = max(1, int((out_ms - in_ms) / speed))
+        if new_duration > max_duration:
+            if edge == "start":
+                new_start = start + duration - max_duration
+            new_duration = max_duration
     return _updated(
         clip,
         start=new_start,

@@ -962,9 +962,10 @@ class MainWindow(QMainWindow):
                 else type(obj).__name__
             )
             if not is_text_input_class(class_name):
-                sequence = QKeySequence(
-                    int(event.modifiers()) | event.key()
-                ).toString()
+                modifiers = int(
+                    getattr(event.modifiers(), "value", event.modifiers())
+                )
+                sequence = QKeySequence(modifiers | event.key()).toString()
                 action = resolve_shortcut(sequence, context="nle")
                 if action is not None:
                     self._dispatch_binding(action)
@@ -1387,6 +1388,7 @@ class MainWindow(QMainWindow):
                 "name": path.name,
                 "path": str(path),
                 "duration": duration_ms,
+                "source_duration_ms": duration_ms,
                 "format": info.get("format", ""),
             }
             if self._timeline_panel is not None and duration_ms > 0:
