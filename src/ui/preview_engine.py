@@ -132,9 +132,15 @@ class PreviewDecodeWorker(QThread):
             )
             self._process = process
             assert process.stdout is not None
+            frame_size = self.command.frame_size
             while not self._cancelled and (cap is None or emitted < cap):
-                raw = process.stdout.read(self.command.frame_size)
-                if len(raw) < self.command.frame_size:
+                chunks = bytearray()
+                while len(chunks) < frame_size and not self._cancelled:
+                    chunk = process.stdout.read(frame_size - len(chunks))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                if len(chunks) < frame_size:
                     break
                 if pacer is not None:
                     sleep, drop, index = pacer.schedule(time.monotonic())
@@ -144,7 +150,7 @@ class PreviewDecodeWorker(QThread):
                         continue
                 else:
                     index = emitted
-                self.frame_ready.emit(self.generation, index, bytes(raw))
+                self.frame_ready.emit(self.generation, index, bytes(chunks))
                 emitted += 1
             if process.poll() is None:
                 process.terminate()

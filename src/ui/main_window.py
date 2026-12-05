@@ -756,7 +756,10 @@ class MainWindow(QMainWindow):
         if self._preview_engine is None or self._timeline_panel is None:
             return
         self._preview_engine.invalidate_cache()
-        self._preview_engine.seek(self._timeline_panel.get_playhead())
+        fps = float(self._project.settings.get("fps", 30.0) or 30.0)
+        self._preview_engine.seek(
+            frame_from_ms(self._timeline_panel.get_playhead(), fps)
+        )
 
     def _set_preview_mode(self, label: str) -> None:
         """Change Program Monitor preview resolution."""
