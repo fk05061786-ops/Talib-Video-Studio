@@ -308,7 +308,9 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self._properties_dock, self._color_dock)
         self.tabifyDockWidget(self._properties_dock, self._export_dock)
         self._media_bin_dock.raise_()
-        self._export_dock.raise_()
+        self._properties_dock.raise_()
+        # Keep Color reachable on-screen by default (Windows dock tabs can hide it).
+        self._color_dock.raise_()
 
         if hasattr(self, "resizeDocks"):
             self.resizeDocks(
