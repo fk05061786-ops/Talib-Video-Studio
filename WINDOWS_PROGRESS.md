@@ -44,9 +44,47 @@ Skipped groups:
 - `test_ffmpeg_runner.TestRunFFmpeg`: 4 (success, failure, cancel, bounded
   stderr tail).
 
-## Item 2 — Clip trim/move/razor/undo-redo — PENDING
+## Commits after Item 1
 
-Wait for `OK`.
+Written one per line:
+
+- 4b81af1 (error-log traceback)
+- 2c64054 (Windows fake-ffmpeg tests)
+- 5cf9fc0 (timeline asset guard + worker shutdown)
+- 8619905 (preview seek-units + pipe short-read fix)
+- 472c901 (Color dock default raise)
+
+## Preview root causes (listed separately so they do not repeat)
+
+- (a) Seek units mismatch: milliseconds and frame number were mixed in the
+  seek call, so the wrong position was requested.
+- (b) Windows pipe short reads: FFmpeg can return a partial frame on a Windows
+  pipe, so the reader must loop until the whole frame is read.
+
+## Verified
+
+- Brightness 0: average RGB 126.68. Brightness +57: average RGB 191.00.
+- Suite: 516 tests, 0 failures, 16 skipped.
+
+## USER MANUAL TEST PENDING
+
+Only automation has verified this so far. The user still has to check by hand
+in the real Windows app:
+
+- Video actually shows in the preview.
+- Brightness changes from the Color tab.
+- Audio is audible when pressing Play.
+- Razor and Undo work.
+- The exported file plays in VLC.
+
+## LEARNED RULES
+
+- Passing tests on Linux/offscreen does not mean it works on Windows.
+- Verify every item with the real Windows app.
+
+## Item 2 — Clip trim/move/razor/undo-redo — BLOCKED
+
+Blocked until the user gives OK on the manual test above.
 
 ## Item 3 — Audio volume/music/mute/solo — PENDING
 
