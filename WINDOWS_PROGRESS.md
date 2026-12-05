@@ -54,6 +54,8 @@ Written one per line:
 - 8619905 (preview seek-units + pipe short-read fix)
 - 472c901 (Color dock default raise)
 - 6053f97 (Item 2 editing fixes: trim clamp, frame-accurate trim, shortcut crash)
+- cbdb8c3 (faulthandler + Qt message handler crash logging)
+- 9ed3176 (undo/razor/delete native-abort fix: geometry notify + deferred item deletion)
 
 ## Preview root causes (listed separately so they do not repeat)
 
@@ -112,15 +114,42 @@ in the real Windows app:
     undo.
 - Full suite: 517 tests, 0 failures, 16 skipped.
 
+### Hard-crash investigation (after Item 2) — FOUND + FIXED
+
+- `src/main.py` now enables `faulthandler` by default (log file
+  `talib_video_studio_faulthandler.log` in the project root, log-only) and
+  installs a Qt message handler that mirrors warnings/criticals to
+  `talib_video_studio_error.log` (commit cbdb8c3). A native debugger capture
+  showed the crash was a CRT `abort()` (`0xc0000409`, subcode 7) on the main
+  thread during Ctrl+Z undo-of-trim — not a Python exception and not qFatal.
+- Root cause (two parts, in `src/ui/panels/timeline.py`):
+  1. `VisualClipItem._update_geometry()` changed `w`/`h` (which
+     `boundingRect()` reads) without calling `prepareGeometryChange()`, so
+     the graphics scene's spatial index kept a stale rect for the trimmed
+     clip. When undo later deleted that item, the index held a dangling
+     pointer and the next paint/mouse event aborted natively.
+  2. Deleted items were freed synchronously inside key-event dispatch.
+- Fix: `_update_geometry()` calls `prepareGeometryChange()` before changing
+  `w`/`h`; clip removal (undo restore, delete, razor) goes through
+  `_retire_clip_item()`, which removes the item from the scene immediately
+  but frees its C++ object on the next event-loop turn
+  (`QTimer.singleShot(0, ...)`) (commit 9ed3176).
+- Verified on the real Windows app: the previously-crashing probe sequences
+  now pass end to end — Ctrl+Z undo of trim 6033 -> 8000 ms, Ctrl+Shift+Z
+  redo -> 6033 ms, razor 2 -> 3 clips and undo -> 2, `S` split with and
+  without selection 2 -> 3 and undo -> 2, app alive throughout. Full suite:
+  521 tests, 0 failures, 16 skipped.
+
 ### Not verified by me (user se verify karwao)
 
 - Preview/export "right position" after a TRIM or RAZOR specifically (preview
   refresh was pixel-verified for move/undo; trim/razor use the same signal
   path).
 - The exported file plays in VLC.
-- A hard crash (ucrtbase `0xc0000409` fail-fast) happened twice during heavy
-  automated UIA probing. It could not be reproduced in isolation afterwards
-  (trim, undo, clicks, UIA reads all survived), so it is not yet explained.
+- A rare startup death (access violation during the background encoder
+  probe, first-chance dump interrupted) was seen twice under heavy launch
+  automation. Normal launches worked in many other runs; root cause not yet
+  identified — please report if the app ever fails to start for you.
 
 ## Item 3 — Audio volume/music/mute/solo — PENDING
 
