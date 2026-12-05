@@ -955,14 +955,18 @@ class TimelinePanel(BasePanel):
         self, item: VisualClipItem, kind: str, result: Any
     ) -> None:
         """Apply a ready asset to one clip in the GUI thread."""
-        if kind == "waveform":
-            item.waveform = list(result)
-            item.update()
-        else:
-            pixmaps = list(result)
-            if pixmaps and not isinstance(pixmaps[0], QPixmap):
-                pixmaps = [QPixmap(str(file)) for file in pixmaps]
-            item.set_thumbnails(pixmaps)
+        try:
+            if kind == "waveform":
+                item.waveform = list(result)
+                item.update()
+            else:
+                pixmaps = list(result)
+                if pixmaps and not isinstance(pixmaps[0], QPixmap):
+                    pixmaps = [QPixmap(str(file)) for file in pixmaps]
+                item.set_thumbnails(pixmaps)
+        except RuntimeError:
+            # Clip was removed/deleted before the worker finished.
+            return
 
     def _on_asset_ready(
         self, key: str, kind: str, result: Any, epoch: int
@@ -977,8 +981,11 @@ class TimelinePanel(BasePanel):
             self._thumbnail_pixmaps[key] = [
                 QPixmap(str(file)) for file in result
             ]
-        for item in self._clips:
-            request = self._asset_request(item)
+        for item in list(self._clips):
+            try:
+                request = self._asset_request(item)
+            except RuntimeError:
+                continue
             if request is None or request[1] != key:
                 continue
             self._apply_item_asset(item, kind, result)
@@ -993,6 +1000,13 @@ class TimelinePanel(BasePanel):
         )
         self._waveform_cache.clear()
         self._thumbnail_pixmaps.clear()
+
+    def shutdown(self) -> None:
+        """Stop background asset workers before the panel is destroyed."""
+        self._asset_epoch += 1
+        self._asset_pool.clear()
+        self._asset_pending.clear()
+        self._asset_pool.waitForDone(2000)
 
     def set_track_visibility(self, track_index: int, hidden: bool) -> None:
         """Hide a track visually without muting or deleting its clips."""

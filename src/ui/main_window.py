@@ -1533,6 +1533,8 @@ class MainWindow(QMainWindow):
         if self._export_panel is not None:
             self._export_panel.shutdown()
         EXPORT_GUARD.release()
+        if self._timeline_panel is not None:
+            self._timeline_panel.shutdown()
         if self._preview_engine is not None:
             self._preview_engine.shutdown()
         # Stop media playback
