@@ -7,14 +7,16 @@ Top-level errors are logged to a file next to the working directory.
 
 from __future__ import annotations
 
+import faulthandler
 import logging
 import os
 import sys
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
 
 # Ensure the project root is importable when launched as ``python src/main.py``.
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +31,31 @@ from src.utils.ffmpeg_manager import FFmpegManager
 logger = logging.getLogger(__name__)
 ENV_HUB_PATH = os.path.join(_PROJECT_ROOT, ".env.hub")
 ERROR_LOG_NAME = "talib_video_studio_error.log"
+FAULTHANDLER_LOG_NAME = "talib_video_studio_faulthandler.log"
+
+# Kept open for the process lifetime so faulthandler never writes to a
+# closed file object.
+_FAULTHANDLER_FILE = None
+
+# QtMsgType numeric values (qglobal.h): Debug=0, Warning=1, Critical=2,
+# Fatal=3, Info=4, System=5. Info is 4, NOT 1.
+_QT_MESSAGE_NAMES = {
+    0: "QtDebugMsg",
+    1: "QtWarningMsg",
+    2: "QtCriticalMsg",
+    3: "QtFatalMsg",
+    4: "QtInfoMsg",
+    5: "QtSystemMsg",
+}
+_QT_MESSAGE_LEVELS = {
+    0: logging.DEBUG,
+    1: logging.WARNING,
+    2: logging.ERROR,
+    3: logging.CRITICAL,
+    4: logging.INFO,
+    5: logging.WARNING,
+}
+_QT_FATAL_VALUE = 3
 
 
 def _strip_quotes(value: str) -> str:
@@ -95,6 +122,89 @@ def _write_error_log(exc_type=None, exc_value=None, exc_traceback=None) -> str:
     return str(path)
 
 
+def _enable_faulthandler(log_path: Path | None = None) -> Path:
+    """Turn on faulthandler dumps to *log_path* (default: cwd log file).
+
+    On a hard native crash (abort/segfault) CPython dumps every thread's
+    Python stack to this file, which is the only trace a fail-fast crash
+    leaves behind. Falls back to stderr if the file cannot be opened, so
+    launching with ``python -X faulthandler`` keeps working. Logging only:
+    it does not change application behaviour.
+    """
+    global _FAULTHANDLER_FILE
+    path = log_path or (Path.cwd() / FAULTHANDLER_LOG_NAME)
+    if _FAULTHANDLER_FILE is not None:  # Re-enabling: release the old file.
+        faulthandler.disable()
+        try:
+            _FAULTHANDLER_FILE.close()
+        except OSError:
+            pass
+        _FAULTHANDLER_FILE = None
+    try:
+        handle = open(path, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        faulthandler.enable(all_threads=True)
+        return path
+    _FAULTHANDLER_FILE = handle
+    faulthandler.enable(file=handle, all_threads=True)
+    stamp = datetime.now().isoformat(timespec="seconds")
+    handle.write(f"\n--- faulthandler enabled {stamp} pid={os.getpid()} ---\n")
+    handle.flush()
+    return path
+
+
+def _qt_message_mode_value(mode) -> int:
+    """Return the numeric value of a Qt message mode (enum-safe on 6.12)."""
+    try:
+        return int(getattr(mode, "value", mode))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _format_qt_message(mode, context, message: str) -> str:
+    """Format one Qt message-handler callback as a log line."""
+    value = _qt_message_mode_value(mode)
+    name = _QT_MESSAGE_NAMES.get(value, f"QtMessage{value}")
+    category = getattr(context, "category", "") or "default"
+    location = ""
+    source_file = getattr(context, "file", "") or ""
+    line = getattr(context, "line", 0) or 0
+    if source_file:
+        location = f" {source_file}:{line}"
+    return f"{name} [{category}]{location}: {message}"
+
+
+def _qt_message_handler(mode, context, message: str) -> None:
+    """Log Qt warnings/critical/fatal messages; never raise.
+
+    Qt's default handler prints these to stderr and aborts on fatal. This
+    handler preserves that visibility through the Python logger (and, for
+    warning and above, appends one line to the error log) and still aborts
+    on fatal, so faulthandler gets a chance to dump the Python stacks.
+    """
+    value = _qt_message_mode_value(mode)
+    try:
+        text = _format_qt_message(mode, context, message)
+        level = _QT_MESSAGE_LEVELS.get(value, logging.WARNING)
+        logger.log(level, "%s", text)
+        if level >= logging.WARNING:
+            stamp = datetime.now().isoformat(timespec="seconds")
+            try:
+                with open(Path.cwd() / ERROR_LOG_NAME, "a", encoding="utf-8") as handle:
+                    handle.write(f"[{stamp}] {text}\n")
+            except OSError:
+                pass
+    except Exception:  # A message handler must never raise into Qt.
+        pass
+    if value == _QT_FATAL_VALUE:
+        try:
+            if _FAULTHANDLER_FILE is not None:
+                _FAULTHANDLER_FILE.flush()
+        except Exception:
+            pass
+        os.abort()
+
+
 class ExitCleaner(QObject):
     """Cleanup signals for graceful exit."""
 
@@ -103,6 +213,8 @@ class ExitCleaner(QObject):
 
 def main() -> None:
     """Application entry point."""
+    _enable_faulthandler()
+    qInstallMessageHandler(_qt_message_handler)
     env_vars = _load_env_hub(_find_env_hub())
     for key, value in env_vars.items():
         os.environ.setdefault(key, value)
