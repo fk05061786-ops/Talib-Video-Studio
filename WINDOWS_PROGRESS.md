@@ -53,6 +53,7 @@ Written one per line:
 - 5cf9fc0 (timeline asset guard + worker shutdown)
 - 8619905 (preview seek-units + pipe short-read fix)
 - 472c901 (Color dock default raise)
+- 6053f97 (Item 2 editing fixes: trim clamp, frame-accurate trim, shortcut crash)
 
 ## Preview root causes (listed separately so they do not repeat)
 
@@ -82,9 +83,44 @@ in the real Windows app:
 - Passing tests on Linux/offscreen does not mean it works on Windows.
 - Verify every item with the real Windows app.
 
-## Item 2 — Clip trim/move/razor/undo-redo — BLOCKED
+## Item 2 — Clip trim/move/razor/undo-redo — DONE
 
-Blocked until the user gives OK on the manual test above.
+- Trim: dragging a clip edge updates the in/out points and the duration. The
+  visible source window can no longer leave the media: `source_duration_ms`
+  is stored on import/drop and `trim_clip()` clamps `in`/`out` to it (plus
+  frame quantization of the trim result).
+- Move: dragging a clip changes start (and track). Overlaps are rejected, so
+  the clip stops at the last valid position. Snapping follows the Snap toggle.
+- Razor: razor-tool click splits the clip under the cursor (selected or not).
+  `S` splits at the playhead (the selected clip when the playhead is inside
+  it, otherwise the clip under the playhead).
+- Undo/Redo: trim, move and razor each push one undo entry. Toolbar Undo/Redo
+  and Ctrl+Z / Ctrl+Shift+Z restore them.
+- Fixed a Windows-only bug: with PySide6 6.12 `int(event.modifiers())` raises
+  TypeError (`KeyboardModifier` enum), so every keyboard shortcut failed and
+  the app opened an "Unsaved Changes" dialog. Now converted through `.value`.
+- Real Windows app checks with real mouse events (pyautogui; screenshots in
+  `C:\temp\talib-shots`):
+  - trim end -200 px: Out 8000 -> 6033 ms.
+  - extend end past the source: clamped at 8000 ms (not 10000+).
+  - move +300 px: Start 0 -> 3000 ms; undo -> 0 ms.
+  - razor click: 2 -> 3 clips; undo -> 2.
+  - `S` at the playhead without selection: 2 -> 3 clips; undo -> 2.
+  - `S` at the playhead with the clip selected: 2 -> 3 clips; undo -> 2.
+  - preview refresh after move/undo: pixel-grid diff of the preview area goes
+    black when the clip moves away from the playhead and returns exactly on
+    undo.
+- Full suite: 517 tests, 0 failures, 16 skipped.
+
+### Not verified by me (user se verify karwao)
+
+- Preview/export "right position" after a TRIM or RAZOR specifically (preview
+  refresh was pixel-verified for move/undo; trim/razor use the same signal
+  path).
+- The exported file plays in VLC.
+- A hard crash (ucrtbase `0xc0000409` fail-fast) happened twice during heavy
+  automated UIA probing. It could not be reproduced in isolation afterwards
+  (trim, undo, clicks, UIA reads all survived), so it is not yet explained.
 
 ## Item 3 — Audio volume/music/mute/solo — PENDING
 
