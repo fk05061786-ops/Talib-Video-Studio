@@ -14,6 +14,7 @@ from functools import lru_cache
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from src.core.chroma import build_chroma_filter
+from src.core.ffmpeg_runner import no_window_creationflags
 from src.core.grading import build_grade_filter, normalize_grade
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
 from src.core.transitions import transition_fade_map
@@ -46,6 +47,7 @@ def _ffmpeg_supports_fps_mode(ffmpeg_bin: str) -> bool:
             [str(ffmpeg_bin), "-hide_banner", "-h", "full"],
             capture_output=True,
             timeout=10,
+            creationflags=no_window_creationflags(),
         )
     except (OSError, subprocess.SubprocessError):
         return False

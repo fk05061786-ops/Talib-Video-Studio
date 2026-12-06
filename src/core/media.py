@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap, QImage
 
 from src.utils.packaging import resolve_binary
+from src.core.ffmpeg_runner import no_window_creationflags
 from src.core.media_cache import MediaAssetCache
 
 _thumbnail_pixmaps: Dict[tuple, QPixmap] = {}
@@ -46,7 +47,10 @@ def get_media_info(path: str | Path) -> Dict[str, Any]:
             "-show_streams",
             path_str,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=True,
+            creationflags=no_window_creationflags(),
+        )
         data = json.loads(result.stdout)
 
         # Duration from format
@@ -93,7 +97,10 @@ def extract_frame(path: str | Path, time_sec: float, output_path: str | Path) ->
             "-vframes", "1",
             str(output_path),
         ]
-        subprocess.run(cmd, capture_output=True, check=True)
+        subprocess.run(
+            cmd, capture_output=True, check=True,
+            creationflags=no_window_creationflags(),
+        )
         return True
     except Exception:
         return False

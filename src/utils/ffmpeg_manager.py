@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.ffmpeg_capabilities import clear_encoder_cache
+from src.core.ffmpeg_runner import no_window_creationflags
 from src.utils.packaging import resolve_binary
 
 APP_CONFIG_DIR = ".talib-video-studio"
@@ -82,6 +83,7 @@ def probe_binary(path: str | Path, timeout: int = _PROBE_TIMEOUT) -> ProbeResult
             text=True,
             timeout=max(1, int(timeout)),
             check=False,
+            creationflags=no_window_creationflags(),
         )
     except FileNotFoundError:
         return ProbeResult(path=binary, error=f"executable not found: '{binary}'")

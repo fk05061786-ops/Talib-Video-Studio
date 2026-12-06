@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from src.core.audio import extract_waveform_peaks
+from src.core.ffmpeg_runner import no_window_creationflags
 from src.utils.packaging import resolve_binary
 
 CACHE_DIR = Path.home() / ".talib-video-studio" / "cache"
@@ -37,6 +38,7 @@ def probe_duration(path: str | Path, ffprobe_bin: Optional[str] = None) -> float
             text=True,
             timeout=15,
             check=False,
+            creationflags=no_window_creationflags(),
         )
         return max(0.0, float(result.stdout.strip())) if result.returncode == 0 else 0.0
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -98,7 +100,8 @@ class MediaAssetCache:
             ]
             try:
                 result = subprocess.run(
-                    command, capture_output=True, timeout=30, check=False
+                    command, capture_output=True, timeout=30, check=False,
+                    creationflags=no_window_creationflags(),
                 )
             except (OSError, subprocess.TimeoutExpired):
                 break

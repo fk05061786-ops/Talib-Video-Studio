@@ -29,6 +29,7 @@ from src.core.preview_command import (
     normalize_mode,
     preview_dimensions,
 )
+from src.core.ffmpeg_runner import no_window_creationflags
 from src.core.preview_pacing import FramePacer
 from src.core.preview_timeline import map_frame, timeline_revision
 from src.core.timeline_ops import ms_from_frame
@@ -129,6 +130,7 @@ class PreviewDecodeWorker(QThread):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 bufsize=0,
+                creationflags=no_window_creationflags(),
             )
             self._process = process
             assert process.stdout is not None
@@ -243,6 +245,7 @@ class PreviewAudioWorker(QThread):
                 command.argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                creationflags=no_window_creationflags(),
             )
             self._process = process
             assert process.stdout is not None

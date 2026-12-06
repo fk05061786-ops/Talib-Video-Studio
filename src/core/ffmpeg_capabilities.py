@@ -13,6 +13,8 @@ import subprocess
 from functools import lru_cache
 from typing import Dict, List, Optional, Set, Tuple
 
+from src.core.ffmpeg_runner import no_window_creationflags
+
 HARDWARE_MARKERS = ("nvenc", "qsv", "vaapi", "amf", "videotoolbox", "v4l2m2m")
 _CPU_FALLBACK = "libx264"
 
@@ -47,6 +49,7 @@ def list_video_encoders(ffmpeg_bin: str = "ffmpeg") -> Set[str]:
             text=True,
             timeout=20,
             check=False,
+            creationflags=no_window_creationflags(),
         )
     except (OSError, subprocess.SubprocessError):
         return set()
@@ -82,6 +85,7 @@ def encoder_works(ffmpeg_bin: str, encoder: str) -> bool:
             text=True,
             timeout=30,
             check=False,
+            creationflags=no_window_creationflags(),
         )
     except (OSError, subprocess.SubprocessError):
         return False

@@ -164,3 +164,33 @@ in the real Windows app:
 ## Item 8 — 1080p export/progress/cancel/playback — PENDING
 
 ## Item 9 — Multi-track live preview compositing — PENDING (last)
+
+## Bug 1 — Black console window flashes while scrubbing (windowed EXE) — FIXED
+
+**Root cause:** the packaged app is windowed (`console=False`), so every
+ffmpeg/ffprobe child process got its own console window. Nowhere in `src`
+was `CREATE_NO_WINDOW` passed (13 subprocess sites: preview workers,
+ffprobe probes, thumbnails/waveform, proxy, encoder probes, export).
+
+**Fix:** one shared helper `src.core.ffmpeg_runner.no_window_creationflags()`
+(`subprocess.CREATE_NO_WINDOW` on Windows, 0 elsewhere), passed as
+`creationflags=` at all 13 spawn sites in 10 files. QProcess is not used
+anywhere in `src`. An AST-scan regression test
+(`tests/test_core/test_no_window_subprocess.py`) fails if a future spawn
+site forgets the flag.
+
+**Verified on the real EXE:**
+- Old (pre-fix) EXE, 60s of ruler scrubbing: 293 ffmpeg spawns, and a
+  screenshot caught the black console window mid-scrub.
+- Controlled experiment (windowless `pythonw` parent, long-lived console
+  children): without the flag 8 visible console windows
+  (`CASCADIA_HOSTING_WINDOW_CLASS`/`PseudoConsoleWindow`) appeared;
+  with `CREATE_NO_WINDOW` zero windows in every poll. (A hidden conhost
+  *process* is still created per child in both cases, so window
+  enumeration — not process counting — is the valid metric.)
+- New EXE: 120s scrub with clean screenshots (no console window) plus a
+  30s scrub with live window enumeration: **0 new console windows**.
+
+**Not verified on the EXE:** a full export/proxy render inside the EXE
+(covered by the shared helper, the AST guard and unit tests; the
+scrub/preview spawn paths are the ones reported and verified above).

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from src.core.ffmpeg_runner import no_window_creationflags
+
 
 @dataclass(frozen=True)
 class ProxySettings:
@@ -119,7 +121,10 @@ def generate_proxy(
     except OSError as exc:
         return False, f"Could not create proxy directory: {exc}"
     try:
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            command, capture_output=True, text=True, check=False,
+            creationflags=no_window_creationflags(),
+        )
     except (OSError, FileNotFoundError):
         return False, f"FFmpeg binary not found: '{ffmpeg_bin}'"
     if result.returncode != 0:

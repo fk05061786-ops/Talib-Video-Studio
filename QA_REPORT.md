@@ -242,3 +242,33 @@ stdout: `item5_stress_stdout2.log`.
 Item 1 (volume) ✅ `27e107a` · Item 2 (mute) ✅ `0d60a42` · Item 3 (solo) ✅ `a3305de` ·
 Item 4 (modifiers) ✅ `bce0076` · Item 5 (stress) ✅ asli PASS (upar). Push nahi kiya;
 reset/clean nahi chalaya.
+
+---
+
+## Bug 1 — Scrub par kaala console window (sirf EXE mein) — FIXED + asli EXE par verified
+
+**Root cause:** packaged app windowed hai (`console=False`), isliye har
+ffmpeg/ffprobe child ko apni console window milti thi. Grep se confirm: `src` mein
+kahin `CREATE_NO_WINDOW` nahi tha; 13 subprocess sites hain (preview workers,
+ffprobe, thumbnails/waveform, proxy, encoder-probe, export, binary probe) — QProcess kahin nahi.
+
+**Fix:** ek shared helper `src.core.ffmpeg_runner.no_window_creationflags()`
+(Windows par `subprocess.CREATE_NO_WINDOW`, warna 0) — saare 13 sites par
+`creationflags=` ke saath use hua (10 files). Regression: AST scan test
+(`tests/test_core/test_no_window_subprocess.py`) — koi bhi naya spawn site bina
+flag ke aaya to test fail.
+
+**Asli EXE par verified:**
+- Purana (pre-fix) EXE: 60s ruler scrub → **293 naye ffmpeg.exe spawns**; ek screenshot
+  (`shots\bug1_old_scrub_end.png`) mein kaala console window app ke upar caught.
+- Controlled experiment (windowless `pythonw` parent): bina flag → **8 visible console
+  windows** (CASCADIA/PseudoConsole classes, 162 polls); flag ke saath → **0 windows har poll par**.
+  Note: hidden conhost *process* dono modes mein banta hai (~24) — isliye sahi metric
+  visible windows hain, conhost pid-ginti nahi.
+- Naya EXE: 120s scrub ke screenshots bilkul saaf (koi kaala window nahi) + 30s scrub ke
+  dauraan live window-enumeration: **0 nayi console windows sighted**; preview barabar chalta raha.
+- Poora suite is change ke saath: **543 tests OK (skipped=16)**.
+
+**Unverified (EXE par nahi chalaya):** EXE ke andar poora export/proxy-generate render —
+ye paths bhi isi helper se guzarte hain (grep + AST guard + unit tests cover), lekin
+EXE mein end-to-end export is baar nahi chalaya. Bug 2 (playhead int32) agla item hai.

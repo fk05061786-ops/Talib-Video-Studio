@@ -8,6 +8,8 @@ import warnings
 from functools import lru_cache
 from pathlib import Path
 
+from src.core.ffmpeg_runner import no_window_creationflags
+
 
 @lru_cache(maxsize=256)
 def _has_audio_cached(path: str, ffprobe_bin: str, mtime: float) -> bool:
@@ -21,6 +23,7 @@ def _has_audio_cached(path: str, ffprobe_bin: str, mtime: float) -> bool:
             text=True,
             timeout=15,
             check=False,
+            creationflags=no_window_creationflags(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         # Do not silently drop audio: warn that the probe failed.

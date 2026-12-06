@@ -26,6 +26,18 @@ STDERR_LIMIT = 200
 _ERROR_LINES = 40
 
 
+def no_window_creationflags() -> int:
+    """Creation flags that stop a child console window on Windows.
+
+    The packaged app is a windowed EXE (``console=False``), so every
+    ffmpeg/ffprobe child would otherwise flash its own black console
+    window (visible on every scrub/seek/export). Every subprocess spawn
+    in ``src`` must pass ``creationflags=no_window_creationflags()``;
+    returns 0 on other platforms where the flag does not apply.
+    """
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
 def _hms_to_seconds(match: re.Match) -> float:
     return (
         int(match.group(1)) * 3600
@@ -210,6 +222,7 @@ def run_ffmpeg(
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            creationflags=no_window_creationflags(),
         )
     except FileNotFoundError:
         return FFmpegResult(
