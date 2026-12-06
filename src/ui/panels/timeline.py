@@ -1388,6 +1388,44 @@ class TimelinePanel(BasePanel):
         if self.is_track_locked(track) or self.is_track_muted(track):
             return None
 
+        # GUI edits (move/trim/add) reject overlaps, so two clips can only
+        # ever be adjacent -- yet a transition needs an overlap to blend.
+        # Create it here: shift the second clip left over the first clip's
+        # tail by the transition duration (still one undoable commit,
+        # because ``before`` was captured above).
+        f_start = int(first.clip_data.get("start", 0))
+        f_end = f_start + int(first.clip_data.get("duration", 0))
+        s_start = int(second.clip_data.get("start", 0))
+        s_end = s_start + int(second.clip_data.get("duration", 0))
+        if s_start >= f_end:
+            gap = s_start - f_end
+            target_overlap = min(
+                max_duration_ms,
+                int(first.clip_data.get("duration", 0)),
+                int(second.clip_data.get("duration", 0)),
+            )
+            new_start = s_start - (gap + target_overlap)
+            if new_start < 0:
+                new_start = 0
+            # Do not crash into an earlier clip on the same track.
+            for other in self._item_data():
+                if str(other.get("id")) in (
+                    str(first.clip_data.get("id")),
+                    str(second.clip_data.get("id")),
+                ):
+                    continue
+                if int(other.get("track_index", -1)) != track:
+                    continue
+                o_start = int(other.get("start", 0))
+                o_end = o_start + int(other.get("duration", 0))
+                if new_start < o_end and o_start < s_end and o_end > new_start:
+                    new_start = max(new_start, o_end)
+            if f_end - new_start <= 0:
+                return None
+            if new_start != s_start:
+                second.clip_data["start"] = new_start
+                self._replace_item_data(second.clip_data.get("id"), second.clip_data)
+
         transition = make_transition(
             first.clip_data, second.clip_data, max_duration_ms, kind
         )

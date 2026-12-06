@@ -193,6 +193,31 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         self.assertGreaterEqual(item.scenePos().y(), LANE_TOP_OFFSET)
         self.assertGreater(item.scenePos().y(), self.ruler_height)
 
+    def test_xfade_on_adjacent_clips_creates_overlap(self) -> None:
+        """GUI edits reject overlaps, so Xfade must create the overlap itself."""
+        first = self._add_clip(1, 0, duration=8000)
+        self._add_clip(1, 8000, duration=8000)
+        self.panel.select_clips([first.clip_data["id"]])
+        self.app.processEvents()
+
+        self.panel.add_transition_from_selection()
+        self.app.processEvents()
+
+        transitions = self.panel.get_transitions()
+        self.assertEqual(len(transitions), 1)
+        self.assertEqual(transitions[0]["duration_ms"], 500)
+        starts = {c["id"]: c["start"] for c in self.panel.snapshot().clips}
+        self.assertEqual(starts[first.clip_data["id"]], 0)
+        second_start = [s for cid, s in starts.items() if cid != first.clip_data["id"]][0]
+        self.assertEqual(second_start, 7500)  # shifted left to overlap 500 ms
+
+        # One undo restores adjacency and removes the transition.
+        self.assertTrue(self.panel.undo())
+        self.app.processEvents()
+        self.assertEqual(self.panel.get_transitions(), [])
+        starts = {c["id"]: c["start"] for c in self.panel.snapshot().clips}
+        self.assertEqual(sorted(starts.values()), [0, 8000])
+
     def test_ruler_renders_without_crash(self):
         from PySide6.QtGui import QPainter
 
