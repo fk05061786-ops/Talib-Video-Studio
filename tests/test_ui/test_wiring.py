@@ -335,6 +335,52 @@ class TestDynamicUIConnections(unittest.TestCase):
         finally:
             window.close()
 
+    def test_modifier_bits_uses_value_not_int(self):
+        # Regression (Item 4): PySide6 6.12 event.modifiers() returns a
+        # plain KeyboardModifier enum -- int() on it raises TypeError.
+        # The conversion must go through .value for every combination.
+        try:
+            from src.ui.main_window import MainWindow
+        except Exception as exc:  # pragma: no cover - multimedia backend
+            self.skipTest(f"MainWindow could not start offscreen: {exc}")
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        def key_event(modifiers):
+            return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, modifiers, "a")
+
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        shift = Qt.KeyboardModifier.ShiftModifier
+        self.assertEqual(
+            MainWindow._modifier_bits(
+                key_event(Qt.KeyboardModifier.NoModifier)
+            ),
+            0,
+        )
+        self.assertEqual(
+            MainWindow._modifier_bits(key_event(ctrl)), ctrl.value
+        )
+        self.assertEqual(
+            MainWindow._modifier_bits(key_event(ctrl | shift)),
+            ctrl.value | shift.value,
+        )
+
+        class _EnumLike:
+            """Mimics KeyboardModifier: .value exists, int() raises."""
+
+            value = ctrl.value
+
+            def __int__(self):
+                raise TypeError("int() argument must not be EnumLike")
+
+        class _StubEvent:
+            def modifiers(self):
+                return _EnumLike()
+
+        self.assertEqual(
+            MainWindow._modifier_bits(_StubEvent()), ctrl.value
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

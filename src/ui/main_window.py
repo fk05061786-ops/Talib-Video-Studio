@@ -989,13 +989,26 @@ class MainWindow(QMainWindow):
                 current = current.parent() if hasattr(current, "parent") else None
         return False
 
+    @staticmethod
+    def _modifier_bits(event) -> int:
+        """Return *event*'s keyboard modifiers as a plain int bitmask.
+
+        PySide6 6.12 returns a plain ``KeyboardModifier`` enum from
+        ``event.modifiers()``: ``int()`` on it raises ``TypeError``
+        (seen on app close / shortcut dispatch), while ``.value`` is
+        the Qt modifier bitmask the shortcut resolver expects.
+        """
+        modifiers = event.modifiers()
+        value = getattr(modifiers, "value", None)
+        if isinstance(value, int):
+            return value
+        return int(modifiers)
+
     def eventFilter(self, obj, event) -> bool:
         """Dispatch NLE shortcuts, ignoring keys typed into text widgets."""
         if event.type() == QEvent.KeyPress and self.isActiveWindow():
             if not self._event_targets_text_input(obj):
-                modifiers = int(
-                    getattr(event.modifiers(), "value", event.modifiers())
-                )
+                modifiers = self._modifier_bits(event)
                 sequence = QKeySequence(modifiers | event.key()).toString()
                 action = resolve_shortcut(sequence, context="nle")
                 if action is not None:

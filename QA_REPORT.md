@@ -161,3 +161,41 @@ click → `get_solo_tracks()=[2]`, dusra S → `[2,3]`, off → `[3]`, undo/redo
 - Poora suite: **539 tests OK (skipped=16)**.
 
 Item 3 complete; Item 4 (main_window modifiers fix) user ke agle OK ka wait.
+
+---
+
+## Fix log — Item 4 (`int(event.modifiers())` TypeError) — user ke OK ke baad
+
+**Repo-wide grep** (`modifiers` har file mein): sirf 3 asal sites hain —
+`main_window.py` eventFilter (int conversion), aur `timeline.py:289/446`
+(`event.modifiers() & Qt.ControlModifier`, mouse-press/wheel).
+
+**Root cause (probe se verify, PySide6 6.12.0/6.12.1 dono envs):**
+`event.modifiers()` ek plain `KeyboardModifier` enum deta hai — `int()` uspar
+**TypeError** deta hai (har combination par: NoModifier, Ctrl, Ctrl|Shift sab par
+probe kiya), lekin `.value` hamesha sahi Qt bitmask deta hai (0 / 67108864 /
+100663296...). Purana code `int(getattr(event.modifiers(), "value", event.modifiers()))`
+tha — aam taur par chalta tha lekin fragile: `modifiers()` do baar call hota tha aur
+fallback `int(enum)` kabhi bhi TypeError de sakta tha (purana stress log isi
+family ki TypeError dikhata hai). `& Qt.ControlModifier` wale timeline sites probe
+mein sahi kaam karte hain (Shiboken enum `&` support karta hai) — unmein koi
+badlav nahi kiya.
+
+**Fix:** `MainWindow._modifier_bits(event)` static helper — `.value` ko int ho to
+wahi, warna `int()` fallback; eventFilter ab yahi use karta hai. Koi aur
+`int(event.modifiers())` site repo mein nahi hai (grep se confirm).
+
+**Asal app verification** (`scratch\talib_qa\item4_realapp_close.py`, offscreen asal
+`MainWindow`, faulthandler enabled file mein):
+- 7 key combos (Ctrl+A, S, Space, Shift+Left, Ctrl+Shift+Z, Ctrl+Z, Escape)
+  `eventFilter` + `sendEvent` dono routes par — **koi exception nahi** (NO_EXC)
+- Close: "Save changes before closing?" dialog par Discard click karke
+  `close accepted=True`, `REALAPP_CLOSE_OK`
+- **stderr khaali, faulthandler log khaali** — koi TypeError/traceback nahi
+
+**Regression test:** `tests/test_ui/test_wiring.py::test_modifier_bits_uses_value_not_int`
+(real QKeyEvents ke 3 combos + stub event jiska `.value` hai lekin `int()` raise
+karta hai — bilkul asal KeyboardModifier jaisa).
+Poora suite: **540 tests OK (skipped=16)**.
+
+Item 4 complete; Item 5 (stress 10-min rerun) user ke agle OK ka wait.
