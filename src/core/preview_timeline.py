@@ -177,6 +177,7 @@ def normalize_preview_clips(
     mapped_types = dict(track_types or {})
     effective_defaults = dict(defaults or {})
     muted = _track_set(getattr(state, "muted_tracks", ()))
+    solo = _track_set(getattr(state, "solo_tracks", ()))
     hidden = _track_set(getattr(state, "hidden_tracks", ()))
     warnings: List[str] = []
     usable: List[Dict[str, Any]] = []
@@ -193,6 +194,15 @@ def normalize_preview_clips(
         track = _int(data.get("track_index", 0))
         if track in muted:
             warnings.append(f"Skipped clip '{clip_id}': track {track} is muted")
+            continue
+        if (
+            solo
+            and track not in solo
+            and _text(mapped_types.get(track, "video"), "video") == "audio"
+        ):
+            warnings.append(
+                f"Skipped clip '{clip_id}': track {track} is not soloed"
+            )
             continue
 
         in_ms = max(0, _int(data.get("in_point_ms", 0)))
@@ -520,6 +530,7 @@ def timeline_revision(
             key=lambda item: (item["from_id"], item["to_id"], item["track_index"]),
         ),
         "muted_tracks": sorted(_track_set(getattr(state, "muted_tracks", ()))),
+        "solo_tracks": sorted(_track_set(getattr(state, "solo_tracks", ()))),
         "track_types": effective_types,
         "defaults": {
             "speed": round(

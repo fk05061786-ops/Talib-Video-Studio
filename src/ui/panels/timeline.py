@@ -555,6 +555,12 @@ class TrackHeader(QFrame):
         self.mute_btn.setFixedSize(20, 20)
         self.mute_btn.setToolTip("Mute track")
 
+        self.solo_btn = QToolButton()
+        self.solo_btn.setText("S")
+        self.solo_btn.setCheckable(True)
+        self.solo_btn.setFixedSize(20, 20)
+        self.solo_btn.setToolTip("Solo track (other audio tracks silent)")
+
         self.lock_btn = QToolButton()
         self.lock_btn.setText("L")
         self.lock_btn.setCheckable(True)
@@ -569,6 +575,7 @@ class TrackHeader(QFrame):
         self.visibility_btn.setFixedSize(20, 20)
 
         btns.addWidget(self.mute_btn)
+        btns.addWidget(self.solo_btn)
         btns.addWidget(self.lock_btn)
         btns.addWidget(self.visibility_btn)
         btns.addStretch()
@@ -595,6 +602,7 @@ class TimelinePanel(BasePanel):
     undo_state_changed = Signal(bool, bool)
     playhead_moved = Signal(int)
     track_mute_changed = Signal(int, bool)
+    track_solo_changed = Signal(int, bool)
     track_lock_changed = Signal(int, bool)
     track_visibility_changed = Signal(int, bool)
 
@@ -614,6 +622,7 @@ class TimelinePanel(BasePanel):
         self._marker_items: List[QGraphicsLineItem] = []
         self._transitions: List[Dict] = []
         self._muted_tracks: set[int] = set()
+        self._solo_tracks: set[int] = set()
         self._locked_tracks: set[int] = set()
         self._playhead_ms = 0
         self.current_tool = "select"
@@ -1091,6 +1100,9 @@ class TimelinePanel(BasePanel):
         header.mute_btn.toggled.connect(
             lambda checked, i=index: self.set_track_mute(i, checked)
         )
+        header.solo_btn.toggled.connect(
+            lambda checked, i=index: self.set_track_solo(i, checked)
+        )
         header.lock_btn.toggled.connect(
             lambda checked, i=index: self.set_track_lock(i, checked)
         )
@@ -1166,6 +1178,16 @@ class TimelinePanel(BasePanel):
         self.track_mute_changed.emit(track_index, muted)
         self._commit("Mute track" if muted else "Unmute track", before)
 
+    def set_track_solo(self, track_index: int, soloed: bool):
+        """Update track solo state (other audio tracks go silent)."""
+        before = self.snapshot()
+        if soloed:
+            self._solo_tracks.add(track_index)
+        else:
+            self._solo_tracks.discard(track_index)
+        self.track_solo_changed.emit(track_index, soloed)
+        self._commit("Solo track" if soloed else "Unsolo track", before)
+
     def set_track_lock(self, track_index: int, locked: bool):
         """Update track lock state (locked tracks reject clip changes)."""
         before = self.snapshot()
@@ -1179,11 +1201,17 @@ class TimelinePanel(BasePanel):
     def is_track_muted(self, track_index: int) -> bool:
         return track_index in self._muted_tracks
 
+    def is_track_soloed(self, track_index: int) -> bool:
+        return track_index in self._solo_tracks
+
     def is_track_locked(self, track_index: int) -> bool:
         return track_index in self._locked_tracks
 
     def get_muted_tracks(self) -> List[int]:
         return sorted(self._muted_tracks)
+
+    def get_solo_tracks(self) -> List[int]:
+        return sorted(self._solo_tracks)
 
     def is_audio_track(self, track_index: int) -> bool:
         """Return whether a track holds audio clips."""
@@ -1217,6 +1245,7 @@ class TimelinePanel(BasePanel):
             clips=[dict(item.clip_data) for item in self._clips],
             transitions=[dict(item) for item in self._transitions],
             muted_tracks=sorted(self._muted_tracks),
+            solo_tracks=sorted(self._solo_tracks),
             locked_tracks=sorted(self._locked_tracks),
             hidden_tracks=sorted(self._hidden_tracks),
             markers=[dict(marker) for marker in self._markers],
@@ -1326,6 +1355,7 @@ class TimelinePanel(BasePanel):
             self._clips.clear()
             self._transitions = [dict(item) for item in state.transitions]
             self._muted_tracks = set(state.muted_tracks)
+            self._solo_tracks = set(state.solo_tracks)
             self._locked_tracks = set(state.locked_tracks)
             self._hidden_tracks = set(state.hidden_tracks)
             self._markers = [dict(marker) for marker in state.markers]
@@ -1346,12 +1376,15 @@ class TimelinePanel(BasePanel):
     def _sync_track_buttons(self) -> None:
         for index, header in enumerate(self._track_headers):
             header.mute_btn.blockSignals(True)
+            header.solo_btn.blockSignals(True)
             header.lock_btn.blockSignals(True)
             header.visibility_btn.blockSignals(True)
             header.mute_btn.setChecked(index in self._muted_tracks)
+            header.solo_btn.setChecked(index in self._solo_tracks)
             header.lock_btn.setChecked(index in self._locked_tracks)
             header.visibility_btn.setChecked(index not in self._hidden_tracks)
             header.mute_btn.blockSignals(False)
+            header.solo_btn.blockSignals(False)
             header.lock_btn.blockSignals(False)
             header.visibility_btn.blockSignals(False)
 
@@ -2042,7 +2075,7 @@ class TimelinePanel(BasePanel):
                 self._replace_item_data(
                     data["id"], {**data, "track_index": current - 1}
                 )
-        for group in (self._muted_tracks, self._locked_tracks, self._hidden_tracks):
+        for group in (self._muted_tracks, self._solo_tracks, self._locked_tracks, self._hidden_tracks):
             shifted = [value - 1 for value in group if value > index]
             group.discard(index)
             group.update(shifted)

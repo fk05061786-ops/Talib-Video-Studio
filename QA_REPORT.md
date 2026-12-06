@@ -16,7 +16,7 @@ Saboot files: `C:\Users\asus\MasterWorkspace\scratch\talib_qa\results_phase1.jso
 | 2 | Trim, move, razor, S key, Undo/Redo | PASS | trim duration 12000→9433 (undo 12000, redo 9433); move start 0→2000 (undo 0); razor 2→3 clips (undo 2); S-split 2→3 playhead=6000 (undo 2) — `shots/02b_after_trim_end.png`, `shots/02d_after_razor.png`, `shots/02e_after_S_split.png` |
 | 3 | Color tab — har slider alag (brightness, contrast, saturation, vibrance, warmth, tint) | PASS | baseline avg 126.94. Values: brightness=57 (Δavg +64.13), contrast=170, saturation=20, vibrance=80, warmth=80, tint=80. Sab 6 ka preview-frame pixel-diff PASS (MAD: brightness 70.7, contrast 13.27, saturation 87.2, vibrance 2.083, warmth 1.627, tint 1.593; diff_frac 1.0/0.995/1.0/0.076/0.059/0.059) — `shots/03_color_baseline.png`, `shots/03_color_<slider>.png` |
 | 4 | Properties (speed, In/Out), text overlay, chroma key | PASS | speed 1.5 → duration 8000; In/Out 1000–9000 → duration 8000, restore 12000/1.0; text settings `'QA TEXT 123'`, preview mein dikha — `shots/04b_text_preview.png`; chroma `enabled=True`, preview diff_frac=0.1728 — `shots/04a_properties.png`, `shots/04c_chroma_preview.png` |
-| 5 | Audio: volume slider, mute, solo; output awaaz check | PARTIAL | volume UI: slider=51, settings=0.51 ✓. Export levels (ffmpeg volumedetect): vol100=-9.0 dB, vol50=-15.1 dB (diff 6.1 dB ≈ expected 6.0) ✓. Mute A1 → muted export -91.0 dB (bilkul silent) ✓. **Solo: FAIL — feature missing hai** (chaaron track headers V2/V1/A1/A2 par sirf M/L/V buttons, S button nahi) — `out/vol100.mp4`, `out/vol50.mp4`, `out/muted.mp4`, `shots/05b_track_headers_no_solo_check.png`. Preview mein awaaz sunai dena agent verify nahi kar sakta — **user ki aankh/kkan se**. |
+| 5 | Audio: volume slider, mute, solo; output awaaz check | PARTIAL | volume UI: slider=51, settings=0.51 ✓. Export levels (ffmpeg volumedetect): vol100=-9.0 dB, vol50=-15.1 dB (diff 6.1 dB ≈ expected 6.0) ✓. Mute A1 → muted export -91.0 dB (bilkul silent) ✓. **Solo: PASS (Item 3 fix ke baad)** — S button chaaron headers par hai, solo/multi-solo asal volumedetect se verified (neeche fix log dekho) — `out/vol100.mp4`, `out/vol50.mp4`, `out/muted.mp4`, `shots/05b_track_headers_no_solo_check.png`. Preview mein awaaz sunai dena agent verify nahi kar sakta — **user ki aankh/kkan se**. |
 | 6 | Xfade transition | PASS | `transitions=[{kind:'crossfade', duration_ms:500, from 'v2' to 'v1', track 1}]`, A start=8033, B import ok — `shots/06a_A_moved_right.png`, `shots/06c_after_xfade_click.png` |
 | 7 | Proxy generate + use | PASS | `proxies/clip-b_proxy.mp4` 2,881,697 bytes, 960x540 h264+aac, duration 8.000s, audio mean -9.0 dB; use: toolbar+panel checked=True, scale=0.5, status 'Proxy media enabled' — `shots/07a_after_generate_proxy.png`, `shots/07b_use_proxy_enabled.png` |
 | 8 | Export 1080p (ffprobe duration/streams, awaaz) | PASS | `out/final_1080p.mp4`: streams h264 1920x1080 + aac, duration=19.500000s, audio mean/max -9.0/-5.6 dB (awaaz hai), elapsed 35.3s — `shots/08_final_export_done.png`, `out/frame_final_2s.png` |
@@ -39,7 +39,7 @@ Har fix ke saath regression test add hua; full suite final code par: **530 tests
 
 ## Caveats / user ki aankh se
 
-- **Solo (item 5):** feature hi nahi hai UI mein — "naye features mat banao" instruction ki wajah se implement nahi kiya. User decision pending.
+- **Solo (item 5):** Item 3 mein implement ho gaya (S button, preview+export, multi-solo) — neeche fix log dekho.
 - **Item 3 warmth/tint:** dono sliders pixels badalte hain (MAD 1.627 / 1.593, diff_frac ≈0.059), lekin unke preview-frame RGB means float-identical nikle (Δ r=-0.87, g=-0.88, b=-0.56 dono ke liye). Alag frames par mean ka itna exact match suspicious hai (preview cache/reuse ho sakta hai) — rang check **user ki aankh se** karein.
 - **Item 5 levels:** source mono hai; pehle stereo export mein ffmpeg mono→stereo upmix -3 dB deta tha — `27e107a` ke baad 100% = input level (-9.0 dB measured), 50% = -15.1 dB (diff 6.1 dB ≈ expected 6.0) ✓.
 - **Preview awaaz / exported file VLC mein chalti hai ya nahi:** agent sun nahi sakta — **user ki aankh/kkan se** (purana pending manual test).
@@ -52,8 +52,8 @@ Har fix ke saath regression test add hua; full suite final code par: **530 tests
 ## Summary
 
 - PASS: item 1, 2, 3, 4, 6, 7, 8, 9, 10 (9 items)
-- PARTIAL: item 5 — volume ✓, mute ✓, **solo missing** (feature absent)
-- FAIL: koi nahi (solo ko feature-absent ke tor par PARTIAL mein rakha hai)
+- PARTIAL: item 5 — volume ✓, mute ✓, solo ✓ (Item 3 ke baad; run8 table ka PARTIAL sirf us waqt ki sthiti thi)
+- FAIL: koi nahi
 
 ---
 
@@ -112,3 +112,52 @@ peak 2981, alag-music cases mein dono segments.
 Note: upar wala run8 hissa parallel process ka likha hua hai (working tree mein uncommitted
 tha); is Item-2 commit mein woh bhi shaamil hai taaki report ek jagah rahe. Item 3 (solo)
 abhi nahi kiya — user ke agle OK ka wait.
+
+---
+
+## Fix log — Item 3 (Solo S button) — user ke OK ke baad
+
+Pehle state check: solo feature kahin nahi tha (sirf legacy `audio_mixer` mein ek unused
+flag). Phir mute ki plumbing ko mirror karke solo joda:
+
+- **UI:** har track header par `M` ke bagal mein checkable **S** button
+  (`TrackHeader.solo_btn`, order M–S–L–V). Toggle → `set_track_solo()` (undo commit +
+  `track_solo_changed` signal; main window is signal par preview refresh + dirty mark).
+- **State:** `TimelineState.solo_tracks` (+ `copy()`, `TimelineTrack.is_solo`,
+  manager state conv., snapshot/restore/sync, track-remove shifting).
+- **Export:** `normalize_clips`/`prepare`/`render` mein `solo_tracks` — solo set non-empty
+  ho to audio-track clips sirf soloed tracks se aate hain (video tracks unaffected);
+  muted track hamesha band (mute solo par bhaari). Chain: timeline snapshot →
+  `_sequence_export_data` → `SequenceRenderWorker` → renderer.
+- **Preview:** `preview_timeline.normalize_preview_clips` wahi filter lagata hai;
+  `timeline_revision` mein `solo_tracks` shaamil (cache invalidate); `preview_engine`
+  state provider se solo aata hai.
+- **Project file:** `timeline.solo_tracks` save/load (purani files mein default `[]`).
+
+### Verification (asal ffmpeg volumedetect + preview + UI), script: `scratch\talib_qa\item3_verify.py` / `item3_ui_check.py`
+
+Media: 440 Hz full (−21.1 dB), 880 Hz half (−27.1 dB), silent video clip.
+
+| Case | Export mean | Verdict |
+|------|-------------|---------|
+| Koi solo nahi (dono audio tracks) | −20.1 dB | normal ✓ |
+| Solo A1 (440 wali) | **−21.1** (sirf 440) | PASS |
+| Solo A2 (880-half wali) | **−27.1** (sirf 880) | PASS |
+| Dono solo (multi) | −20.1 (= no-solo) | PASS |
+| Solo A1 + A1 muted | **−91.0** silent (mute wins) | PASS |
+| Paired (V1+A1 ek file) + music, solo music | −27.1 (paired dabaa, doubling nahi) | PASS |
+| Paired + music, solo A1 | −21.1 | PASS |
+
+Preview segments/PCM peaks export se match (solo A2 → sirf a2 segment, peak 1544;
+muted+solo → peak 0). UI (offscreen asal `TimelinePanel`): chaaron headers par S button,
+click → `get_solo_tracks()=[2]`, dusra S → `[2,3]`, off → `[3]`, undo/redo restore ✓.
+
+### Regression tests
+
+- `tests/test_core/test_solo_tracks.py` — real ffmpeg volumedetect export levels +
+  preview segments (4 tests)
+- `tests/test_ui/test_timeline_solo.py` — S button existence, multi-solo toggle,
+  undo/redo (3 tests)
+- Poora suite: **539 tests OK (skipped=16)**.
+
+Item 3 complete; Item 4 (main_window modifiers fix) user ke agle OK ka wait.

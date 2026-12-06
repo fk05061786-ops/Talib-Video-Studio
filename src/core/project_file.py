@@ -55,6 +55,7 @@ class ProjectDocument:
                 "clips": _jsonable(self.timeline.clips),
                 "transitions": _jsonable(self.timeline.transitions),
                 "muted_tracks": list(self.timeline.muted_tracks),
+                "solo_tracks": list(self.timeline.solo_tracks),
                 "locked_tracks": list(self.timeline.locked_tracks),
                 "hidden_tracks": list(self.timeline.hidden_tracks),
                 "markers": _jsonable(self.timeline.markers),
@@ -185,6 +186,10 @@ def deserialize_project(data: Any) -> ProjectDocument:
         muted_tracks=[
             _as_int(value, "timeline.muted_tracks")
             for value in _require_list(timeline_data.get("muted_tracks", []), "timeline.muted_tracks")
+        ],
+        solo_tracks=[
+            _as_int(value, "timeline.solo_tracks")
+            for value in _require_list(timeline_data.get("solo_tracks", []), "timeline.solo_tracks")
         ],
         locked_tracks=[
             _as_int(value, "timeline.locked_tracks")

@@ -666,6 +666,7 @@ class MainWindow(QMainWindow):
             self._timeline_panel.transition_added,
             self._timeline_panel.transition_removed,
             self._timeline_panel.track_mute_changed,
+            self._timeline_panel.track_solo_changed,
             self._timeline_panel.track_visibility_changed,
             self._timeline_panel.undo_state_changed,
         ):
@@ -740,6 +741,7 @@ class MainWindow(QMainWindow):
             "clips": [dict(data) for data in state.clips],
             "transitions": [dict(data) for data in state.transitions],
             "muted_tracks": list(state.muted_tracks),
+            "solo_tracks": list(state.solo_tracks),
             "track_types": dict(enumerate(self._timeline_panel._track_types)),
             "fps": self._project.settings.get("fps", 30),
             "resolution": self._project.settings.get("resolution", "1920x1080"),

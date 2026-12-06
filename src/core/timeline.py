@@ -45,6 +45,7 @@ class TimelineTrack:
     track_type: str = "video"  # "video" or "audio"
     items: List[TimelineItem] = field(default_factory=list)
     is_muted: bool = False
+    is_solo: bool = False
     is_locked: bool = False
 
     def add_item(self, item: TimelineItem) -> None:

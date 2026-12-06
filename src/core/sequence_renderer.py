@@ -82,11 +82,18 @@ def normalize_clips(
     defaults: Optional[Dict[str, Any]] = None,
     track_types: Optional[Dict[int, str]] = None,
     ffprobe_bin: str = "ffprobe",
+    solo_tracks: Sequence[int] = (),
 ) -> Tuple[List[SequenceClip], List[str]]:
-    """Validate timeline clips; return usable clips and warning messages."""
+    """Validate timeline clips; return usable clips and warning messages.
+
+    Solo: when ``solo_tracks`` is non-empty, audio-track clips on tracks
+    outside the solo set are skipped (only soloed audio tracks sound;
+    video tracks are unaffected). Muted tracks are always skipped.
+    """
     defaults = defaults or {}
     track_types = track_types or {}
     muted = set(int(index) for index in muted_tracks)
+    solo = set(int(index) for index in solo_tracks)
     fade_map: Dict[str, Tuple[int, int]] = transition_fade_map(transitions)
     xfade_map: Dict[str, Tuple[str, int]] = {}
     for transition in transitions or ():
@@ -112,6 +119,15 @@ def normalize_clips(
         track = int(_num(data.get("track_index", 0), 0))
         if track in muted:
             warnings.append(f"Skipped clip '{clip_id}': track {track} is muted")
+            continue
+        if (
+            solo
+            and track not in solo
+            and str(track_types.get(track, "video")) == "audio"
+        ):
+            warnings.append(
+                f"Skipped clip '{clip_id}': track {track} is not soloed"
+            )
             continue
         in_ms = max(0, int(_num(data.get("in_point_ms", 0), 0)))
         out_ms = int(_num(data.get("out_point_ms", 0), 0))
@@ -554,6 +570,7 @@ class SequenceRenderer:
         defaults: Optional[Dict[str, Any]] = None,
         track_types: Optional[Dict[int, str]] = None,
         options: Optional[Dict[str, Any]] = None,
+        solo_tracks: Sequence[int] = (),
     ) -> Tuple[Optional[List[str]], float, List[str]]:
         """Return ``(command, duration, warnings)`` or an error via warnings."""
         usable, warnings = normalize_clips(
@@ -563,6 +580,7 @@ class SequenceRenderer:
             defaults=defaults,
             track_types=track_types,
             ffprobe_bin=self.ffprobe_bin,
+            solo_tracks=solo_tracks,
         )
         if not usable:
             return None, 0.0, warnings or ["No valid timeline clips to render"]
@@ -626,11 +644,12 @@ class SequenceRenderer:
         options: Optional[Dict[str, Any]] = None,
         on_progress: Optional[Callable[[int, str], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
+        solo_tracks: Sequence[int] = (),
     ) -> Tuple[bool, str]:
         """Render the timeline; return ``(success, message)``."""
         command, duration, warnings = self.prepare(
             clips, output, fps, resolution, transitions, muted_tracks,
-            defaults, track_types, options,
+            defaults, track_types, options, solo_tracks=solo_tracks,
         )
         if command is None:
             return False, " ".join(warnings)

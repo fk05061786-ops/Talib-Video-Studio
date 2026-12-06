@@ -26,6 +26,7 @@ class TimelineState:
     clips: List[Dict[str, Any]] = field(default_factory=list)
     transitions: List[Dict[str, Any]] = field(default_factory=list)
     muted_tracks: List[int] = field(default_factory=list)
+    solo_tracks: List[int] = field(default_factory=list)
     locked_tracks: List[int] = field(default_factory=list)
     hidden_tracks: List[int] = field(default_factory=list)
     markers: List[Dict[str, Any]] = field(default_factory=list)
@@ -35,6 +36,7 @@ class TimelineState:
             clips=copy.deepcopy(self.clips),
             transitions=copy.deepcopy(self.transitions),
             muted_tracks=list(self.muted_tracks),
+            solo_tracks=list(self.solo_tracks),
             locked_tracks=list(self.locked_tracks),
             hidden_tracks=list(self.hidden_tracks),
             markers=copy.deepcopy(self.markers),
@@ -138,6 +140,7 @@ def state_from_manager(manager: TimelineManager) -> TimelineState:
     return TimelineState(
         clips=clips,
         muted_tracks=[t.index for t in manager.tracks if t.is_muted],
+        solo_tracks=[t.index for t in manager.tracks if t.is_solo],
         locked_tracks=[t.index for t in manager.tracks if t.is_locked],
         hidden_tracks=[],
     )
@@ -153,6 +156,7 @@ def apply_state_to_manager(state: TimelineState, manager: TimelineManager) -> No
     for track in manager.tracks:
         track.items.clear()
         track.is_muted = False
+        track.is_solo = False
         track.is_locked = False
 
     for data in state.clips:
@@ -179,5 +183,6 @@ def apply_state_to_manager(state: TimelineState, manager: TimelineManager) -> No
     for track in manager.tracks:
         track.items.sort(key=lambda entry: entry.start_ms)
         track.is_muted = track.index in state.muted_tracks
+        track.is_solo = track.index in state.solo_tracks
         track.is_locked = track.index in state.locked_tracks
     manager._update_total_duration()

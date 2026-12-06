@@ -516,6 +516,7 @@ class PreviewEngine(QObject):
             clips=[dict(clip) for clip in data.get("clips", [])],
             transitions=[dict(item) for item in data.get("transitions", [])],
             muted_tracks=list(data.get("muted_tracks", [])),
+            solo_tracks=list(data.get("solo_tracks", [])),
             hidden_tracks=[],
         )
         track_types = {
