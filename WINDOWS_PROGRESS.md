@@ -262,3 +262,39 @@ slider range by construction).
   **561 tests OK (skipped=16)**. No EXE rebuild was done for A1 alone;
   the next EXE rebuild (A2) includes this change.
 - Local commit only, no push.
+
+## A2 — Proxy settings persist on project save/reopen — DONE
+
+**Root cause:** the `.tvs` file itself was fine — save wrote
+`proxy {enabled, scale 0.29, resolution 640x360}` correctly and
+`_restore_document` applied it correctly (verified by repro with the
+real `user_video_check.tvs`). The reset happened afterwards:
+`MainWindow.handle_import` applies a *partial* settings dict
+(`{input_path, resolution, fps}` only) via `set_export_settings`, and
+`ExportPanel._apply_export_settings` unconditionally normalized
+missing `grade`/`chroma`/`proxy` keys to defaults (unlike
+speed/volume, which were guarded by `"speed" in settings`). So any
+media import — e.g. importing again after reopening a project —
+silently reset proxy (and grade/chroma) to defaults before the next
+save.
+
+**Fix (minimal):** guard grade/chroma/proxy application with
+`"grade"/"chroma"/"proxy" in settings` in
+`src/ui/panels/export_panel.py`, mirroring the existing speed/volume
+guards. Full settings dicts (project restore, save round-trip) behave
+exactly as before.
+
+**Verified:**
+- Offscreen repro (real `MainWindow` + real user project file):
+  pre-fix import-partial reset proxy 640x360/0.29 → 960x540/0.5;
+  post-fix preserved.
+- Regression tests `tests/test_ui/test_proxy_settings_persist.py`
+  (partial dict keeps proxy/grade/chroma; full dict still applies;
+  MainWindow save → reopen → import round-trip).
+  Full suite: **565 tests OK (skipped=16)**.
+- **Real rebuilt EXE, real mouse:** opened `exe_test.tvs`
+  (proxy enabled, 29%, 640x360) — Export panel showed
+  checked/29%/640x360; imported the 4K media again — panel still
+  checked/29%/640x360; Save Project — file on disk still
+  `enabled=true, scale=0.29, resolution=640x360`. EXE closed cleanly.
+- Local commit only, no push. A3 not started.

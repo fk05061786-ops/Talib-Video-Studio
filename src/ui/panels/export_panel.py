@@ -404,13 +404,16 @@ class ExportPanel(BasePanel):
             self._chroma_blend_slider,
             self._volume_slider,
             self._speed_slider,
+            self._proxy_scale_slider,
         ):
             slider.valueChanged.connect(self._emit_settings_changed)
         self._chroma_enabled.toggled.connect(self._emit_settings_changed)
+        self._proxy_enabled.toggled.connect(self._emit_settings_changed)
         for combo in (
             self._chroma_color_combo,
             self._preset_combo,
             self._position_combo,
+            self._proxy_resolution_combo,
         ):
             combo.currentTextChanged.connect(self._emit_settings_changed)
         self._text_edit.textChanged.connect(self._emit_settings_changed)
@@ -460,28 +463,35 @@ class ExportPanel(BasePanel):
             self._speed_slider.setValue(_safe_spin_value(_num_or(settings["speed"], 1.0) * 5, 5))
         if "volume" in settings:
             self._volume_slider.setValue(_safe_spin_value(_num_or(settings["volume"], 1.0) * 100, 100))
-        grade = normalize_grade(settings.get("grade"))
-        for name, slider in (
-            ("brightness", self._brightness_slider),
-            ("contrast", self._contrast_slider),
-            ("saturation", self._saturation_slider),
-            ("vibrance", self._vibrance_slider),
-            ("warmth", self._warmth_slider),
-            ("tint", self._tint_slider),
-        ):
-            slider.setValue(int(round(getattr(grade, name) * 100)))
-        chroma = normalize_chroma(settings.get("chroma"))
-        self._chroma_enabled.setChecked(chroma.enabled)
-        index = self._chroma_color_combo.findText(chroma.color)
-        if index >= 0:
-            self._chroma_color_combo.setCurrentIndex(index)
-        self._chroma_similarity_slider.setValue(int(round(chroma.similarity * 100)))
-        self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
-        proxy = normalize_proxy(settings.get("proxy"))
-        self._proxy_enabled.setChecked(proxy.enabled)
-        self._proxy_scale_slider.setValue(int(round(proxy.scale * 100)))
-        if proxy.resolution in ("960x540", "1280x720", "640x360"):
-            self._proxy_resolution_combo.setCurrentText(proxy.resolution)
+        # Partial settings dicts (e.g. the import path applies only
+        # input_path/resolution/fps) must not wipe sections they do not
+        # mention back to defaults; guard grade/chroma/proxy the same
+        # way speed/volume above are guarded.
+        if "grade" in settings:
+            grade = normalize_grade(settings.get("grade"))
+            for name, slider in (
+                ("brightness", self._brightness_slider),
+                ("contrast", self._contrast_slider),
+                ("saturation", self._saturation_slider),
+                ("vibrance", self._vibrance_slider),
+                ("warmth", self._warmth_slider),
+                ("tint", self._tint_slider),
+            ):
+                slider.setValue(int(round(getattr(grade, name) * 100)))
+        if "chroma" in settings:
+            chroma = normalize_chroma(settings.get("chroma"))
+            self._chroma_enabled.setChecked(chroma.enabled)
+            index = self._chroma_color_combo.findText(chroma.color)
+            if index >= 0:
+                self._chroma_color_combo.setCurrentIndex(index)
+            self._chroma_similarity_slider.setValue(int(round(chroma.similarity * 100)))
+            self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
+        if "proxy" in settings:
+            proxy = normalize_proxy(settings.get("proxy"))
+            self._proxy_enabled.setChecked(proxy.enabled)
+            self._proxy_scale_slider.setValue(int(round(proxy.scale * 100)))
+            if proxy.resolution in ("960x540", "1280x720", "640x360"):
+                self._proxy_resolution_combo.setCurrentText(proxy.resolution)
         self._current_settings.update(settings)
 
     def current_settings(self) -> Dict[str, Any]:
