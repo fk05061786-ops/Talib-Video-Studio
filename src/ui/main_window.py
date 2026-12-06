@@ -953,15 +953,44 @@ class MainWindow(QMainWindow):
         if application is not None:
             application.installEventFilter(self)
 
+    @staticmethod
+    def _class_name_of(widget: Any) -> str:
+        """Return the Qt meta class name of *widget* (or its type name)."""
+        if hasattr(widget, "metaObject"):
+            return widget.metaObject().className()
+        return type(widget).__name__
+
+    def _event_targets_text_input(self, obj: Any) -> bool:
+        """Return whether a key event is aimed at a text-entry widget.
+
+        Real Windows key input reaches QApplication-level filters with the
+        top-level QWindow as ``obj`` while ``QApplication.focusWidget()``
+        is the spinbox/line edit that will actually receive the keys
+        (QA-verified: obj='QWidgetWindow', focus='QDoubleSpinBox'), so
+        checking ``obj`` alone let bound shortcuts (Ctrl+A, S, Space,
+        arrows) fire while typing into fields. The focus widget is
+        authoritative; walk it and the event target up their parent
+        chains so spinbox line edits (focus reports the spinbox, or the
+        line edit finds the spinbox as an ancestor) are covered too.
+        """
+        candidates: List[Any] = []
+        focus = QApplication.focusWidget()
+        if focus is not None:
+            candidates.append(focus)
+        if obj is not None and obj is not focus:
+            candidates.append(obj)
+        for candidate in candidates:
+            current = candidate
+            while current is not None:
+                if is_text_input_class(self._class_name_of(current)):
+                    return True
+                current = current.parent() if hasattr(current, "parent") else None
+        return False
+
     def eventFilter(self, obj, event) -> bool:
         """Dispatch NLE shortcuts, ignoring keys typed into text widgets."""
         if event.type() == QEvent.KeyPress and self.isActiveWindow():
-            class_name = (
-                obj.metaObject().className()
-                if hasattr(obj, "metaObject")
-                else type(obj).__name__
-            )
-            if not is_text_input_class(class_name):
+            if not self._event_targets_text_input(obj):
                 modifiers = int(
                     getattr(event.modifiers(), "value", event.modifiers())
                 )

@@ -290,6 +290,51 @@ class TestDynamicUIConnections(unittest.TestCase):
         self.assertIsNotNone(window._video_player)
         window.close()
 
+    def test_shortcut_filter_uses_focus_for_window_level_key_events(self):
+        # Regression (real-app QA): on Windows, physical key input reaches
+        # QApplication filters with the top-level QWindow as obj while the
+        # spinbox holds keyboard focus. Ctrl+A / S must reach the focused
+        # field, not dispatch timeline shortcuts (select-all / split).
+        try:
+            from src.ui.main_window import MainWindow
+
+            window = MainWindow(config={})
+        except Exception as exc:  # pragma: no cover - multimedia backend
+            self.skipTest(f"MainWindow could not start offscreen: {exc}")
+        try:
+            from PySide6.QtCore import QEvent, Qt
+            from PySide6.QtGui import QKeyEvent
+
+            window.show()
+            window.activateWindow()
+            self.app.processEvents()
+            window_obj = window.windowHandle()
+            self.assertIsNotNone(window_obj)
+
+            def key_event(key, modifiers, text):
+                return QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text)
+
+            # Spinbox focused: bound keys must NOT be consumed/dispatched.
+            window._properties_panel._speed.setFocus()
+            self.app.processEvents()
+            self.assertFalse(window.eventFilter(
+                window_obj,
+                key_event(Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier, "a"),
+            ))
+            self.assertFalse(window.eventFilter(
+                window_obj,
+                key_event(Qt.Key.Key_S, Qt.KeyboardModifier.NoModifier, "s"),
+            ))
+            # Timeline focused: 's' still dispatches (event consumed).
+            window._timeline_panel.setFocus()
+            self.app.processEvents()
+            self.assertTrue(window.eventFilter(
+                window_obj,
+                key_event(Qt.Key.Key_S, Qt.KeyboardModifier.NoModifier, "s"),
+            ))
+        finally:
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
