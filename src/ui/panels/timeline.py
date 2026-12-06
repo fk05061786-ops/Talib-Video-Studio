@@ -682,7 +682,12 @@ class TimelinePanel(BasePanel):
         self._ripple_btn.clicked.connect(self._toggle_ripple)
         self._ripple_btn.setToolTip("Ripple trims pull later clips along the track")
         self._xfade_btn = QPushButton("Xfade")
-        self._xfade_btn.clicked.connect(self.add_transition_from_selection)
+        # clicked() emits a `checked` bool; passing it through would land in
+        # add_transition_from_selection(max_duration_ms=False==0) and make
+        # every GUI transition fail with zero duration.
+        self._xfade_btn.clicked.connect(
+            lambda _checked=False: self.add_transition_from_selection()
+        )
         self._add_video_track_btn = QPushButton("+V")
         self._add_video_track_btn.clicked.connect(
             lambda: self.add_track("video")

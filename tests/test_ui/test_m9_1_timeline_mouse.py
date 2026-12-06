@@ -200,7 +200,9 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         self.panel.select_clips([first.clip_data["id"]])
         self.app.processEvents()
 
-        self.panel.add_transition_from_selection()
+        # Go through the real button: clicked() must not leak its `checked`
+        # bool into add_transition_from_selection's max_duration_ms.
+        QTest.mouseClick(self.panel._xfade_btn, Qt.LeftButton)
         self.app.processEvents()
 
         transitions = self.panel.get_transitions()
