@@ -472,8 +472,14 @@ def build_sequence_command(
             f"{mixed}amix=inputs={len(audio_labels)}:duration=longest:"
             f"dropout_transition=0:normalize=0[amixed]"
         )
+        # pan to stereo at full level: the encoder's auto-inserted swr
+        # downmix/upmix normalizes mono sources by -3 dB (1/sqrt(2) per
+        # channel), so a 100% export measured 3 dB below the input.
+        # pan duplicates/keeps channels at unity (mono->stereo, stereo
+        # identity), making 100% equal the input and 50% exactly -6 dB.
         parts.append(
-            f"[amixed]atrim=duration={total_sec:.3f},asetpts=PTS-STARTPTS[aout]"
+            f"[amixed]atrim=duration={total_sec:.3f},asetpts=PTS-STARTPTS,"
+            f"pan=stereo|c0=c0|c1=c0[aout]"
         )
     else:
         parts.append(
