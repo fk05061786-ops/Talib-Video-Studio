@@ -391,6 +391,47 @@ class TestSequenceRendering(unittest.TestCase):
         self.assertIn("drawtext=text='HELLO'", " ".join(command))
         self.assertAlmostEqual(duration, 1.0, delta=0.01)
 
+    def test_paired_video_audio_clips_do_not_double_audio(self):
+        # Paired import (same file on V1 + A1): only the audio-track clip
+        # contributes audio; the video clip's embedded audio is excluded
+        # so the mix is not doubled.
+        clips = [
+            clip("v", self.tone, 0, 1000, track=1),
+            clip("a", self.tone, 0, 1000, track=2),
+        ]
+        command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "paired.mp4", fps=10, resolution="160x120",
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(command)
+        self.assertIn("[1:a]", joined)
+        self.assertNotIn("[0:a]", joined)
+
+    def test_muted_audio_track_silences_paired_export(self):
+        # Muting A1 must silence the export even though V1's file has
+        # embedded audio (regression: muted.mp4 exported loud).
+        clips = [
+            clip("v", self.tone, 0, 1000, track=1),
+            clip("a", self.tone, 0, 1000, track=2),
+        ]
+        command, _duration, warnings = self.renderer.prepare(
+            clips, self.root / "paired_muted.mp4", fps=10,
+            resolution="160x120", muted_tracks=(2,),
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(command)
+        self.assertNotIn("[0:a]", joined)
+        self.assertIn("anullsrc", joined)
+        self.assertTrue(any("muted" in warning for warning in warnings))
+
+    def test_video_only_timeline_keeps_embedded_audio(self):
+        clips = [clip("v", self.tone, 0, 1000, track=1)]
+        command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "video_only.mp4", fps=10,
+            resolution="160x120", track_types={1: "video"},
+        )
+        self.assertIn("[0:a]", " ".join(command))
+
 
 class TestClipNormalization(unittest.TestCase):
     def setUp(self):

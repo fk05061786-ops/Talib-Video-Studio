@@ -206,6 +206,32 @@ class TestPreviewAudioMixing(unittest.TestCase):
         )
         self.assertEqual(len(segments), 1)
 
+    def test_paired_video_audio_clips_do_not_double(self):
+        # Same file on video + audio tracks: only the audio-track segment
+        # survives (paired imports must not double preview audio).
+        segments, _ = audio_segments(
+            state([
+                clip(self.video_audio, track=0),
+                clip(self.video_audio, track=1),
+            ]),
+            0, 30, 1000, {0: "video", 1: "audio"}, FFPROBE,
+        )
+        self.assertEqual(len(segments), 1)
+        self.assertEqual(segments[0].track_index, 1)
+
+    def test_muted_audio_track_also_suppresses_video_audio(self):
+        segments, _ = audio_segments(
+            state(
+                [
+                    clip(self.video_audio, track=0),
+                    clip(self.video_audio, track=1),
+                ],
+                muted=(1,),
+            ),
+            0, 30, 1000, {0: "video", 1: "audio"}, FFPROBE,
+        )
+        self.assertEqual(segments, [])
+
     def test_offset_keeps_leading_silence(self):
         data = state([clip(self.tone, start=500, duration=1000)])
         segments, _ = audio_segments(data, 0, 30, 1000, {0: "audio"}, FFPROBE)

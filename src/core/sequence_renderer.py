@@ -341,8 +341,15 @@ def build_sequence_command(
     ffprobe_bin: str = "ffprobe",
     audio_clips: Optional[Dict[str, bool]] = None,
     options: Optional[Dict[str, Any]] = None,
+    include_video_audio: bool = True,
 ) -> Tuple[List[str], float]:
-    """Build the FFmpeg command for a validated list of timeline clips."""
+    """Build the FFmpeg command for a validated list of timeline clips.
+
+    ``include_video_audio=False`` (used when the timeline has audio-track
+    clips) keeps video clips' embedded audio out of the mix: paired
+    imports would otherwise double the audio, and muting the audio track
+    would leave the video clip's audio audible.
+    """
     options = options or {}
     audio_clips = audio_clips or {}
     audio_only = bool(options.get("audio_only"))
@@ -449,6 +456,8 @@ def build_sequence_command(
 
     audio_labels: List[str] = []
     for index, clip in enumerate(clips):
+        if clip.track_type != "audio" and not include_video_audio:
+            continue
         if not audio_clips.get(clip.id, False):
             continue
         label = f"a{index}"
@@ -548,6 +557,17 @@ class SequenceRenderer:
         audio_clips = {
             clip.id: has_audio(clip.path, self.ffprobe_bin) for clip in usable
         }
+        # Decide from the RAW timeline (pre-mute-filter): if audio-track
+        # clips exist at all, video clips must not add their embedded
+        # audio (paired imports would double it; muting the audio track
+        # must silence the export). Video-only timelines keep the
+        # embedded-audio fallback.
+        types = dict(track_types or {})
+        has_audio_track = any(
+            str(types.get(int(_num(item.get("track_index", 0), 0)), "video"))
+            == "audio"
+            for item in (clips or ())
+        )
         try:
             command, duration = build_sequence_command(
                 usable,
@@ -558,6 +578,7 @@ class SequenceRenderer:
                 ffprobe_bin=self.ffprobe_bin,
                 audio_clips=audio_clips,
                 options=options,
+                include_video_audio=not has_audio_track,
             )
         except ValueError as exc:
             return None, 0.0, warnings + [str(exc)]

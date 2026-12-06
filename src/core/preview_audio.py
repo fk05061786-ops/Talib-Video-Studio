@@ -214,8 +214,10 @@ def audio_segments(
     """Return the audio segments audible in ``[position_ms, +window_ms)``.
 
     Audio-track clips are always considered. Video-track clips contribute
-    their audio only when the file actually has an audio stream, matching the
-    export path's behavior.
+    their embedded audio only when the timeline has no audio-track clips
+    at all (decided from the raw, pre-mute-filter state): paired imports
+    would otherwise double the audio, and muting the audio track would
+    leave the video clip's audio audible. This mirrors the export path.
     """
     rate = float(fps) if fps and float(fps) > 0 else 30.0
     base = max(0, int(position_ms))
@@ -228,10 +230,27 @@ def audio_segments(
     transition_fades = transition_fade_map(
         getattr(state, "transitions", ()) or ()
     )
+    # Raw (pre-mute-filter) audio-track presence: normalized clips above
+    # already excluded muted tracks, so a muted audio track must still
+    # suppress video-clip audio.
+    if isinstance(state, Mapping):
+        raw_clips = list(state.get("clips") or ())
+    else:
+        raw_clips = list(getattr(state, "clips", ()) or ())
+    mapped_types = dict(track_types or {})
+
+    def _raw_track_type(item: Any) -> str:
+        try:
+            track = int(item.get("track_index", 0))  # type: ignore[attr-defined]
+        except Exception:
+            return "video"
+        return str(mapped_types.get(track, "video"))
+
+    has_audio_track = any(_raw_track_type(item) == "audio" for item in raw_clips)
     for clip in clips:
         track_type = clip["track_type"]
         if track_type != "audio" and not (
-            track_type == "video" and include_video_audio
+            track_type == "video" and include_video_audio and not has_audio_track
         ):
             continue
         if not _probe_has_audio(clip["path"], ffprobe_bin):
