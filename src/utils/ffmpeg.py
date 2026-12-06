@@ -500,7 +500,7 @@ class FFmpegExporter:
 class ExportWorkerThread(QThread):
     """Runs FFmpeg export in a background thread."""
 
-    finished_export = Signal(bool, str)
+    finished_export = Signal(bool, str, bool)
     progress = Signal(int)
     status = Signal(str)
 
@@ -606,12 +606,15 @@ class ExportWorkerThread(QThread):
             )
         except Exception as exc:  # never let a worker die silently
             success, message = False, f"Unexpected export error: {exc}"
-        self.finished_export.emit(success, message)
+        cancelled = (
+            not success and self._cancelled and "cancel" in str(message).lower()
+        )
+        self.finished_export.emit(success, message, cancelled)
 
 class SequenceRenderWorker(QThread):
     """Render a whole timeline in the background without blocking the GUI."""
 
-    finished_export = Signal(bool, str)
+    finished_export = Signal(bool, str, bool)
     progress = Signal(int)
     status = Signal(str)
 
@@ -671,4 +674,7 @@ class SequenceRenderWorker(QThread):
             )
         except Exception as exc:  # never leave the GUI waiting on a dead worker
             success, message = False, f"Unexpected sequence render error: {exc}"
-        self.finished_export.emit(success, message)
+        cancelled = (
+            not success and self._cancelled and "cancel" in str(message).lower()
+        )
+        self.finished_export.emit(success, message, cancelled)

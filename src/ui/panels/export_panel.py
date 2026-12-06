@@ -753,15 +753,23 @@ class ExportPanel(BasePanel):
         folder = Path(output).parent if output else Path.cwd()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
-    def _on_export_finished(self, success: bool, message: str) -> None:
+    def _on_export_finished(
+        self, success: bool, message: str, cancelled: bool = False
+    ) -> None:
         self._is_exporting = False
         EXPORT_GUARD.release()
         self._export_btn.setEnabled(True)
         self._cancel_btn.setEnabled(False)
         self._progress_bar.setValue(100 if success else self._progress_bar.value())
-        self._progress_label.setText(
-            "Export Status: complete" if success else "Export Status: failed"
-        )
+        if success:
+            status_text = "Export Status: complete"
+        elif cancelled:
+            # A user-requested cancel is not a failure: say so plainly
+            # and do not raise the failure dialog.
+            status_text = "Export Status: cancelled"
+        else:
+            status_text = "Export Status: failed"
+        self._progress_label.setText(status_text)
         self.export_completed.emit(success, message)
         if success:
             self._open_folder_btn.setVisible(True)
@@ -770,6 +778,8 @@ class ExportPanel(BasePanel):
                 "Export Complete",
                 f"{message}\n\nOutput: {self._output_label.text()}",
             )
+        elif cancelled:
+            self._error_details.setVisible(False)
         else:
             self._error_details.setPlainText(message)
             self._error_details.setVisible(True)

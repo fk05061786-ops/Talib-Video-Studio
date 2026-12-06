@@ -245,3 +245,20 @@ EXE (playback stops at EOF via the worker; the frame clamps above
 bound the emitted positions regardless), and monitor-scrubber
 dragging past the end with the QMediaPlayer backend (bounded by the
 slider range by construction).
+
+## A1 — Export cancel status "cancelled" — DONE
+
+- `ExportWorkerThread`/`SequenceRenderWorker` (`src/utils/ffmpeg.py`):
+  `finished_export` now carries a third `cancelled` bool (set only when
+  the worker was cancelled AND the message says cancel); real failures
+  stay `cancelled=False`.
+- `ExportPanel._on_export_finished(..., cancelled=False)`
+  (`src/ui/panels/export_panel.py`): cancelled → status
+  `Export Status: cancelled`, no "Export Failed" dialog and error
+  details hidden; failure/success paths unchanged.
+- Regression tests `tests/test_ui/test_export_cancel_status.py`
+  (panel status/dialog ×3 + both workers' cancelled flag ×3).
+- Verified in this session (re-run before commit): full suite
+  **561 tests OK (skipped=16)**. No EXE rebuild was done for A1 alone;
+  the next EXE rebuild (A2) includes this change.
+- Local commit only, no push.
