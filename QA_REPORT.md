@@ -199,3 +199,46 @@ karta hai — bilkul asal KeyboardModifier jaisa).
 Poora suite: **540 tests OK (skipped=16)**.
 
 Item 4 complete; Item 5 (stress 10-min rerun) user ke agle OK ka wait.
+
+---
+
+## Fix log — Item 5 (10-minute stress rerun) — user ke OK ke baad
+
+Note pehle: run8 wale item-10 "PASS" mein close asal mein saaf nahi tha — purane driver
+ne `close_app_harness(graceful=False)` (force terminate) use kiya tha, isliye
+`results_stress.json` mein `returncode=1` aur error-log tail mein purani (Dec 5 wali)
+TypeError padi thi. Is Item-5 run mein driver naya hai
+(`scratch\talib_qa\item5_stress_driver.py`, alag process, per-step watchdog: state tick
+25s tak na badhe to hung/FAIL; stray modal dialogs driver Discard karke handle karta hai).
+
+**Pehla Item-5 run** bhi app ke liye saaf tha (600.7s, 542 ops, koi crash nahi, graceful
+close) lekin driver ke do measurement defects se FAIL bana: close helper early-return
+karke returncode capture nahi karta tha, aur RAM venv launcher stub (≈4 MB) ki naapi
+gayi thi. Dono fix karke poora run dobara chalaya — neeche dusre (final) run ke asli
+numbers hain. `results_stress.json` final run ka hai (purani copies
+`results_stress_run8_backup.json` aur `results_stress_prev_*.json` mein scratch par hain).
+
+### Final run — PASS
+
+- **Duration:** 601.4s loop (+ load/close), **538 ops**, 17 op types — select 79, trim 62,
+  undo 59, move 54, razor 37, ruler_click 32, s_split 29, solo_toggle 26, playhead_drag 26,
+  color_slider 24, redo 23, mute_toggle 22, scroll_wheel 18, playhead_key 15, tool_toggle 14,
+  zoom_btn 12, import_clip 6. Final clips 12, hung=False.
+- **2-minute checks (t=120/240/360/503s):** app alive, window visible, state tick badhta
+  gaya (351→684→1018→1410), **faulthandler naye bytes = 0, error-log naye bytes = 0** har check par.
+- **RAM (asal app pid, WorkingSet):** start **165.9 MB** → 236.7 (120s) → 214.2 → 182.6 →
+  178.1 → end **163.8 MB**. Shuruaati peak ke baad zyada-tar ghata; end ≈ start — koi leak growth nahi.
+- **Close:** X button → "Save changes" dialog par Discard → `exited_gracefully=True`,
+  **returncode=0**.
+- **Crash:** `crashed=False`, faulthandler + error-log ke naye slices dono **0 bytes**
+  (poore run mein koi Traceback/TypeError nahi).
+
+Koi app crash/fail is run mein nahi mila, isliye koi code fix/commit (code) nahi kiya —
+Item 5 sirf verification tha. Screenshots: `scratch\talib_qa\shots\item5_*.png`,
+stdout: `item5_stress_stdout2.log`.
+
+## Saare items complete
+
+Item 1 (volume) ✅ `27e107a` · Item 2 (mute) ✅ `0d60a42` · Item 3 (solo) ✅ `a3305de` ·
+Item 4 (modifiers) ✅ `bce0076` · Item 5 (stress) ✅ asli PASS (upar). Push nahi kiya;
+reset/clean nahi chalaya.
