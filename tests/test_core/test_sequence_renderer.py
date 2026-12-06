@@ -432,6 +432,35 @@ class TestSequenceRendering(unittest.TestCase):
         )
         self.assertIn("[0:a]", " ".join(command))
 
+    def test_separate_music_track_keeps_video_audio(self):
+        # Music is a DIFFERENT file on A1 (not a paired import): the video
+        # clip's own sound must stay in the mix, and muting the music
+        # track must silence only the music.
+        music = make_clip(
+            self.root / "music880.mp4", audio="tone", frequency=880
+        )
+        clips = [
+            clip("v", self.tone, 0, 1000, track=1),
+            clip("m", music, 0, 1000, track=2),
+        ]
+        command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "sep_music.mp4", fps=10, resolution="160x120",
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(command)
+        self.assertIn("[0:a]", joined)
+        self.assertIn("[1:a]", joined)
+
+        muted_command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "sep_music_muted.mp4", fps=10,
+            resolution="160x120", muted_tracks=(2,),
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(muted_command)
+        self.assertIn("[0:a]", joined)
+        self.assertNotIn("[1:a]", joined)
+        self.assertNotIn("anullsrc", joined)
+
 
 class TestClipNormalization(unittest.TestCase):
     def setUp(self):

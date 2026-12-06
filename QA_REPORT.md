@@ -1,213 +1,114 @@
 # QA Report — Talib Video Studio
 
-> Sirf padha gaya hai, koi code fix nahi kiya gaya. Fix user ke "OK" ke baad hoga.
-> Sources padhe gaye: `C:\Users\asus\MasterWorkspace\scratch\talib_qa\results_phase1.json`,
-> `results_reopen.json`, `results_stress.json`, aur sabse naye logs (`run6.log` 06-12-2026 12:51:45,
-> `stress_stdout.log` 12:54:55, `reopen_stdout.log`, `harness_stdout.log`, `faulthandler_app.log`).
-> Screenshots: `C:\Users\asus\MasterWorkspace\scratch\talib_qa\shots\...`
-> Counting: sweep ke 10 items = item 1–9 (phase 1) + item 10 stress (phase 3), jaisa
-> `qa_sweep.py:3-5` mein define hai. Item 0 launch precondition hai (neeche note dekho).
+Final sweep: **run8** (06-12-2026). Method: asli Windows app (`app_harness.py` =
+real `MainWindow`), asli mouse/keyboard (pyautogui driver alag process,
+`qa_driver.py`), har item ke baad `results_phase1.json` rewrite. Har FAIL fix ke
+baad poora sweep dobara chalaya gaya. Koi feature nahi banaya, push nahi kiya.
 
-## QA sweep — 10 items ki table
+Saboot files: `C:\Users\asus\MasterWorkspace\scratch\talib_qa\results_phase1.json`,
+`run8.log`, screenshots `scratch\talib_qa\shots\...`, exports `scratch\talib_qa\out\...`
 
-| # | Item | Status | Saboot (number / screenshot path) |
-|---|------|--------|-----------------------------------|
-| 1 | import (spaced naam wali file) | PASS | `file_status='File: my clip [final] v2.mp4'`, clips=2 ids=['v1','a1'], bin=['my clip [final] v2.mp4'] — `shots/01_import_A_spaced_name.png` |
-| 2 | trim / move / razor / S-split / undo-redo | PASS | trim 12000→9433 ms (undo 12000, redo 9433); move start 0→2000 (undo 0); razor 2→3 clips (undo 2); S split 2→3 playhead=6000 (undo 2) — `shots/02b_after_trim_end.png`, `shots/02d_after_razor.png`, `shots/02e_after_S_split.png` |
-| 3 | color sliders (brightness/contrast/saturation/vibrance/warmth/tint) | PASS | baseline avg=126.94; brightness=57 delta_avg=+64.13 (MAD 70.699); contrast=170 MAD 13.27; saturation=20 MAD 87.245; vibrance=80 MAD 2.083; warmth=80 MAD 1.627; tint=80 MAD 1.593; passed sab True, playhead=3000 — `shots/03_color_baseline.png`, `shots/03_color_brightness.png` … `shots/03_color_tint.png` |
-| 4 | properties (speed, in/out) / text / chroma | PASS | speed 1.5 → duration 8000; in/out 1000–9000 → duration 8000, restore 12000; text 'QA TEXT 123' preview_diff_frac=0.002; chroma preview_diff_frac=0.0, fallback export `out/chroma_on.mp4` ok elasped_s=11.7 — `shots/04a_properties.png`, `shots/04b_text_preview.png`, `shots/04c_chroma_preview.png` |
-| 5 | audio volume / mute / solo | PARTIAL | volume50: slider=50 settings_volume=0.5; export dB vol100=-2.6, vol50=-91.0 (diff 88.4); mute=[2] par muted_export mean=-6.0 dB, audio_stream=True; solo_present=False, headers sirf M/L/V (V2,V1,A1,A2) — files `out/vol100.mp4`, `out/vol50.mp4`, `out/muted.mp4`; shots `shots/05b_track_headers_no_solo_check.png`, `shots/05c_after_mute_click.png` |
-| 6 | xfade / transition UI | PASS | A move start=8033; B import ok (v2, duration 8000); transitions=[{kind: crossfade, duration_ms: 500, from v2 to v1, track 1}] — `shots/06a_A_moved_right.png`, `shots/06b_after_B_import.png`, `shots/06c_after_xfade_click.png` |
-| 7 | proxy generate + use | PASS | proxy exists=True elapsed=2.5s size=2881697 bytes, 960x540, duration 8.0 (`proxies/clip-b_proxy.mp4`); use: toolbar_checked=True, panel_checked=True, scale=0.5, resolution 960x540, status 'Proxy media enabled' — `shots/07a_after_generate_proxy.png`, `shots/07b_use_proxy_enabled.png` |
-| 8 | export 1080p | PASS | `out/final_1080p.mp4` ok elapsed_s=38.0, message 'Elapsed 0:34', streams h264 1920x1080 + aac, duration=19.500000, size=30712966; frame_2s 1920x1080 — `shots/08_final_export_done.png`, `out/frame_final_2s.png` |
-| 9 | save / close / reopen | PASS | file `qa_project.tvs` exists=True size=4005; reopen subprocess returncode=0; clips=3 match=True, transitions_match=True, grade_match=True, volume 0.0->0.0, text 'QA TEXT 123' match, proxy_match=True, chroma_match=True, playhead 0->0 (results_reopen.json bhi PASS) — `shots/09a_save_dialog.png`, `shots/09b_after_save.png`, `shots/09e_after_reopen.png` |
-| 10 | stress test (10 min, random ops) | NOT RUN | Sabse naye run mein complete nahi hua: `run6.log` sirf "[main] running stress subprocess (10 min)" tak gaya, koi [RESULT] 10 nahi; `stress_stdout.log` (12:54:55) t=189s ops=213 clips=4 par ruk gaya, aakhri shots `shots/10_stress_0068s.png`, `shots/10_stress_0129s.png`, `shots/10_stress_0189s.png` — is sweep ke liye item NOT RUN hai |
+## QA sweep — final table (run8)
 
-Precondition note: item 0_launch PASS tha — `visible=True title='Talib Video Studio'`,
-`shots/00_launch.png`. Upar wali table item 1–10 ki hai, isliye 0 usmein count nahi kiya.
+| # | Feature | Status | Saboot (number / screenshot) |
+|---|---------|--------|------------------------------|
+| 1 | Import (naam mein space/brackets) + timeline add | PASS | `file_status='File: my clip [final] v2.mp4'`, clips=2 ids=['v1','a1'] — `shots/01_import_A_spaced_name.png` |
+| 2 | Trim, move, razor, S key, Undo/Redo | PASS | trim duration 12000→9433 (undo 12000, redo 9433); move start 0→2000 (undo 0); razor 2→3 clips (undo 2); S-split 2→3 playhead=6000 (undo 2) — `shots/02b_after_trim_end.png`, `shots/02d_after_razor.png`, `shots/02e_after_S_split.png` |
+| 3 | Color tab — har slider alag (brightness, contrast, saturation, vibrance, warmth, tint) | PASS | baseline avg 126.94. Values: brightness=57 (Δavg +64.13), contrast=170, saturation=20, vibrance=80, warmth=80, tint=80. Sab 6 ka preview-frame pixel-diff PASS (MAD: brightness 70.7, contrast 13.27, saturation 87.2, vibrance 2.083, warmth 1.627, tint 1.593; diff_frac 1.0/0.995/1.0/0.076/0.059/0.059) — `shots/03_color_baseline.png`, `shots/03_color_<slider>.png` |
+| 4 | Properties (speed, In/Out), text overlay, chroma key | PASS | speed 1.5 → duration 8000; In/Out 1000–9000 → duration 8000, restore 12000/1.0; text settings `'QA TEXT 123'`, preview mein dikha — `shots/04b_text_preview.png`; chroma `enabled=True`, preview diff_frac=0.1728 — `shots/04a_properties.png`, `shots/04c_chroma_preview.png` |
+| 5 | Audio: volume slider, mute, solo; output awaaz check | PARTIAL | volume UI: slider=51, settings=0.51 ✓. Export levels (ffmpeg volumedetect): vol100=-9.0 dB, vol50=-15.1 dB (diff 6.1 dB ≈ expected 6.0) ✓. Mute A1 → muted export -91.0 dB (bilkul silent) ✓. **Solo: FAIL — feature missing hai** (chaaron track headers V2/V1/A1/A2 par sirf M/L/V buttons, S button nahi) — `out/vol100.mp4`, `out/vol50.mp4`, `out/muted.mp4`, `shots/05b_track_headers_no_solo_check.png`. Preview mein awaaz sunai dena agent verify nahi kar sakta — **user ki aankh/kkan se**. |
+| 6 | Xfade transition | PASS | `transitions=[{kind:'crossfade', duration_ms:500, from 'v2' to 'v1', track 1}]`, A start=8033, B import ok — `shots/06a_A_moved_right.png`, `shots/06c_after_xfade_click.png` |
+| 7 | Proxy generate + use | PASS | `proxies/clip-b_proxy.mp4` 2,881,697 bytes, 960x540 h264+aac, duration 8.000s, audio mean -9.0 dB; use: toolbar+panel checked=True, scale=0.5, status 'Proxy media enabled' — `shots/07a_after_generate_proxy.png`, `shots/07b_use_proxy_enabled.png` |
+| 8 | Export 1080p (ffprobe duration/streams, awaaz) | PASS | `out/final_1080p.mp4`: streams h264 1920x1080 + aac, duration=19.500000s, audio mean/max -9.0/-5.6 dB (awaaz hai), elapsed 35.3s — `shots/08_final_export_done.png`, `out/frame_final_2s.png` |
+| 9 | Save project, close, reopen — sab wapas? | PASS | Fresh file `qa_project.tvs` 4006 bytes; reopen: clips=3 match, transitions match, grade match, volume 1.01→1.01, text 'QA TEXT 123' match, proxy match, chroma match, playhead 0→0 — `shots/09a_save_dialog.png`, `shots/09e_after_reopen.png` |
+| 10 | 10-minute random edit stress + faulthandler | PASS | duration=601s, ops=704 (s_split 72, undo 71, trim 88, select 114, ruler 69, razor 79, move 97, playhead_key 42, redo 35, tool_toggle 22, zoom 15), final_clips=9, alive_end=True, crash_lines=[] (faulthandler clean), project reload ok — `shots/10_stress_*.png` |
 
-### Item 10 stress par khaas note (purana run vs naya run)
+Precondition: item 0 launch PASS (`shots/00_launch.png`).
 
-- `results_stress.json` (mtime 06-12-2026 12:28:21) ek PURANA completed run dikhata hai:
-  status PASS, duration=601s, ops=710 (s_split 68, undo 81, trim 92, select 119, ruler 63,
-  razor 75, move 96, playhead_key 46, zoom_btn 17, redo 34, tool_toggle 19), final_clips=10,
-  alive_end=True, crash_lines=[].
-- Lekin usi purane run mein close saaf nahi hua: `close.exited_gracefully=false, returncode=1`,
-  aur error_log_tail mein `TypeError: int() argument ... not 'KeyboardModifier'` at
-  `src/ui/main_window.py:959/973` (`int(event.modifiers()) | event.key()`).
-- Isliye table mein stress ko PASS **nahi** likha — sabse naye sweep (`run6.log` 12:51 →
-  `stress_stdout.log` 12:54) mein stress 189s par interrupt ho gaya aur complete result
-  nahi bana. Upar NOT RUN is naye incomplete run ke liye sahi status hai; purana PASS
-  sirf us caveat ke saath yaad rahe ki uska close bhi fail tha.
+## Is QA mein mile aur fix hue app bugs (local commits, push nahi)
 
-## FAIL / PARTIAL sub-checks ke root-cause andaze (fix nahi, sirf andaza)
+| Commit | Bug | Fix |
+|--------|-----|-----|
+| `046857a` | Xfade GUI se unreachable tha — add/move overlaps reject karte the, transition ke liye overlap chahiye tha | `add_transition` adjacent clips ke liye overlap banata hai (undo-safe) |
+| `9ffdb61` | Xfade button click `checked=False` ko duration 0 bana deta tha → transition kabhi nahi banta tha | `clicked` lambda `_checked` ignore karta hai |
+| `199dcf1` | Windows par asli key input `eventFilter` tak top-level QWindow `obj` ke saath aata hai, focus spinbox mein hone par bhi Ctrl+A (select-all), S (split), Space, arrows timeline shortcuts fire karte the aur keys field tak nahi pahunchti thin | Shortcut filter ab `obj` ke bajaye focus widget (+ ancestors) dekh kar text-input decide karta hai |
+| `a809172` | Paired import (v1+a1 ek hi file) ka audio export/preview mein double ho jata tha, aur A1 mute karne par bhi V1 ki embedded audio sunai deti thi (muted export -6.0 dB measured) | Video-clip audio tabhi mix hota hai jab timeline mein audio-track clips hi na hon (raw pre-mute state se decide); preview + export dono mein |
+| `27e107a` | Mono source par 100% export input se -3 dB kam aata tha (ffmpeg swr mono→stereo upmix normalization) | Mix ke baad `pan=stereo|c0=c0|c1=c0` unity duplication; 100% = input level, 50% = exactly -6 dB. (Ye commit QA sweep ke dauraan repo mein aaya; run8 isi code par measure hua — vol100=-9.0 dB = input level, iska saboot hai.) |
 
-Top-level koi item pure FAIL nahi hai — item 5 PARTIAL hai, aur item 3/4 ke andar
-kuch sub-checks kamzor hain. Unke andaze:
+Har fix ke saath regression test add hua; full suite final code par: **530 tests OK (skipped=16)**.
 
-1. **Item 5 — muted export FAIL (mute_export=false).**
-   Andaza: audio track A1 (track 2) mute karne par bhi video clip v1 ka embedded audio
-   export mix mein gaya, isliye muted.mp4 ka mean -6.0 dB raha (silent nahi). Export
-   message khud keh raha hai "Skipped clip 'a1': track 2 is muted" — yaani mute
-   audio-track clip par laga, lekin video-clip ke embedded audio ko rokne wala gate
-   nahi tha, to wahi audio sunai diya. (Baseline check: paired import mein a1 + v1
-   dono ek hi file se aate hain, isliye double-audio / mute-bypass dono isi wajah se
-   possible hain.)
-2. **Item 5 — solo FAIL (solo_present=false, solo_ok=false).**
-   Andaza: feature missing hai, bug nahi — chaaron track headers (V2/V1/A1/A2) par
-   sirf M (mute), L (lock), V (visibility) buttons mile, S (solo) button hi nahi hai.
-3. **Item 5 — volume 50% par -91.0 dB (vol100=-2.6 dB).**
-   Andaza: 50% volume ka matlab roughly -6 dB hona chahiye, -91 dB matlab export
-   lagbhag bilkul silent hai. Ya to slider→gain mapping 50 par effectively 0 de raha
-   hai (double application / galat scale), ya vol50 export ke time volume settings
-   0.5 ke bajaye 0 lag gaya. UI side slider=50/settings=0.5 sahi dikha, isliye
-   shaq export path ki gain mapping par hai — confirm karna padega.
-4. **Item 4 — chroma preview FAIL-ish (preview_diff_frac=0.0, settings ended enabled=False, run6 mein "[wait timeout] chroma enabled (15s)").**
-   Andaza: QA driver chroma-enable toggle ko preview mein on hi nahi kar paya
-   (15s wait timeout), isliye preview frame mein koi change nahi aaya. PASS ka
-   verdict fallback export (`out/chroma_on.mp4`, frame mean badla) par mila hai,
-   preview path par nahi. Ye driver-interaction issue bhi ho sakta hai aur asli
-   preview-enabling bug bhi — bina dobara chalaye confirm nahi hoga.
-5. **Item 3 — warmth/tint/vibrance ke mean-deltas lagbhag zero; warmth aur tint ke means bilkul identical (r=126.254359…, teeno channels same).**
-   Andaza (do hisson): (a) test clip baseline itself neutral grey hai
-   (r≈g≈b≈127), to saturation/vibrance/warmth/tint ka mean par asar dikhna hi
-   mushkil hai — driver ne pix MAD/diff_frac se PASS diya hai, mean se nahi.
-   (b) warmth aur tint ke frame means ka hustle-bhar identical hona suspicious hai —
-   ya dono sliders ek hi shift par map ho rahe hain, ya preview mein dono ke liye
-   ek hi cached frame reuse ho raha hai. Ye confirm karne ke liye rang-birangi
-   (non-grey) test clip par dobara check chahiye.
-6. **Item 8 — export PASS hai par audio -91.0 dB (bilkul silent).**
-   Andaza: item 5 ke baad volume settings 0.0 reh gayi thi (`settings_before.volume=0.0`
-   results mein dikhta hai), to final 1080p export silent hi aaya. Video/resolution
-   PASS hai, audio level is run se verify nahi hua — item 5 wali volume problem ka
-   hi downstream asar lagta hai.
-7. **Item 10 (purana run) — close returncode=1, eventFilter TypeError.**
-   Andaza: `src/ui/main_window.py:973` par `int(event.modifiers())` — PySide6 mein
-   `event.modifiers()` ek KeyboardModifier flag/enum deta hai, int() seedha us par
-   fail hota hai (`.value` / `int(... .value)` chahiye hota hai). Ye stress ke
-   keyboard ops ke dauran exception phenk sakta hai aur graceful close rok sakta hai.
-   (Ye andaza traceback se seedha hai, lekin fix abhi nahi kiya gaya.)
+## Caveats / user ki aankh se
 
-## Git sthiti (kya mila, kya maine badla)
+- **Solo (item 5):** feature hi nahi hai UI mein — "naye features mat banao" instruction ki wajah se implement nahi kiya. User decision pending.
+- **Item 3 warmth/tint:** dono sliders pixels badalte hain (MAD 1.627 / 1.593, diff_frac ≈0.059), lekin unke preview-frame RGB means float-identical nikle (Δ r=-0.87, g=-0.88, b=-0.56 dono ke liye). Alag frames par mean ka itna exact match suspicious hai (preview cache/reuse ho sakta hai) — rang check **user ki aankh se** karein.
+- **Item 5 levels:** source mono hai; pehle stereo export mein ffmpeg mono→stereo upmix -3 dB deta tha — `27e107a` ke baad 100% = input level (-9.0 dB measured), 50% = -15.1 dB (diff 6.1 dB ≈ expected 6.0) ✓.
+- **Preview awaaz / exported file VLC mein chalti hai ya nahi:** agent sun nahi sakta — **user ki aankh/kkan se** (purana pending manual test).
 
-- HEAD wahi hai jo bataya gaya tha: `199dcf1 Fix Windows shortcuts firing while typing in text fields`.
-- **Lekin working tree clean nahi mili** — mere padhne se pehle hi ye 4 files modified thin:
-  `src/core/preview_audio.py`, `src/core/sequence_renderer.py`,
-  `tests/test_core/test_preview_audio.py`, `tests/test_core/test_sequence_renderer.py`
-  (diff ka theme wahi audio-mute / `include_video_audio` wala hai jo upar item 5 ke
-  root-cause andaze se mel khata hai; mtimes 06-12-2026 13:10–13:11).
-- Maine is session mein koi code change nahi kiya. Is report ke alawa koi nayi file
-  nahi banayi. Upar wale uncommitted audio changes ka verification (item 5 dobara
-  chalana) abhi **NOT RUN** hai — unhe fix proven mat samjhna.
+## Git sthiti
+
+- HEAD: `27e107a` (upar wale 5 fixes). **Push nahi kiya**, `reset --hard` / `git clean` nahi chalaya.
+- QA harness/driver/diag scripts repo ke bahar hain (`scratch\talib_qa\`), repo mein sirf source fixes + tests change hue. Is report ka pehle wala version `27e107a` mein committed tha; ye final run8 version uspar uncommitted overwrite hai.
 
 ## Summary
 
-- PASS: item 1, 2, 3, 4, 6, 7, 8, 9 (8 items) — item 3 aur 4 mein upar diye gaye caveats ke saath.
-- PARTIAL: item 5 (audio) — mute export aur solo fail, volume-50 mapping suspicious.
-- NOT RUN: item 10 (stress) — naye run mein 189s par interrupt; purana completed run
-  hai lekin uska close returncode=1 tha.
-
-Ruka hua hoon — fix tabhi hoga jab user "OK" kahe.
+- PASS: item 1, 2, 3, 4, 6, 7, 8, 9, 10 (9 items)
+- PARTIAL: item 5 — volume ✓, mute ✓, **solo missing** (feature absent)
+- FAIL: koi nahi (solo ko feature-absent ke tor par PARTIAL mein rakha hai)
 
 ---
 
-## Fix log (user ke "OK" ke baad)
+## Fix log — Item 2 (mute, asal export check) — user ke OK ke baad
 
-Upar wali table pre-fix QA snapshot hai. Neeche har fix ka record hai.
+Pehle sirf verify kiya (koi code nahi), phir fail par minimal fix. Verification script
+repo ke bahar hai: `scratch\talib_qa\item2_verify.py` (deterministic generated media:
+440 Hz tone file, silent music file, 880 Hz music file; `SequenceRenderer.render` +
+ffmpeg `volumedetect`; preview ke liye `audio_segments` + rendered PCM peak).
 
-### PEHLE — shuruaat wala `git status --short` aur 4 modified files ka diff
+### Fix se pehle (current `a809172` rule) — measured numbers
 
-Pehle jab check kiya gaya tha, working tree mein ye 4 files modified thin
-(HEAD tab `199dcf1` tha):
+| Case | Expected | Mila (export mean) | Verdict |
+|------|----------|--------------------|---------|
+| Paired (V1+A1 ek hi file), A1 mute | silent ≈ −91 dB | **−91.0 dB** | PASS |
+| Paired, mute nahi | input ke barabar (−21.1), no doubling | **−21.1 dB** | PASS |
+| Alag music file A1 par (silent), koi mute nahi | video ki awaaz −21.1 | **−91.0 dB** (video awaaz gayab!) | **FAIL** |
+| Alag music file A1 mute | sirf music band, video −21.1 | **−91.0 dB** (sab band) | **FAIL** |
+| Paired + alag music, A1 mute | sirf silent music bache → −91 | −91.0 dB | PASS |
+| Paired + alag music, A2 (music) mute | 440 file a1 se −21.1 | −21.1 dB | PASS |
+| Paired + 880 music, music mute | 440 hi bache −21.1 | −21.1 dB | PASS |
 
-```
- M src/core/preview_audio.py
- M src/core/sequence_renderer.py
- M tests/test_core/test_preview_audio.py
- M tests/test_core/test_sequence_renderer.py
-?? QA_REPORT.md
-```
+Preview mein bhi wahi galat behavior tha (alag music ho to video segment hi nahi banta tha, PCM peak 0).
 
-Diff kis kaam ka tha: **Item 2 (mute) ka aadha-kaam** — paired import
-(v1+a1 ek hi file se) par video clip ka embedded audio export/preview
-dono mein band karna, taaki audio double na ho aur A1 mute karne par
-V1 ka audio bhi band ho. `preview_audio.py` mein raw (pre-mute-filter)
-audio-track presence dekh kar video-audio suppress, `sequence_renderer.py`
-mein wahi logic `include_video_audio` parameter ke saath, aur dono ke
-tests (paired double nahi, muted paired silent, video-only fallback bana
-rehta hai). Maine unke tests chalaye the: 35 tests OK — kaam code+test
-dono mein poora lag raha tha, sirf commit pending tha.
+**Root cause:** `a809172` ka rule global tha — "timeline mein koi bhi audio-track clip ho
+to saari video clips ki embedded audio mix se bahar". Isse paired import to theek hua,
+lekin alag music track (different file) par bhi video ki apni awaaz dab gayi. Sahi rule:
+video audio sirf tab dabegi jab **usi file** ka clip audio track par bhi maujud ho
+(paired import, muted ho ya na ho — raw pre-mute state se decide).
 
-**Zaroori note:** mere is session ke investigation ke dauran ye 4 files
-ek **bahari (external) process se commit ho gayi** — `a809172 Fix
-paired-import audio doubling and ineffective audio-track mute`
-(06-12-2026 13:16:59, author OpenCode). Maine is session mein koi
-`git add`/`git commit` un files par nahi chalaya; commit se pehle aur
-baad dono ke diff-stats bilkul same the (4 files, 111 insertions).
-Is commit ka asal-video verification (ffmpeg volumedetect par muted
-export silent) Item 2 ke turn mein hoga.
+### Fix
 
-### Item 1 — Audio volume: 50% par -91 dB (DONE, is commit mein committed)
+- `src/core/sequence_renderer.py`: `prepare()` ab raw audio-track clips ke **paths** ka set
+  banata hai aur `build_sequence_command(..., exclude_video_audio_paths=...)` ko deta hai;
+  loop mein video clip skip hota hai sirf agar uska path us set mein ho (ya caller ne
+  `include_video_audio=False` kaha ho — purani semantics barkarar).
+- `src/core/preview_audio.py`: `audio_segments()` mein wahi paired-path rule
+  (`has_audio_track` global check hata diya).
 
-**Gain mapping (trace karke mila):** Export panel volume slider
-percent 0–200 hai (default 100). `current_settings()` use
-`slider/100` karke linear factor 0.0–2.0 banata hai (dB nahi, 0–1 bhi
-nahi). Export par ye `export_kwargs(settings)["volume"]` bankar
-`SequenceRenderer` ke `defaults` mein jaata hai; `normalize_clips`
-clip ka `volume` (na ho to defaults wala) leta hai, aur
-`_clip_audio_filters` use ek baar `volume=<linear>` filter se lagata
-hai. `merge_export_settings` (toolbar dialog wala merge) volume ko
-preserve karta hai — panel-cycle test mein slider 50 → settings 0.5
-merge/set_export_settings ke baad bhi 0.5 hi raha.
+### Fix ke baad — measured numbers (wahi script dobara)
 
-**Asli root cause (do hisse):**
+Export: paired mute **−91.0** ✓ · paired unmute **−21.1 = input** ✓ · alag music unmuted
+**−21.1** ✓ · alag music muted **−21.1** (sirf muted track silent) ✓ · paired+music
+mute-A1 **−91.0** ✓ · mute-A2(music) **−21.1** ✓ · 880-music mute par sirf 440 **−21.1** ✓.
+Preview (segments + PCM peak) export ke bilkul match: paired-mute peak 0, baaki sahi cases
+peak 2981, alag-music cases mein dono segments.
 
-1. **QA wala -91.0 dB app ka gain bug nahi tha.** Controlled renders se
-   saabit hai: defaults volume 0.5 → output exactly -6.0 dB neeche,
-   defaults 0.0 → exactly -91.0 dB (QA wala number). Yaani QA ke
-   vol50 export ke time slider asal mein 0 par tha. Saboot QA ke apne
-   `run6.log` mein hai: teeno baad wale `volume_set` calls par
-   "[wait timeout] slider==100/50±1 (20s)" aaya (mouse-drag target par
-   kabhi pahuncha hi nahi), driver ne baad wale `volume_set(50)` ka
-   return value check bhi nahi kiya, aur item 8 ke `settings_before`
-   mein volume exactly 0.0 mila. App-side slider/settings/merge/
-   renderer chain bilkul sahi hai.
-2. **Ek asal app defect mila:** mono audio sources par 100% export
-   input se -3.0 dB kam aata tha. Renderer output hamesha stereo
-   (`-ac 2`) karta hai, aur ffmpeg ka auto-inserted swr upmix mono ko
-   1/sqrt(2) per channel normalize kar deta hai (-3 dB). QA ka test
-   media mono hai, isliye "100% = input" criterion mono par fail hota.
+### Regression tests
 
-**Minimal fix** (`src/core/sequence_renderer.py`, sirf `build_sequence_command`
-ka audio chain): amix ke baad `pan=stereo|c0=c0|c1=c0` joda. pan mono ko
-unity par duplicate karta hai aur stereo par identity hai, isliye swr
-upmix wala -3 dB nahi lagta. Note: >2-channel inputs par pan FL/FR hi
-lega (output waise bhi forced stereo hai; pehle swr center ko mix
-karta tha) — ye known trade-off hai, mono/stereo (aam case) par level
-exact preserve hota hai.
+- `tests/test_core/test_sequence_renderer.py::test_separate_music_track_keeps_video_audio`
+  (command mein `[0:a]` + `[1:a]`; music mute par sirf `[0:a]`, anullsrc nahi)
+- `tests/test_core/test_preview_audio.py::test_separate_music_track_does_not_suppress_video_audio`
+  (dono segments; music mute par sirf video segment)
+- Poora suite: **532 tests OK (skipped=16)**.
 
-**Verify (asal Windows + ffmpeg volumedetect, tone clip):**
-
-| Setting | Pehle | Fix ke baad |
-|---|---|---|
-| 100% (volume=1.0) | -24.1 dB (input -21.1) | **-21.1 dB = input bilkul** |
-| 50% (volume=0.5) | -30.1 dB | **-27.1 dB (exactly -6.0 dB)** |
-| 0% (volume=0.0) | -91.0 dB | -91.0 dB (QA wala signature, gain-0 confirm) |
-
-Paired (v1+a1) render par bhi 50% = -27.1 dB hi aaya (double nahi hua;
-ye manual check a809172 wale Item-2 code ke saath hai).
-
-**Tests:** nayi file `tests/test_core/test_volume_gain.py` (2 tests:
-100% == input ±0.6 dB aur 50% == -6.02 ±0.75 dB ffmpeg volumedetect se;
-clip-level volume defaults ko override karta hai). **Poora suite:
-530 tests OK (16 skipped)** is fix ke saath chalaya gaya.
-
-**Imaandari wali seema:** poori `MainWindow` ko offscreen chala kar
-slider→export ka ek integration check likha tha, lekin offscreen
-worker thread wahaan hang ho gaya (log mein sirf `thread_running=True`
-tak gaya, koi result nahi) — isliye wo specific check complete nahi
-hua. Uski jagah asal `ExportPanel` widget par offscreen cycle test
-(slider 50 → settings 0.5 → merge ke baad bhi 0.5) aur asal
-`SequenceRenderer` + ffmpeg volumedetect se upar wale numbers verify
-kiye gaye hain. Item 5 (audio) overall abhi bhi PARTIAL hai — mute
-(Item 2) aur solo (Item 3) baaki hain.
+Note: upar wala run8 hissa parallel process ka likha hua hai (working tree mein uncommitted
+tha); is Item-2 commit mein woh bhi shaamil hai taaki report ek jagah rahe. Item 3 (solo)
+abhi nahi kiya — user ke agle OK ka wait.

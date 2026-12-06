@@ -232,6 +232,25 @@ class TestPreviewAudioMixing(unittest.TestCase):
         )
         self.assertEqual(segments, [])
 
+    def test_separate_music_track_does_not_suppress_video_audio(self):
+        # Music is a DIFFERENT file on the audio track (not a paired
+        # import): both the video clip's own sound and the music are
+        # audible, and muting the music silences only the music.
+        clips = [
+            clip(self.video_audio, track=0),
+            clip(self.tone, track=1),
+        ]
+        segments, _ = audio_segments(
+            state(clips), 0, 30, 1000, {0: "video", 1: "audio"}, FFPROBE,
+        )
+        self.assertEqual({s.track_index for s in segments}, {0, 1})
+
+        segments, _ = audio_segments(
+            state(clips, muted=(1,)),
+            0, 30, 1000, {0: "video", 1: "audio"}, FFPROBE,
+        )
+        self.assertEqual([s.track_index for s in segments], [0])
+
     def test_offset_keeps_leading_silence(self):
         data = state([clip(self.tone, start=500, duration=1000)])
         segments, _ = audio_segments(data, 0, 30, 1000, {0: "audio"}, FFPROBE)

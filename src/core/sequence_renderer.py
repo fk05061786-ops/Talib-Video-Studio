@@ -332,6 +332,14 @@ def _clip_audio_filters(clip: SequenceClip, absolute: bool = True) -> List[str]:
     return filters
 
 
+def _normalized_path(path: Any) -> str:
+    """Normalized path key for paired-import matching (same file on V+A)."""
+    try:
+        return str(Path(str(path)).resolve()).lower()
+    except Exception:
+        return str(path or "").lower()
+
+
 def build_sequence_command(
     clips: Sequence[SequenceClip],
     output: str | Path,
@@ -342,13 +350,17 @@ def build_sequence_command(
     audio_clips: Optional[Dict[str, bool]] = None,
     options: Optional[Dict[str, Any]] = None,
     include_video_audio: bool = True,
+    exclude_video_audio_paths: Optional[Sequence[Any]] = None,
 ) -> Tuple[List[str], float]:
     """Build the FFmpeg command for a validated list of timeline clips.
 
-    ``include_video_audio=False`` (used when the timeline has audio-track
-    clips) keeps video clips' embedded audio out of the mix: paired
-    imports would otherwise double the audio, and muting the audio track
-    would leave the video clip's audio audible.
+    A video clip's embedded audio is kept out of the mix when
+    ``include_video_audio=False`` or when the clip's path is in
+    ``exclude_video_audio_paths`` (the same file also sits on an audio
+    track — a paired import): including it would double the audio, and
+    muting the audio track must silence the export. A *different* file
+    on an audio track (e.g. separate music) is not paired, so the video
+    clip's own sound stays audible.
     """
     options = options or {}
     audio_clips = audio_clips or {}
@@ -454,9 +466,15 @@ def build_sequence_command(
             current = output_label
         parts.append(f"[{current}]null[vout]")
 
+    excluded_video_audio = {
+        _normalized_path(p) for p in (exclude_video_audio_paths or ())
+    }
     audio_labels: List[str] = []
     for index, clip in enumerate(clips):
-        if clip.track_type != "audio" and not include_video_audio:
+        if clip.track_type != "audio" and (
+            not include_video_audio
+            or _normalized_path(clip.path) in excluded_video_audio
+        ):
             continue
         if not audio_clips.get(clip.id, False):
             continue
@@ -563,17 +581,21 @@ class SequenceRenderer:
         audio_clips = {
             clip.id: has_audio(clip.path, self.ffprobe_bin) for clip in usable
         }
-        # Decide from the RAW timeline (pre-mute-filter): if audio-track
-        # clips exist at all, video clips must not add their embedded
-        # audio (paired imports would double it; muting the audio track
-        # must silence the export). Video-only timelines keep the
-        # embedded-audio fallback.
+        # Decide from the RAW timeline (pre-mute-filter): a video clip's
+        # embedded audio is suppressed only when the SAME file also sits
+        # on an audio track (paired import — including it would double
+        # the audio, and muting that audio track must silence it). A
+        # different file on an audio track (separate music) must not
+        # silence the video clip's own sound, so only muted tracks go
+        # silent. Video-only timelines keep the embedded-audio fallback.
         types = dict(track_types or {})
-        has_audio_track = any(
-            str(types.get(int(_num(item.get("track_index", 0), 0)), "video"))
-            == "audio"
+        paired_audio_paths = {
+            _normalized_path(item.get("path"))
             for item in (clips or ())
-        )
+            if item.get("path")
+            and str(types.get(int(_num(item.get("track_index", 0), 0)), "video"))
+            == "audio"
+        }
         try:
             command, duration = build_sequence_command(
                 usable,
@@ -584,7 +606,8 @@ class SequenceRenderer:
                 ffprobe_bin=self.ffprobe_bin,
                 audio_clips=audio_clips,
                 options=options,
-                include_video_audio=not has_audio_track,
+                include_video_audio=True,
+                exclude_video_audio_paths=paired_audio_paths,
             )
         except ValueError as exc:
             return None, 0.0, warnings + [str(exc)]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Deque, List, Mapping, Optional, Sequence, Tuple
 
@@ -213,11 +214,13 @@ def audio_segments(
 ) -> Tuple[List[AudioSegment], List[str]]:
     """Return the audio segments audible in ``[position_ms, +window_ms)``.
 
-    Audio-track clips are always considered. Video-track clips contribute
-    their embedded audio only when the timeline has no audio-track clips
-    at all (decided from the raw, pre-mute-filter state): paired imports
-    would otherwise double the audio, and muting the audio track would
-    leave the video clip's audio audible. This mirrors the export path.
+    Audio-track clips are always considered. A video-track clip's
+    embedded audio is suppressed only when the same file also sits on
+    an audio track (paired import, decided from the raw pre-mute state):
+    including it would double the audio, and muting the audio track
+    would leave it audible. A different file on an audio track (e.g.
+    separate music) does not suppress the video clip's own sound — only
+    the muted track goes silent. This mirrors the export path.
     """
     rate = float(fps) if fps and float(fps) > 0 else 30.0
     base = max(0, int(position_ms))
@@ -230,9 +233,11 @@ def audio_segments(
     transition_fades = transition_fade_map(
         getattr(state, "transitions", ()) or ()
     )
-    # Raw (pre-mute-filter) audio-track presence: normalized clips above
-    # already excluded muted tracks, so a muted audio track must still
-    # suppress video-clip audio.
+    # Raw (pre-mute-filter) paired paths: normalized clips above already
+    # excluded muted tracks, so a muted paired audio track must still
+    # suppress the video clip's embedded audio — but only for the SAME
+    # file. A different file on an audio track (separate music) leaves
+    # the video clip's own sound audible.
     if isinstance(state, Mapping):
         raw_clips = list(state.get("clips") or ())
     else:
@@ -246,11 +251,29 @@ def audio_segments(
             return "video"
         return str(mapped_types.get(track, "video"))
 
-    has_audio_track = any(_raw_track_type(item) == "audio" for item in raw_clips)
+    def _norm(path: Any) -> str:
+        try:
+            return str(Path(str(path)).resolve()).lower()
+        except Exception:
+            return str(path or "").lower()
+
+    def _raw_path(item: Any) -> Any:
+        try:
+            return item.get("path")  # type: ignore[attr-defined]
+        except Exception:
+            return getattr(item, "path", None)
+
+    paired_audio_paths = {
+        _norm(_raw_path(item))
+        for item in raw_clips
+        if _raw_track_type(item) == "audio" and _raw_path(item)
+    }
     for clip in clips:
         track_type = clip["track_type"]
         if track_type != "audio" and not (
-            track_type == "video" and include_video_audio and not has_audio_track
+            track_type == "video"
+            and include_video_audio
+            and _norm(clip["path"]) not in paired_audio_paths
         ):
             continue
         if not _probe_has_audio(clip["path"], ffprobe_bin):
