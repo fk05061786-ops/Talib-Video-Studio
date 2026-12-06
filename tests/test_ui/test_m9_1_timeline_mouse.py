@@ -61,6 +61,9 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         return item
 
     def test_ruler_drag_scrubs_playhead(self):
+        # Bug 2: the playhead is clamped to [0, timeline_end], so the
+        # scrub range needs content past the drag target (6500 ms).
+        self._add_clip(0, 0, duration=12000)
         seen = []
         self.panel.playhead_moved.connect(seen.append)
         mid_ruler = self.ruler_height / 2.0

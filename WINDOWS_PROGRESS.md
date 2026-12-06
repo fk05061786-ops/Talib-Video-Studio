@@ -194,3 +194,54 @@ site forgets the flag.
 **Not verified on the EXE:** a full export/proxy render inside the EXE
 (covered by the shared helper, the AST guard and unit tests; the
 scrub/preview spawn paths are the ones reported and verified above).
+
+## Bug 2 — Playhead timecode runs to 596:31:23:19 (INT_MAX ms) — FIXED
+
+**Root cause:** no playhead position was ever bounded above. Scrubbing
+calls `set_playhead(..., emit=True)`, which called `scroll_to_ms` *during
+the drag*: scrolling shifted the scene coordinates under the cursor, so
+every further mouse-move (especially held at/past the right edge)
+computed a larger scene x → larger ms → more scrolling — a feedback
+runaway. Once huge, the preview engine's INT_MAX signal clamp
+(`min(position_ms, 2147483647)`) fed the exact INT_MAX value back into
+`set_playhead`, locking the label at 596:31:23:19, the view scrolled
+past all content (empty-looking timeline) and seeks landed in gaps
+(black preview). The previous `min(..., INT_MAX)` clamp only masked
+the overflow at the signal; the sources were never bounded.
+
+**Fix (bounds at every choke point, invalid values rejected):**
+- `TimelinePanel.set_playhead`: non-numeric/negative/NaN/inf rejected
+  (playhead unchanged); finite values clamped to `[0, timeline_end]`
+  (0 on an empty timeline); no view scrolling while a scrub drag is
+  active (breaks the feedback loop; view settles on release).
+- `scrub_position_ms(..., max_ms=timeline_end)`: scrub conversion
+  itself clamps, so the runaway source is bounded at the origin.
+- `scroll_to_ms`: rejects invalid input, clamps to the timeline end
+  and to the scrollbar maximum.
+- `PreviewEngine`: tracks timeline duration in frames; `seek()` and
+  `_emit_position()` clamp to it (INT_MAX signal guard kept as a
+  last resort only).
+- `TimelineManager.set_playhead` and `MonitorPanel.set_position`:
+  same reject/clamp policy.
+
+**Verified:**
+- Offscreen repro of the feedback loop (zoomed panel, mouse held at
+  the ruler edge): bounded, never above the timeline end; unit tests
+  cover huge/negative/NaN/inf inputs, empty timeline, scroll clamping
+  (`tests/test_core/test_playhead_bounds.py`,
+  `tests/test_ui/test_playhead_bounds.py`). Full suite: **555 tests OK**.
+  One pre-existing mouse test was updated to scrub on a panel with
+  content (the playhead now stays within `[0, timeline_end]`, so an
+  empty timeline keeps it at 0 — the test's intent is unchanged).
+- **Real rebuilt EXE, real mouse:** drag far past both edges, ruler
+  clicks at the extremes, 150× frame-step — the timecode maximum
+  observed was **00:00:19:15**, exactly the timeline end (19500 ms);
+  the view never left the content and preview kept drawing frames.
+  Faulthandler log gained only its startup stamp (no traceback) and
+  the error log gained no new entries during the session.
+
+**Not verified:** long continuous *playback* past the end inside the
+EXE (playback stops at EOF via the worker; the frame clamps above
+bound the emitted positions regardless), and monitor-scrubber
+dragging past the end with the QMediaPlayer backend (bounded by the
+slider range by construction).

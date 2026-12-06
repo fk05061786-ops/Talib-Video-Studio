@@ -372,11 +372,19 @@ class MonitorPanel(BasePanel):
 
     def set_position(self, position_ms: int) -> None:
         """Seek the active monitor from an external playhead (no echo emit)."""
-        position = max(0, int(position_ms))
+        try:
+            position = int(position_ms)
+        except (TypeError, ValueError):
+            return
+        if position < 0:
+            return
+        player = self.active_player()
+        duration = player.duration() if player is not None else 0
+        if duration > 0:
+            position = min(position, duration)
         self._last_position = position
         self._set_scrubber(value=position)
         self._update_timecode(position)
-        player = self.active_player()
         if player is not None and player.position() != position:
             player.setPosition(position)
 

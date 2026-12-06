@@ -297,6 +297,7 @@ class PreviewEngine(QObject):
         self._mode = "full"
         self._frame = 0
         self._display_frame = 0
+        self._duration_frames = 0
         self._generation = 0
         self._seek_token = 0
         self._worker: Optional[PreviewDecodeWorker] = None
@@ -384,8 +385,12 @@ class PreviewEngine(QObject):
 
     def _emit_position(self, frame: int) -> None:
         self._display_frame = max(0, int(frame))
+        if self._duration_frames > 0:
+            self._display_frame = min(self._display_frame, self._duration_frames)
         position_ms = ms_from_frame(self._display_frame, self._fps)
         # Signal(int) is a 32-bit C++ int; huge frames must not overflow it.
+        # (Last-resort guard only: seeks/frames are clamped to the
+        # timeline duration above, so this should never engage.)
         self.position_changed.emit(min(position_ms, 2147483647))
 
     def _stop_audio(self, wait: bool = False) -> None:
@@ -540,6 +545,19 @@ class PreviewEngine(QObject):
         width, height = preview_dimensions(resolution, self._mode)
         revision = timeline_revision(state, track_types, defaults)
         self._context = (revision, width, height, self._mode, dict(track_types))
+        # Timeline end in frames (0 = unknown/empty): seeks and emitted
+        # positions are clamped to it so a bogus huge frame can never
+        # reach the timeline as a 596-hour timecode.
+        end_ms = 0
+        for clip in getattr(state, "clips", ()) or ():
+            try:
+                start = int(clip.get("start", clip.get("start_ms", 0)) or 0)
+                dur = int(clip.get("duration", clip.get("duration_ms", 0)) or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            end_ms = max(end_ms, start + dur)
+        rate = float(fps) if fps and float(fps) > 0 else 30.0
+        self._duration_frames = int(math.ceil(end_ms * rate / 1000.0)) if end_ms > 0 else 0
 
     def _key_for(self, frame: int) -> Optional[str]:
         if self._context is None:
@@ -573,6 +591,8 @@ class PreviewEngine(QObject):
 
     def seek(self, frame: int) -> None:
         self._frame = max(0, int(frame))
+        if self._duration_frames > 0:
+            self._frame = min(self._frame, self._duration_frames)
         self._ended = False
         self._cancel_worker()
         self._seek_token += 1

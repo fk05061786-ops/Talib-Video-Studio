@@ -272,3 +272,40 @@ flag ke aaya to test fail.
 **Unverified (EXE par nahi chalaya):** EXE ke andar poora export/proxy-generate render —
 ye paths bhi isi helper se guzarte hain (grep + AST guard + unit tests cover), lekin
 EXE mein end-to-end export is baar nahi chalaya. Bug 2 (playhead int32) agla item hai.
+
+---
+
+## Bug 2 — Playhead timecode 596:31:23:19 (INT_MAX ms) — FIXED + asli EXE par verified
+
+**Root cause:** playhead position kahin bhi upar se bounded nahi thi. Scrub drag ke
+dauraan `set_playhead` → `scroll_to_ms` view khiska deta tha → cursor ke neeche scene
+coordinates badh jate the → agla mouse-move aur bada ms → runaway feedback. Ek baar
+position bada hua to preview engine ka INT_MAX signal-clamp
+(`min(position_ms, 2147483647)`) wahi exact INT_MAX value wapas `set_playhead` mein
+daal kar lock kar deta tha: label 596:31:23:19, view saare content ke pare scroll
+(empty dikhne wali timeline), seeks gaps mein (kala preview). Pichhla clamp sirf
+signal par tha — sources kabhi bounded nahi hue the.
+
+**Fix:** har choke point par bounds, invalid reject:
+- `TimelinePanel.set_playhead`: non-numeric/negative/NaN/inf **reject** (playhead wahin
+  rehta hai); finite values `[0, timeline_end]` mein clamp (khaali timeline par 0);
+  scrub drag ke dauraan scroll nahi (feedback loop toota; release par view settle).
+- `scrub_position_ms(..., max_ms=timeline_end)`: conversion source par hi clamp.
+- `scroll_to_ms`: invalid reject + timeline-end aur scrollbar-maximum clamp.
+- `PreviewEngine`: duration-frames track karke `seek()`/`_emit_position()` clamp
+  (INT_MAX guard ab sirf last-resort hai).
+- `TimelineManager.set_playhead`, `MonitorPanel.set_position`: wahi reject/clamp policy.
+
+**Asli EXE par verified:** naya EXE rebuild karke asal mouse se — playhead ko dono
+edges ke paar door tak drag, ruler clicks extremes par, 150× frame-step Right spam
+(19500ms end wali QA project). **Timecode ka maximum observed: 00:00:19:15** (= timeline
+end, INT_MAX nahi); view content par hi raha, preview frames aate rahe.
+Faulthandler log mein sirf startup stamp (koi traceback nahi), error log mein aaj ki
+koi nayi entry nahi. Offscreen repro + unit tests: `tests/test_core/test_playhead_bounds.py`,
+`tests/test_ui/test_playhead_bounds.py`; ek purana mouse test content wale panel par
+update kiya (playhead ab `[0, timeline_end]` mein rehta hai, khaali timeline par 0).
+Poora suite: **555 tests OK (skipped=16)**.
+
+**Unverified:** EXE mein lambe continuous playback ka end-cross karna (worker EOF par
+rukta hai; frame clamps position ko waise bhi bound karte hain) aur QMediaPlayer
+backend ke saath monitor scrubber ko end ke paar drag karna (slider range se by-construction bounded).

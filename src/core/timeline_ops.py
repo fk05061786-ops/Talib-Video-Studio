@@ -140,12 +140,22 @@ def scrub_position_ms(
     snap_points: Iterable[int] = (),
     threshold_ms: int = 0,
     fps: float = 30.0,
+    max_ms: Optional[int] = None,
 ) -> int:
-    """Convert a scene x-coordinate to a frame-quantized playhead position."""
+    """Convert a scene x-coordinate to a frame-quantized playhead position.
+
+    When *max_ms* (the timeline end) is given, the result is clamped to
+    ``[0, max_ms]``: a mouse can be dragged arbitrarily far past the
+    content while scrubbing, and that must stop at the end instead of
+    sending the playhead to astronomical positions.
+    """
     position = ms_from_x(x, ms_to_px)
     if threshold_ms > 0:
         position = snap_position(position, snap_points, threshold_ms)
-    return quantize_to_frame(position, fps)
+    result = quantize_to_frame(position, fps)
+    if max_ms is not None:
+        result = clamp(result, 0, max(0, int(max_ms)))
+    return result
 
 
 def thumbnail_layout(w: float) -> tuple[int, int]:

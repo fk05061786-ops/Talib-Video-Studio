@@ -5,6 +5,7 @@ Manages timeline tracks, clips, playback positioning, and sequencing.
 
 from __future__ import annotations
 
+import math
 from typing import List, Dict, Optional, Any
 from dataclasses import dataclass, field, replace
 
@@ -219,8 +220,19 @@ class TimelineManager:
         return False
 
     def set_playhead(self, position_ms: int) -> None:
-        """Set playhead position in milliseconds."""
-        self.playhead_ms = max(0, position_ms)
+        """Set playhead position in milliseconds.
+
+        Invalid values (non-numeric, negative, NaN/inf) are rejected;
+        finite values are clamped to ``[0, duration_ms]``.
+        """
+        try:
+            value = float(position_ms)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(value) or value < 0:
+            return
+        self._update_total_duration()
+        self.playhead_ms = int(min(value, float(self.duration_ms)))
 
     def _update_total_duration(self) -> None:
         """Recalculate total sequence duration."""

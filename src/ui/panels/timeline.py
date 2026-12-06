@@ -501,6 +501,7 @@ class TimelineView(QGraphicsView):
                 panel._snap_points() if panel.is_snap_enabled() else [],
                 panel._snap_threshold_ms() if panel.is_snap_enabled() else 0,
                 panel._fps,
+                max_ms=panel.timeline_end_ms(),
             ),
             emit=True,
         )
@@ -516,6 +517,9 @@ class TimelineView(QGraphicsView):
     def mouseReleaseEvent(self, event) -> None:
         if self._scrubbing:
             self._scrubbing = False
+            # Settle the view on the final playhead once the drag ends
+            # (scrolling is suppressed while scrubbing, see set_playhead).
+            self._panel.scroll_to_ms(self._panel.get_playhead())
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -890,11 +894,21 @@ class TimelinePanel(BasePanel):
         bar = self.view.horizontalScrollBar()
         if bar is None:
             return
+        try:
+            pos = float(position_ms)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(pos) or pos < 0:
+            return
+        pos = min(pos, float(self.timeline_end_ms()))
         scale = self._scale()
-        x = int(position_ms * scale)
+        x = int(pos * scale)
         left, right = bar.value(), bar.value() + self.view.viewport().width()
         if x < left + 20 or x > right - 40:
-            bar.setValue(max(0, x - self.view.viewport().width() // 3))
+            target = max(0, x - self.view.viewport().width() // 3)
+            if bar.maximum() > 0:
+                target = min(target, bar.maximum())
+            bar.setValue(target)
 
     def _refresh_visible_assets(self) -> None:
         """Load thumbnails/waveforms only for clips near the visible range."""
@@ -1666,12 +1680,44 @@ class TimelinePanel(BasePanel):
     # Playhead (monitor synchronisation)
     # ------------------------------------------------------------------
 
+    def timeline_end_ms(self) -> int:
+        """End of the timeline content in ms (0 when empty)."""
+        end = 0
+        for item in self._clips:
+            data = item.clip_data
+            end = max(
+                end,
+                int(data.get("start", 0)) + int(data.get("duration", 0)),
+            )
+        return end
+
     def set_playhead(self, position_ms: int, emit: bool = False) -> None:
-        """Move the playhead to the nearest frame of the project frame rate."""
-        self._playhead_ms = quantize_to_frame(position_ms, self._fps)
+        """Move the playhead to the nearest frame of the project frame rate.
+
+        Invalid positions (non-numeric, negative, NaN/inf) are rejected
+        and the playhead stays where it is. Finite positions beyond the
+        timeline end are clamped to the end (0 on an empty timeline), so
+        a wild scrub/scroll gesture can never send the playhead — and
+        with it the view — to astronomical positions. While a scrub drag
+        is active the view is not scrolled: scrolling mid-drag shifts
+        the scene coordinates under the cursor and feeds back into
+        ever-larger positions.
+        """
+        try:
+            value = float(position_ms)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring invalid playhead position %r", position_ms)
+            return
+        if not math.isfinite(value) or value < 0:
+            logger.warning("Ignoring invalid playhead position %r", position_ms)
+            return
+        end = self.timeline_end_ms()
+        clamped = min(value, float(end))
+        self._playhead_ms = min(quantize_to_frame(clamped, self._fps), end)
         self.playhead.setPos(self._playhead_ms * self._scale(), 0)
         self.timecode_lbl.setText(format_timecode(self._playhead_ms, self._fps))
-        self.scroll_to_ms(self._playhead_ms)
+        if not self.view._scrubbing:
+            self.scroll_to_ms(self._playhead_ms)
         if emit:
             self.playhead_moved.emit(self._playhead_ms)
 
