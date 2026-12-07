@@ -350,3 +350,30 @@ exactly as before.
   stays at the last seek render. The Play-button (engine) path does
   update frames. Preview-motion smoothness is left to B2, not changed
   here.
+
+## A4 — Text overlay + chroma key on greenscreen.mp4 — DONE (verify only, no code change)
+
+- Content: `scratch\talib_qa\greenscreen.mp4` — 1280x720, 30 fps, 6 s,
+  solid green background with a red rectangle in the centre. Scratch
+  project copy (`a4verify\a4_green.tvs`) used; originals untouched.
+- **Asli EXE par verify kiya (preview):** baseline green+red with small
+  text (`a4v_00_baseline.png`); enable chroma (preset
+  green_screen/green, similarity 20%) — preview corner patch mean
+  RGB `(0,127,0) -> (0,28,0)`, red centre unchanged `(247,7,4)`
+  (`a4v_01_chroma_on.png`); set text `A4 OVERLAY` — preview shows the
+  text centred on the red rectangle (`a4v_02_text.png`).
+- **Asli EXE par verify kiya (export):** Export Video from the EXE,
+  completed in 7 s to `scratch\talib_qa\out\final_1080p.mp4`
+  (1920x1080 h264+aac, 6.0 s; `a4v_04_export_done.png`). Frame at 2 s:
+  corner `(0,28,0)` (keyed, soft-key residual — same as preview),
+  centre red intact, white text pixels in the centre band **2654**
+  (source frame: 0); "A4 OVERLAY" clearly readable in
+  `shots\a4_export_frame.png`.
+- **Tests:** targeted chroma/text/preview/export suites before the
+  item — 70 tests OK. No code changed for A4 (both paths already
+  worked); full suite state unchanged since A3 (571 OK).
+- **Unverified:** chroma keying against a real background layer
+  underneath (this clip has nothing beneath the keyed area, so keyed
+  pixels composite to near-black — alpha handling itself is covered by
+  `test_preview_command` chroma-matches-export tests, not by this
+  clip), and text styles beyond the default centred preset.
