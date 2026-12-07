@@ -230,6 +230,88 @@ def _clamp_transition_overlaps(
     return clamped
 
 
+def _shift_text_style(style: Any, delta_sec: float) -> Any:
+    """Shift a text style's timed window by ``delta_sec`` seconds."""
+    if style is None or not delta_sec:
+        return style
+    if isinstance(style, dict):
+        shifted = dict(style)
+        for key in ("start_sec", "end_sec"):
+            value = shifted.get(key)
+            if value is not None:
+                shifted[key] = max(0.0, float(value) + delta_sec)
+        return shifted
+    if isinstance(style, TextStyle):
+        changes: Dict[str, Any] = {}
+        if style.start_sec is not None:
+            changes["start_sec"] = max(0.0, style.start_sec + delta_sec)
+        if style.end_sec is not None:
+            changes["end_sec"] = max(0.0, style.end_sec + delta_sec)
+        return replace(style, **changes) if changes else style
+    return style
+
+
+def apply_export_range(
+    clips: Sequence[SequenceClip],
+    range_in_ms: Optional[int] = None,
+    range_out_ms: Optional[int] = None,
+) -> List[SequenceClip]:
+    """Slice clips to the timeline export range ``[in, out)`` and rebase.
+
+    Clips outside the range are dropped; partially covered clips are
+    trimmed (head cuts advance the source in-point by the cut amount
+    times the clip speed) and shifted so the range starts at zero.
+    Fades at a cut edge are dropped, and if anything was cut or dropped
+    all crossfades are dropped too (their overlaps no longer hold).
+    An absent or invalid range returns the clips unchanged.
+    """
+    if range_in_ms is None or range_out_ms is None:
+        return list(clips)
+    try:
+        range_in = max(0, int(range_in_ms))
+        range_out = int(range_out_ms)
+    except (TypeError, ValueError):
+        return list(clips)
+    if range_out <= range_in:
+        return list(clips)
+
+    sliced: List[SequenceClip] = []
+    any_cut = False
+    for clip in clips:
+        if clip.end_ms <= range_in or clip.start_ms >= range_out:
+            any_cut = True
+            continue
+        head_cut = max(0, range_in - clip.start_ms)
+        tail_cut = max(0, clip.end_ms - range_out)
+        if head_cut or tail_cut:
+            any_cut = True
+        duration_ms = clip.duration_ms - head_cut - tail_cut
+        if duration_ms <= 0:
+            continue
+        sliced.append(
+            replace(
+                clip,
+                start_ms=clip.start_ms + head_cut - range_in,
+                duration_ms=duration_ms,
+                in_ms=clip.in_ms + int(round(head_cut * clip.speed)),
+                fade_in_ms=0 if head_cut else clip.fade_in_ms,
+                fade_out_ms=0 if tail_cut else clip.fade_out_ms,
+                audio_fade_in_ms=0 if head_cut else clip.audio_fade_in_ms,
+                audio_fade_out_ms=0 if tail_cut else clip.audio_fade_out_ms,
+                text_style=_shift_text_style(
+                    clip.text_style, -range_in / 1000.0
+                )
+                if range_in
+                else clip.text_style,
+            )
+        )
+    if any_cut:
+        sliced = [
+            replace(clip, xfade_to=None, xfade_duration_ms=0) for clip in sliced
+        ]
+    return sliced
+
+
 def _atempo_filters(speed: float) -> List[str]:
     """Chain atempo filters for speeds outside the native 0.5-2.0 range."""
     filters: List[str] = []
@@ -571,6 +653,8 @@ class SequenceRenderer:
         track_types: Optional[Dict[int, str]] = None,
         options: Optional[Dict[str, Any]] = None,
         solo_tracks: Sequence[int] = (),
+        range_in_ms: Optional[int] = None,
+        range_out_ms: Optional[int] = None,
     ) -> Tuple[Optional[List[str]], float, List[str]]:
         """Return ``(command, duration, warnings)`` or an error via warnings."""
         usable, warnings = normalize_clips(
@@ -584,6 +668,11 @@ class SequenceRenderer:
         )
         if not usable:
             return None, 0.0, warnings or ["No valid timeline clips to render"]
+        usable = apply_export_range(usable, range_in_ms, range_out_ms)
+        if not usable:
+            return None, 0.0, warnings + [
+                "Export range contains no clips; adjust Set In/Set Out"
+            ]
         target = Path(output)
         for clip in usable:
             if Path(clip.path).resolve() == target.resolve():
@@ -645,11 +734,14 @@ class SequenceRenderer:
         on_progress: Optional[Callable[[int, str], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
         solo_tracks: Sequence[int] = (),
+        range_in_ms: Optional[int] = None,
+        range_out_ms: Optional[int] = None,
     ) -> Tuple[bool, str]:
         """Render the timeline; return ``(success, message)``."""
         command, duration, warnings = self.prepare(
             clips, output, fps, resolution, transitions, muted_tracks,
             defaults, track_types, options, solo_tracks=solo_tracks,
+            range_in_ms=range_in_ms, range_out_ms=range_out_ms,
         )
         if command is None:
             return False, " ".join(warnings)
@@ -686,6 +778,7 @@ class SequenceRenderer:
 __all__ = [
     "SequenceClip",
     "SequenceRenderer",
+    "apply_export_range",
     "build_sequence_command",
     "normalize_clips",
     "has_audio",

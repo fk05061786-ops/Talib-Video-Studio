@@ -632,6 +632,8 @@ class SequenceRenderWorker(QThread):
         options: Optional[Dict[str, Any]] = None,
         parent=None,
         solo_tracks: Optional[List[int]] = None,
+        range_in_ms: Optional[int] = None,
+        range_out_ms: Optional[int] = None,
     ) -> None:
         super().__init__(parent)
         self.renderer = renderer
@@ -645,6 +647,8 @@ class SequenceRenderWorker(QThread):
         self.defaults = defaults or {}
         self.track_types = track_types or {}
         self.options = options or {}
+        self.range_in_ms = range_in_ms
+        self.range_out_ms = range_out_ms
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -671,6 +675,8 @@ class SequenceRenderWorker(QThread):
                 options=self.options,
                 on_progress=on_progress,
                 should_cancel=lambda: self._cancelled,
+                range_in_ms=self.range_in_ms,
+                range_out_ms=self.range_out_ms,
             )
         except Exception as exc:  # never leave the GUI waiting on a dead worker
             success, message = False, f"Unexpected sequence render error: {exc}"

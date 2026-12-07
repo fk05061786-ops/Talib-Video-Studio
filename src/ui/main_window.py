@@ -747,7 +747,7 @@ class MainWindow(QMainWindow):
             if path and self._proxy_manager is not None:
                 clip["path"] = str(self._proxy_manager.resolve(str(path)))
             clips.append(clip)
-        return {
+        data = {
             "clips": clips,
             "transitions": [dict(data) for data in state.transitions],
             "muted_tracks": list(state.muted_tracks),
@@ -757,6 +757,38 @@ class MainWindow(QMainWindow):
             "resolution": self._project.settings.get("resolution", "1920x1080"),
             "defaults": export_kwargs(settings) if settings else {},
         }
+        # Export range (Set In/Set Out on the program monitor). The
+        # preview engine ignores these keys; the export panel reads
+        # them so timeline exports render only [range_in, range_out).
+        # A live trim wins; otherwise fall back to the range saved in
+        # the project. The live trim is also mirrored into the panel
+        # settings so it persists with the project.
+        range_in_ms = range_out_ms = None
+        player = self._video_player
+        if player is not None and hasattr(player, "get_trim_range"):
+            trim_in, trim_out = player.get_trim_range()
+            if trim_out > trim_in >= 0:
+                range_in_ms, range_out_ms = int(trim_in), int(trim_out)
+                panel_settings = getattr(self._export_panel, "_current_settings", None)
+                if panel_settings is not None and (
+                    panel_settings.get("range_in_ms") != range_in_ms
+                    or panel_settings.get("range_out_ms") != range_out_ms
+                ):
+                    panel_settings["range_in_ms"] = range_in_ms
+                    panel_settings["range_out_ms"] = range_out_ms
+        if range_in_ms is None:
+            saved_in = self._project.settings.get("range_in_ms")
+            saved_out = self._project.settings.get("range_out_ms")
+            try:
+                if saved_in is not None and saved_out is not None:
+                    if int(saved_out) > int(saved_in) >= 0:
+                        range_in_ms, range_out_ms = int(saved_in), int(saved_out)
+            except (TypeError, ValueError):
+                pass
+        if range_in_ms is not None:
+            data["range_in_ms"] = range_in_ms
+            data["range_out_ms"] = range_out_ms
+        return data
 
     def _update_timecode(self, position_ms: int) -> None:
         """Mirror the timeline playhead in the toolbar timecode display."""
@@ -1571,12 +1603,15 @@ class MainWindow(QMainWindow):
         # The merge only carries output_path and preset keys from the dialog,
         # so the resolved source must be set after it.
         settings["input_path"] = str(input_path)
+        if trim_out > trim_in:
+            settings["range_in_ms"] = int(trim_in)
+            settings["range_out_ms"] = int(trim_out)
 
         # One execution path: the panel owns guard, worker, progress, cancel.
         self._export_panel.set_export_settings(settings)
         self._export_panel._start_export()
         # Trim is per-export; drop it so later panel exports use the full clip.
-        for key in ("start_sec", "duration_sec"):
+        for key in ("start_sec", "duration_sec", "range_in_ms", "range_out_ms"):
             self._export_panel._current_settings.pop(key, None)
 
     def _on_export_started(self) -> None:

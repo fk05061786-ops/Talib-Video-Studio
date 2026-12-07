@@ -520,4 +520,68 @@ note) was not re-measured in this item — seek latency was B2's
 stated symptom and the measured fix target; half/quarter preview
 modes were not re-timed.
 
+## C1 — Set In/Set Out export range — DONE
+
+**Root cause:** Set In/Out existed in three places and none reached a
+timeline export. The Program Monitor buttons
+(`VideoPlayerWidget.set_trim_in/out`) recorded trim ms but the
+sequence renderer never looked at a range (only the single-file
+toolbar path used `start_sec/duration_sec`), and the Source Monitor
+buttons only showed a status message. Worse, clicking Set In on the
+real EXE **crashed the app**: `VideoPlayerWidget.__init__` overwrote
+the `_trim_status` QLabel built in `_setup_ui` with the string
+`"No trim"`, so `_update_trim_status()` raised
+`AttributeError: 'str' object has no attribute 'setText'` (error log
+15:18, reproduced offscreen). Also, trim positions defaulted to the
+source `QMediaPlayer` position, not the timeline position.
+
+**Minimal fix:**
+- `sequence_renderer.apply_export_range()`: slices normalized clips
+  to `[range_in, range_out)`, rebases starts to zero, advances source
+  in-points by head-cut × speed, drops fades at cut edges and all
+  xfades if anything was cut; `SequenceRenderer.prepare()/render()`
+  gain `range_in_ms/range_out_ms` ("Export range contains no clips"
+  error when the range misses the timeline).
+- Plumbing: `SequenceRenderWorker` params (utils/ffmpeg.py); export
+  panel reads `range_in_ms/range_out_ms` from settings or the
+  sequence data (invalid range -> full export), and maps it to
+  `start_sec/duration_sec` for the single-file branch;
+  `MainWindow._sequence_export_data()` supplies the live player trim
+  (else the range saved in project settings) and mirrors it into the
+  panel settings so it persists with the project; `handle_export`
+  (toolbar) sets the same keys. Preview ignores the range keys.
+- `player.py`: trim defaults now use the preview (timeline) position
+  while the preview surface is active (`_current_position()`), and
+  the `_trim_status` clobber line is removed (crash fix above).
+- Tests: `tests/test_core/test_export_range.py` (7 unit + 3 real-FFmpeg
+  render tests; range 1000–2000 ms of a 3 s clip renders 1.0 s),
+  `tests/test_ui/test_export_range_provider.py` (live trim -> range +
+  panel persistence, saved-settings fallback, label regression).
+  Targeted 56 OK; **full suite 593 tests OK (skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch 6 s clip with a
+different solid colour per second — red/green/blue/yellow/magenta/
+cyan — `c1verify\colors6s.mp4` + project copy; originals untouched):
+- Before the label fix the EXE died on the first Set In click
+  (desktop screenshot, error-log traceback). After rebuild: ruler
+  seek to ~2 s -> **Set In**, seek to ~4 s -> **Set Out**; trim label
+  shows `Trim: 2167ms–4200ms` (`shots\c1x_02_trim_set.png`).
+- Panel **Export Video**: app dialog "Timeline export completed
+  successfully. Elapsed 0:01." (`shots\c1x_04_after_export.png`).
+- Output `c1verify\exe_range_2_4.mp4`: ffprobe duration **2.033 s**
+  (4200−2167 ms exact), 1920x1080. Frame colours (pure PIL): output
+  0.5 s = **blue** (timeline 2.67 s), 1.5 s = **yellow** (3.67 s),
+  1.95 s = **magenta** (4.12 s) — only the in/out segment exported.
+- EXE closed cleanly, no new traceback in the error log.
+
+**Unverified:** range persistence across EXE reopen was not driven
+end-to-end (Set In/Out -> Save Project -> reopen -> export); the
+sync-to-panel-settings and saved-settings fallback paths are
+unit-tested, and save collects panel `current_settings()` wholesale.
+Source Monitor (left dock) Set In/Out still only drives its own
+source-trim display/status — the export range is defined by the
+Program Monitor buttons, which is where the timeline position lives.
+Multi-clip/crossfade boundary behaviour is covered by unit tests
+(xfades dropped when the range cuts), not by an EXE multi-track run.
+
 

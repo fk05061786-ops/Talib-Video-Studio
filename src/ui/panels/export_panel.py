@@ -688,6 +688,25 @@ class ExportPanel(BasePanel):
                     settings["input_path"] = str(
                         self._proxy_manager.resolve(settings["input_path"])
                     )
+            range_in_ms = settings.get("range_in_ms")
+            if range_in_ms is None and sequence is not None:
+                range_in_ms = sequence.get("range_in_ms")
+            range_out_ms = settings.get("range_out_ms")
+            if range_out_ms is None and sequence is not None:
+                range_out_ms = sequence.get("range_out_ms")
+            try:
+                range_in_ms = int(range_in_ms) if range_in_ms is not None else None
+                range_out_ms = (
+                    int(range_out_ms) if range_out_ms is not None else None
+                )
+            except (TypeError, ValueError):
+                range_in_ms = range_out_ms = None
+            if (
+                range_in_ms is None
+                or range_out_ms is None
+                or range_out_ms <= range_in_ms
+            ):
+                range_in_ms = range_out_ms = None
             if has_timeline:
                 ffprobe_bin = (
                     self._ffmpeg_manager.resolve("ffprobe")
@@ -708,11 +727,16 @@ class ExportPanel(BasePanel):
                     track_types=sequence.get("track_types"),
                     defaults=export_kwargs(settings),
                     options=export_kwargs(settings),
+                    range_in_ms=range_in_ms,
+                    range_out_ms=range_out_ms,
                 )
                 self._progress_label.setText(
                     f"Export Status: rendering sequence ({resolution} @ {fps}fps)"
                 )
             else:
+                if range_in_ms is not None and "start_sec" not in settings:
+                    settings["start_sec"] = range_in_ms / 1000.0
+                    settings["duration_sec"] = (range_out_ms - range_in_ms) / 1000.0
                 exporter = FFmpegExporter(ffmpeg_bin, config=config)
                 self._export_thread = ExportWorkerThread(
                     exporter,

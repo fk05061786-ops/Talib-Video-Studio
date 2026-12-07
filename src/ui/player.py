@@ -55,7 +55,9 @@ class VideoPlayerWidget(QWidget):
         self._setup_signals()
         self._trim_in = 0
         self._trim_out = 0
-        self._trim_status = "No trim"
+        # NOTE: _trim_status is the QLabel built in _setup_ui(); do not
+        # overwrite it here (that left the attribute pointing at a str,
+        # and Set In/Set Out crashed in _update_trim_status).
         self._media_path: Optional[Path] = None
         self._is_playing = False
         self._preview_engine = None
@@ -272,6 +274,18 @@ class VideoPlayerWidget(QWidget):
         self._is_playing = True
         self._update_time_labels()
 
+    def _current_position(self) -> int:
+        """Timeline position in preview, else the media player's position.
+
+        Set In/Set Out define the *export range* on the timeline, so
+        while the preview surface is active the trim points must come
+        from the preview clock, not the source media player (whose
+        position is unrelated to the timeline).
+        """
+        if getattr(self, "_preview_active", False):
+            return int(getattr(self, "_preview_position_ms", 0) or 0)
+        return int(self._media_player.position())
+
     def set_trim_in(self, position: Optional[int] = None) -> None:
         """Set the trim in position.
 
@@ -281,7 +295,7 @@ class VideoPlayerWidget(QWidget):
             Position in milliseconds. If None or boolean from signal, uses current player position.
         """
         if position is None or isinstance(position, bool):
-            position = self._media_player.position()
+            position = self._current_position()
         self._trim_in = position
         self._update_trim_status()
 
@@ -294,7 +308,7 @@ class VideoPlayerWidget(QWidget):
             Position in milliseconds. If None or boolean from signal, uses current player position.
         """
         if position is None or isinstance(position, bool):
-            position = self._media_player.position()
+            position = self._current_position()
         self._trim_out = position
         self._update_trim_status()
 
