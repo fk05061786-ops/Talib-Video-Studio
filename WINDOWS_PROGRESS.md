@@ -692,4 +692,21 @@ global LUT for the project); relative-path portability of a saved
 `lut_path` when the project moves machines (absolute path stored,
 same as other settings paths); LUT + half/quarter preview modes.
 
+## D — Premiere-like theme — DONE (plan only, no code change)
+
+Master prompt ke mutaabiq is item mein **sirf plan** likha hai:
+`THEME_PLAN.md` (repo root) — current state (theme.qss + colors.py tokens
+pehle se hain, inline hex sweep baaqi hai, session `theme` key unused hai)
+plus phased implementation steps, verify tareeqa, aur risks.
+
+- **Code change:** koi nahi (docs-only item). Is liye full suite dobara
+  nahi chalayi — suite state C3 commit par **607 OK (skipped=16)** hi hai;
+  `git status` commit se pehle sirf `THEME_PLAN.md` + docs dikhenge.
+- **Asli EXE par verify kiya:** nahi — plan-only item hai, EXE launch
+  nahi kiya (koi UI badlav hua hi nahi).
+
+**Unverified:** poori theme implementation (palette values, qss
+tokenization, inline-hex sweep, optional light theme) — ye future item
+hai, `THEME_PLAN.md` mein steps + verify plan likha hai.
+
 
