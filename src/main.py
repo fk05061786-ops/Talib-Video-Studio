@@ -24,6 +24,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from src.ui.main_window import MainWindow
+from src.ui.colors import expand
 from src.app.startup import init_effect_registry
 from src.utils.packaging import bundle_dir
 from src.utils.ffmpeg_manager import FFmpegManager
@@ -247,7 +248,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     theme_path = bundle_dir() / "src" / "ui" / "theme.qss"
     if theme_path.is_file():
-        app.setStyleSheet(theme_path.read_text(encoding="utf-8"))
+        app.setStyleSheet(expand(theme_path.read_text(encoding="utf-8")))
 
     window = MainWindow(config=config, registry=registry)
     window.setWindowTitle(config["APP_NAME"])

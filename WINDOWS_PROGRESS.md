@@ -902,3 +902,26 @@ P3 (inline hex sweep) mein aayenge.
 
 **Unverified:** theme.qss abhi bhi hardcoded hex hai (P2), inline hex
 baaqi hai (P3) — is liye toolbar/timeline paint colours purane hain.
+
+## THEME P2 — theme.qss token-driven via expand() — DONE
+
+THEME_PLAN.md phase 2: src/ui/theme.qss ke hardcoded hex palette
+tokens mein badal diye gaye hain (96 token references) aur src/main.py
+ab sheet ko expand() se load karta hai (rom src.ui.colors import
+expand). Kuch semantic literals jaan-bujh kar rakhe hain (header
+comment mein list): separator #101010, scrollbar thumb #4a4a4a, hover
+#3a3a3a, disabled text #666666, checked tint #2f5f8f, status colours
+#7fa6c9/#9fb3c8/#f0c674. Packaging list mein theme.qss pehle se tha.
+
+- Tests: 	ests/test_ui/test_colors.py +1 (	est_theme_qss_is_token_driven:
+  qss mein var(--accent-blue) hai, purana #4a90e2 nahi, expand() ke baad
+  koi ar(-- nahi bachta). Pehli run FAIL hui thi kyunke qss header
+  comment mein literal ar(--token) tha jo expand unkown token ki
+  tarah chhod deta hai — comment reword kiya. Targeted 5 OK; **full
+  suite 619 OK (skipped=16)**.
+- **Asli EXE par verify kiya:** rebuilt EXE (16:56); shots\tp2_02_project.png
+  — toolbar/tabs/inputs naye token surfaces par, layout unchanged,
+  EXE clean band (poll 0).
+
+**Unverified:** inline setStyleSheet hex baaqi hai panels mein (P3);
+light theme optional hai (P4, plan mein baad ke liye).

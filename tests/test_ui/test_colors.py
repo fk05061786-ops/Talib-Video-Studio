@@ -41,6 +41,17 @@ class TestColorExpansion(unittest.TestCase):
     def test_expand_leaves_unknown_tokens_untouched(self):
         self.assertEqual(expand("var(--nope)"), "var(--nope)")
 
+    def test_theme_qss_is_token_driven(self):
+        # THEME_PLAN.md phase 2: theme.qss uses palette tokens and the
+        # expanded sheet (as loaded in src/main.py) has none left.
+        qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
+        self.assertIn("var(--accent-blue)", qss)
+        self.assertNotIn("#4a90e2", qss)  # old hardcoded accent gone
+        expanded = expand(qss)
+        self.assertNotIn("var(--", expanded)
+        self.assertIn(PALETTE["accent-blue"], expanded)
+        self.assertIn(PALETTE["bg-dark"], expanded)
+
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:
             source = (ROOT / rel).read_text(encoding="utf-8")
