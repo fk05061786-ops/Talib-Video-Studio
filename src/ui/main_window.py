@@ -675,6 +675,13 @@ class MainWindow(QMainWindow):
         self._timeline_panel.clip_trimmed.connect(
             lambda data, _start, _end: self._properties_panel.set_clip(data)
         )
+        self._timeline_panel.clip_title_changed.connect(
+            self._refresh_preview_after_edit
+        )
+        self._timeline_panel.clip_title_changed.connect(self.mark_dirty)
+        self._timeline_panel.clip_title_changed.connect(
+            lambda data: self._properties_panel.set_clip(data)
+        )
         self._monitor_panel.in_point_set.connect(
             lambda ms: self.status_bar.showMessage(f"In point: {ms} ms", 3000)
         )

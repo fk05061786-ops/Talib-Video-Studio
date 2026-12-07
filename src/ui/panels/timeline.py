@@ -252,7 +252,21 @@ class VisualClipItem(QGraphicsItem):
 
         painter.setPen(QPen(Qt.white))
         painter.setFont(QFont("Segoe UI", 8))
-        painter.drawText(8, 18, self.clip_data.get("name", "Clip"))
+        label = self.clip_data.get("name", "Clip")
+        title = self._title_text()
+        if title:
+            label = f"{label} — {title}"
+        painter.drawText(8, 18, label)
+
+    def _title_text(self) -> str:
+        """Return this clip's per-clip title text (C2), or ''."""
+        text = self.clip_data.get("text_overlay")
+        if text:
+            return str(text)
+        style = self.clip_data.get("text_style")
+        if isinstance(style, dict):
+            return str(style.get("text") or "")
+        return str(getattr(style, "text", "") or "")
 
     def mousePressEvent(self, event) -> None:
         panel = self.panel
@@ -309,6 +323,28 @@ class VisualClipItem(QGraphicsItem):
             self.panel.commit_item_drag(self)
         self._drag = None
         self._preview = None
+        event.accept()
+
+    def contextMenuEvent(self, event) -> None:
+        panel = self.panel
+        if panel is None or self.is_audio:
+            event.ignore()
+            return
+        track = int(self.clip_data.get("track_index", 0))
+        if panel.is_track_locked(track):
+            event.ignore()
+            return
+        if not self.isSelected():
+            for other in panel.scene.selectedItems():
+                if isinstance(other, VisualClipItem):
+                    other.setSelected(False)
+            self.setSelected(True)
+            panel.notify_clip_selected()
+        menu = QMenu()
+        menu.addAction("Set Clip Title...", lambda: panel.edit_clip_title(self))
+        if self._title_text():
+            menu.addAction("Clear Clip Title", lambda: panel.set_clip_title(self, ""))
+        menu.exec(event.screenPos())
         event.accept()
 
 
@@ -598,6 +634,7 @@ class TimelinePanel(BasePanel):
     clip_added = Signal(dict, int, int)
     clip_moved = Signal(dict, int, int)
     clip_trimmed = Signal(dict, int, int)
+    clip_title_changed = Signal(dict)
     clip_razored = Signal(str, list)
     clip_selected = Signal(dict)
     clip_removed = Signal(str)
@@ -1921,6 +1958,36 @@ class TimelinePanel(BasePanel):
             "Move clip" if mode == "move" else "Trim clip",
             getattr(item, "_undo_before", self.snapshot()),
         )
+
+    def set_clip_title(self, item: VisualClipItem, text: str) -> bool:
+        """Set (or clear, when empty) a clip's per-clip title text (C2).
+
+        The text is stored in both ``text_overlay`` and a plain
+        ``text_style`` dict so the sequence renderer and the preview
+        engine (which already honour per-clip text) pick it up; a clip
+        title takes precedence over the global export text for that
+        clip, and clips without a title keep the global text.
+        """
+        before = self.snapshot()
+        clean = (text or "").strip()
+        if clean:
+            item.clip_data["text_overlay"] = clean
+            item.clip_data["text_style"] = {"text": clean}
+        else:
+            item.clip_data["text_overlay"] = None
+            item.clip_data["text_style"] = None
+        item.update()
+        self.clip_title_changed.emit(item.clip_data)
+        return self._commit("Set clip title", before)
+
+    def edit_clip_title(self, item: VisualClipItem) -> None:
+        """Ask for a clip title via dialog, then apply it."""
+        current = item._title_text()
+        name, accepted = QInputDialog.getText(
+            self, "Clip Title", "Title shown on this clip:", text=current
+        )
+        if accepted:
+            self.set_clip_title(item, name)
 
     def _selected_items(self) -> List[VisualClipItem]:
         return [

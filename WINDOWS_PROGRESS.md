@@ -584,4 +584,56 @@ Program Monitor buttons, which is where the timeline position lives.
 Multi-clip/crossfade boundary behaviour is covered by unit tests
 (xfades dropped when the range cuts), not by an EXE multi-track run.
 
+## C2 — Per-clip titles — DONE
+
+**Root cause:** the render side already supported per-clip text
+(`TimelineClip.text_overlay` -> `normalize_clips` -> per-segment
+`drawtext` in the sequence renderer, and the same in the preview
+command), but there was no UI to set it — only the single global
+export text existed. Worse, `normalize_clips` applied precedence
+`defaults(global) > clip text_overlay`, so a clip title would have
+been overridden by the global text anyway.
+
+**Minimal fix:**
+- `src/ui/panels/timeline.py`: right-click a video clip -> context
+  menu **Set Clip Title...** (and **Clear Clip Title** when set) ->
+  `QInputDialog`; stored on the clip as `text_overlay` +
+  `text_style={"text": ...}` (single source both renderers honour),
+  undoable via the existing snapshot/`_commit` path, emits new
+  `clip_title_changed` signal; clip label on the timeline now shows
+  `name — title`. Audio clips and locked tracks get no menu.
+- `src/ui/main_window.py`: `clip_title_changed` -> preview refresh +
+  `mark_dirty` + properties panel (same wiring as clip trim).
+- `src/core/sequence_renderer.py`: precedence fixed to explicit clip
+  `text_style` > clip `text_overlay` title > global defaults text.
+  Clips without a title keep the global export text exactly as before.
+- Tests: `tests/test_ui/test_clip_title.py` (set/clear/undo + signal),
+  `tests/test_core/test_clip_title.py` (precedence). Targeted 44 OK;
+  **full suite 599 tests OK (skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch project
+`c2verify\c2_titles.tvs`: 2 s red clip + 2 s blue clip, global text
+empty; originals untouched):
+- Right-click red clip -> **Set Clip Title...** -> dialog typed `ONE`;
+  right-click blue clip -> `TWO`
+  (`shots\c2x_02_red_menu.png`, `shots\c2x_03_dialog_red.png`,
+  `shots\c2x_06_titled.png`). Timeline labels show
+  `red2s.mp4 — ONE…` / `blue2s.mp4 — TWO`; Program Monitor preview
+  already draws `ONE` on the red clip. Status bar shows
+  "Unsaved changes" (dirty signal works).
+- Panel **Export Video** -> "Timeline export completed successfully.
+  Elapsed 0:01." Output `exe_titles.mp4`: 1920x1080, 4.00 s.
+  Extracted frames: t=1.0 s (red segment) shows white text **"ONE"**
+  (1051 white px), t=3.0 s (blue segment) shows **"TWO"** (1044 white
+  px) — crops `c2verify\f1_textband.png` / `f3_textband.png`.
+- Close -> Save: saved `.tvs` contains `"text_overlay": "ONE"` /
+  `"TWO"` — persistence verified. EXE closed cleanly, no new
+  traceback in the error log.
+
+**Unverified:** title *styling* per clip (font/size/position/colour
+dialog) — the dialog edits plain text only, rendered with default
+text style; the global-vs-per-clip interaction when *both* are set
+(per-clip wins for its clip, global elsewhere) is unit-tested, not
+driven on the EXE; audio-clip titles intentionally not offered.
+
 

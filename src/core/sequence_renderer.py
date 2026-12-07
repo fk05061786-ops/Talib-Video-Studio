@@ -166,9 +166,14 @@ def normalize_clips(
             max(fade_out, int(_num(data.get("fade_out_ms", 0), 0))), duration_ms // 2
         )
         xfade_to, xfade_ms = xfade_map.get(clip_id, (None, 0))
-        text_style = data.get("text_style", defaults.get("text_style"))
+        # Per-clip title precedence (C2): an explicit clip text_style
+        # wins, then the clip's text_overlay title, then the global
+        # export text from defaults.
+        text_style = data.get("text_style")
         if text_style is None and data.get("text_overlay"):
             text_style = {"text": data["text_overlay"]}
+        if text_style is None:
+            text_style = defaults.get("text_style")
         usable.append(
             SequenceClip(
                 id=clip_id,
