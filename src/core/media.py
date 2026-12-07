@@ -10,9 +10,12 @@ import os
 import subprocess
 import json
 from pathlib import Path
-from typing import Optional, Dict, Any
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap, QImage
+from typing import TYPE_CHECKING, Optional, Dict, Any
+
+if TYPE_CHECKING:
+    # Type-only: the Qt imports stay lazy (inside get_clip_thumbnail)
+    # so this core module remains importable without PySide6.
+    from PySide6.QtGui import QPixmap
 
 from src.utils.packaging import resolve_binary
 from src.core.ffmpeg_runner import no_window_creationflags
@@ -107,13 +110,21 @@ def extract_frame(path: str | Path, time_sec: float, output_path: str | Path) ->
 
 
 def get_clip_thumbnail(path: str | Path, width: int = 160, height: int = 90) -> QPixmap:
-    """Generate or load a real thumbnail QPixmap for the given media file."""
+    """Generate or load a real thumbnail QPixmap for the given media file.
+
+    This is the module's only GUI-bound helper, so PySide6 is imported
+    lazily here rather than at module level.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPixmap
     key = (str(path), int(width), int(height))
     cached = _thumbnail_pixmaps.get(key)
     if cached is not None and not cached.isNull():
         return cached
     fallback = QPixmap(max(1, width), max(1, height))
-    fallback.fill(QImage.Format_RGB32)
+    # QPixmap.fill() takes a color, not a QImage.Format (the old
+    # Format_RGB32 argument raised TypeError on the cache-miss path).
+    fallback.fill(Qt.black)
     try:
         cache = MediaAssetCache()
         images = cache.thumbnails(path, count=1, width=width, height=height)

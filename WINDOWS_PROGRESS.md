@@ -815,4 +815,39 @@ baar size-16 generated standard cube drive hua, size-2 se bada standard
 format); per-clip LUT UI (ab bhi project-global); saved absolute
 `lut_path` portability; half/quarter preview modes.
 
+## R4 — src/core/media.py Qt import decoupling — DONE (+ fill() crash fix)
+
+**Root cause:** `media.py` module-level `PySide6.QtCore.Qt` +
+`QtGui.QPixmap/QImage` import karta tha, jabki Qt sirf ek helper
+(`get_clip_thumbnail`) mein use hota tha — core module headless import
+nahi ho sakta tha. (Verify karte hue ek aur pre-existing bug mila:
+`fallback.fill(QImage.Format_RGB32)` TypeError deta tha — `fill()` ko
+QColor chahiye — cache-miss path par function crash hota tha.)
+
+**Fix (minimal, sirf media.py):**
+- Top-level Qt imports hata kar `TYPE_CHECKING` block (sirf annotation
+  ke liye QPixmap) — module ab Qt-free import hota hai.
+- `get_clip_thumbnail` ke andar lazy `from PySide6.QtCore import Qt` +
+  `QtGui.QPixmap`.
+- `fallback.fill(Qt.black)` (QImage import bhi hata diya — ab unused).
+
+**Tests:** `tests/test_core/test_media_no_qt_import.py` (2: PySide6
+blocked subprocess mein module import + `get_media_info` chalti hai —
+pehle FAIL line 14 par; offscreen `get_clip_thumbnail` missing-file
+fallback pixmap bina crash). **Full suite 617 OK (skipped=16).**
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch `r2_4k_proxyoff.tvs`):
+EXE launch + project open + Media Bin selection par Details populate hue
+(Dur 10.07s / mp4 / 24.48 MB) — `shots\r4x_01_bin_selected.png`. Matlab
+frozen app mein lazy-import change se koi startup/behaviour break nahi;
+`get_media_info` (core.media) EXE mein sahi chalti hai.
+
+**Unverified:** Media Bin details mein thumbnail hamesha kaala rehta hai
+— ye R4 se pehle ka hi hai: `media_bin._get_thumbnail_path()` ek
+never-generated `assets/thumbnails/{id}.jpg` path deta hai, `exists()`
+gate fail hone par thumbnail set hi nahi hota (is liye `get_clip_thumbnail`
+EXE mein us path se kabhi call hi nahi hota; function khud offscreen test
+se verified hai, lekin uska real thumbnail render EXE par is item mein
+nahi dikha). Media-bin path logic ki marammat alag item hogi.
+
 
