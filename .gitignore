@@ -17,3 +17,4 @@ talib_video_studio_error.log
 build-exe.log
 docs/zip_artifacts/
 *.log
+assets/thumbnails/

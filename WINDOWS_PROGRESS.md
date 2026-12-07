@@ -850,4 +850,35 @@ EXE mein us path se kabhi call hi nahi hota; function khud offscreen test
 se verified hai, lekin uska real thumbnail render EXE par is item mein
 nahi dikha). Media-bin path logic ki marammat alag item hogi.
 
+## R5 — repo junk/.gitignore cleanup — DONE
+
+**Check:** tracked files mein koi junk nahi mila (koi `.log`/media/
+binary tracked nahi hai). Root par 12 stale ignored run-artifacts pade
+the (05–06 Dec ke smoke/test logs), aur `assets/thumbnails/` — jo app
+runtime par CWD-relative banata hai (`media_bin._get_thumbnail_path`) —
+`.gitignore` mein tha hi nahi (abhi khaali dir thi isliye status clean
+tha, lekin pehli thumbnail file par `??` dikhta).
+
+**Cleanup:**
+- `.gitignore`: `assets/thumbnails/` add kiya (`git check-ignore` se
+  confirm: line 20 match).
+- Root se 12 stale ignored artifacts delete kiye: `build-exe.log`,
+  `exe-smoke-async.{err,out}.txt`, `gui-smoke.{err,out}.txt`,
+  `gui-smoke-async.{err,out}.txt`, `suite_a2_{full,proxy}.log`,
+  `test-output.txt`, `test-output-fixed.txt`, `test-output-verbose.txt`.
+- Rakhe gaye: `talib_video_studio_error.log` +
+  `talib_video_studio_faulthandler.log` (active app runtime logs, pehle
+  se ignored), `dist/`/`build/`/`.venv/` (build outputs), aur tracked
+  `.env.hub` (user ki file — tracked junk nahi, nahi chheda).
+- Koi code change nahi — suite state R4 par hi (**617 OK, skipped=16**).
+
+**Asli EXE par verify kiya:** nahi — is item mein koi code change nahi
+hua, `.gitignore` ka runtime behaviour par asar nahi hota. Verify
+`git status` (sirf `.gitignore` modified) + `git check-ignore` se kiya.
+
+**Unverified:** kuch nahi is item ke scope mein. (Media-bin thumbnail
+path logic R4 mein note hua pre-existing issue ab bhi open hai — ye
+cleanup uska fix nahi hai; `assets/thumbnails/` ab ignore hai taaki
+mutabik runtime files future mein status ganda na karein.)
+
 
