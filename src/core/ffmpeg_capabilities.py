@@ -72,12 +72,17 @@ def hardware_encoders(ffmpeg_bin: str = "ffmpeg") -> List[str]:
 
 @lru_cache(maxsize=32)
 def encoder_works(ffmpeg_bin: str, encoder: str) -> bool:
-    """Verify an encoder with a real one-frame encode."""
+    """Verify an encoder with a real one-frame encode.
+
+    The probe frame is 256x256, not smaller: some hardware encoders
+    (AMD AMF) refuse tiny frames such as 64x64 even though they encode
+    real resolutions fine, which made working encoders look unusable.
+    """
     try:
         result = subprocess.run(
             [
                 str(ffmpeg_bin), "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1",
+                "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
                 "-frames:v", "1", "-c:v", str(encoder),
                 "-f", "null", "-",
             ],

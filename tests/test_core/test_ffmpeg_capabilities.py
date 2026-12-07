@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from src.core.ffmpeg_capabilities import (
     CRF_CODECS,
@@ -83,6 +84,20 @@ class TestEncoderDetection(unittest.TestCase):
             self.assertIn("h264_nvenc", usable)
             self.assertFalse(usable["h264_nvenc"])
             self.assertIsNone(verified_hardware_encoder(str(binary)))
+
+    def test_encoder_probe_uses_realistic_frame_size(self):
+        """AMF rejects 64x64 probes; the probe must use a real size."""
+        encoder_works.cache_clear()
+        with mock.patch(
+            "src.core.ffmpeg_capabilities.subprocess.run",
+            return_value=mock.Mock(returncode=0),
+        ) as run:
+            self.assertTrue(encoder_works("ffmpeg", "h264_amf"))
+        cmd = run.call_args[0][0]
+        self.assertTrue(
+            any("s=256x256" in str(part) for part in cmd), cmd
+        )
+        self.assertFalse(any("64x64" in str(part) for part in cmd), cmd)
 
 
 class TestResolveEncoder(unittest.TestCase):

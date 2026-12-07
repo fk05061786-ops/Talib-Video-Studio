@@ -419,3 +419,55 @@ smoothness (and 4K seek latency) is B2's scope. Source-monitor-only
 Space playback (no timeline preview active, fallback path) picture
 movement in the source dock was not re-verified on the EXE in this
 item (routing covered by unit test).
+
+## B1 — GPU + FFmpeg hardware encoders, real export test — DONE
+
+Detection (this PC): CPU AMD Ryzen 3 3250U; GPU **AMD Radeon Vega 3**
+(integrated, driver 27.20.11044.7, no NVIDIA). FFmpeg: system WinGet
+**9.1-full_build (Gyan)**, which ADVERTISES h264/hevc/av1_nvenc,
+_h264/hevc/av1/mjpeg/mpeg2/vp9_qsv and h264/hevc/av1_amf. Real one-frame
+test encodes (256x256): **h264_amf OK, hevc_amf OK**; h264_nvenc FAIL
+(no NVIDIA hardware), h264_qsv FAIL (no Intel iGPU), av1_amf FAIL
+(Vega 3 has no AV1 encode), h264_d3d12va FAIL.
+
+**Root cause found:** the app's own probe `encoder_works()`
+(`src/core/ffmpeg_capabilities.py`) tested at **64x64**, and AMD AMF
+refuses frames that small (`encoder->Init() failed with error 1`) even
+though it encodes real resolutions fine. Result before the fix:
+`usable_hardware_encoders()` returned all-False, `verified_best=None`,
+and the Export panel encoder combo offered only "Auto (render preset)"
+— the working AMF encoder was wrongly rejected everywhere and export
+always fell back to libx264.
+
+**Minimal fix:** probe frame 64x64 -> 256x256 (one line + docstring;
+NVENC/QSV still correctly fail on this machine after the change).
+After fix, app code reports usable = {h264_amf, hevc_amf},
+verified_best = h264_amf. New test
+`test_encoder_probe_uses_realistic_frame_size` (asserts 256x256, no
+64x64 in the probe command). Targeted suites 43 OK; **full suite 577
+tests OK (skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch 10 s slice of the 4K
+user clip `b1verify\in_4k_10s.mp4` = 3840x2160/60fps, read-only source
+`C:\temp\qa_user_video\...` untouched):
+- Export panel encoder combo now lists `Auto (render preset)`,
+  `h264_amf`, `hevc_amf` (`shots\b1x_02_encoder_combo.png`) — before
+  the fix it listed only Auto.
+- Selected `h264_amf`, exported 1920x1080 (YouTube 1080p preset,
+  30 fps): app dialog "Timeline export completed successfully.
+  **Elapsed 0:15**" (`shots\b1x_05_export_done.png`); output ffprobe
+  encoder metadata literally **`Lavc63.24.100 h264_amf`**, 1920x1080,
+  302 frames, 10.07 s, 15.2 MB.
+- Same 10 s 4K slice via direct FFmpeg for reference: libx264
+  (preset fast, crf 23, 60 fps) **39.5 s** vs h264_amf (8M, 60 fps)
+  **13.7 s**. So the 10-second 4K export took ~15 s in the app with
+  AMF (30 fps preset) vs ~40 s CPU in direct comparison.
+
+**Unverified:** hevc_amf was probe-verified and offered in the combo
+but no full HEVC export was run in this item; av1/d3d12va/mf encoders
+are not in the app's hardware-marker list so they are never offered
+(even though h264_mf test-encodes OK directly); "Auto (render preset)"
+behaviour still resolves through render presets (not separately
+re-timed here). Preview/decode hardware acceleration not touched
+(that is B2).
+
