@@ -9,7 +9,8 @@ prepared to run on Windows.
 - Windows 10/11 x64
 - Python 3.10+ (tested with Python 3.12)
 - FFmpeg and ffprobe on `PATH`, or placed in `bin\` in this folder
-- PySide6 (installed in `.venv`)
+- PySide6 (installed in `.venv`) — the only runtime dependency
+  (`requirements.txt`); build/test tools are in `requirements-dev.txt`
 
 Check FFmpeg:
 
@@ -41,6 +42,13 @@ Or directly:
 run.bat
 ```
 
+For building the EXE or running the tests, install the dev requirements
+instead (adds PyInstaller and pytest; not needed at runtime):
+
+```bat
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
 To use a specific font for text overlays, set `TALIB_FONT_FILE` to a `.ttf` or
 `.otf` path before launching. Otherwise the app resolves a system font
 automatically, which avoids the Windows FFmpeg `drawtext` crash caused by a
@@ -53,8 +61,10 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-Expected on this machine: **515 tests, 0 failures, 20 skipped**. The skipped
-tests use POSIX shell-script fake executables and cannot run on Windows.
+Expected on this machine: **634 tests ran, 0 failures, 16 skipped**
+(unittest; pytest reports the same suite as 618 passed + 16 skipped).
+The skipped tests use POSIX shell-script fake executables and cannot run
+on Windows.
 
 ## Build a Windows EXE
 
@@ -67,6 +77,13 @@ Output: `dist\TalibVideoStudio\TalibVideoStudio.exe`.
 This was built and launch-tested on Windows on 2026-12-05. To make the build
 self-contained, copy `ffmpeg.exe` and `ffprobe.exe` into `bin\` before
 building. Otherwise the EXE uses the system `PATH`.
+
+FFmpeg resolution order at runtime (`src/utils/packaging.py`):
+`FFMPEG_PATH`/`FFPROBE_PATH` config or environment first, then a bundled
+`bin\ffmpeg.exe`/`bin\ffprobe.exe` next to the EXE, then `PATH`. The
+binaries are git-ignored (full static builds are ~220 MB each), so place
+them locally only when you want a self-contained EXE; the spec bundles
+them under `bin\` automatically when they are present at build time.
 
 ## Notes and known limitations
 

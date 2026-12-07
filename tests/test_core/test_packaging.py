@@ -85,7 +85,7 @@ class TestBinaryResolution(unittest.TestCase):
 class TestBuildHelpers(unittest.TestCase):
     def test_validate_inputs_detects_missing(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(len(validate_build_inputs(directory)), 7)
+            self.assertEqual(len(validate_build_inputs(directory)), 8)
 
     def test_validate_inputs_complete(self):
         required = (
@@ -96,6 +96,7 @@ class TestBuildHelpers(unittest.TestCase):
             "src/ui/assets/spin_down.png",
             ".env.hub",
             "requirements.txt",
+            "requirements-dev.txt",
         )
         with tempfile.TemporaryDirectory() as directory:
             for name in required:

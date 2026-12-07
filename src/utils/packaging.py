@@ -86,6 +86,7 @@ def validate_build_inputs(root: str | Path) -> List[str]:
         "src/ui/assets/spin_down.png",
         ".env.hub",
         "requirements.txt",
+        "requirements-dev.txt",
     )
     root_path = Path(root)
     return [name for name in required if not (root_path / name).is_file()]

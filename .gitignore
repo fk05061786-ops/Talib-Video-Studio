@@ -18,3 +18,8 @@ build-exe.log
 docs/zip_artifacts/
 *.log
 assets/thumbnails/
+# Optional bundled FFmpeg binaries: copy ffmpeg.exe/ffprobe.exe into bin/
+# before building to ship them in the EXE; never commit the binaries.
+bin/*.exe
+bin/ffmpeg
+bin/ffprobe

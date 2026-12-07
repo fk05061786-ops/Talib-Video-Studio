@@ -1044,3 +1044,48 @@ hai (`_get_thumbnail_path` file generate hi nahi karta), alag future
 item; Configure FFmpeg dialog ki light title bar Windows OS chrome
 hai (custom frameless titlebar scope se bahar); chhoti screens par
 theme check nahi kiya.
+
+## Packaging / release readiness — DONE
+
+**Item 1 (requirements + app advertisement):** `requirements.txt` mein
+sirf runtime dep reh gaya (`PySide6>=6.6,<7`); PyInstaller + pytest
+nayi `requirements-dev.txt` mein (`-r requirements.txt` include,
+`pyinstaller>=6.0,<7`, `pytest>=7,<9`). Runtime imports sirf PySide6
+hain (grep verified — numpy/PIL app code mein nahi). `src/app/__init__.py`
+ka `__all__` ghalat taur par `"settings"` advertise karta tha jabke
+`src/app/settings.py` exist hi nahi karta (project/session/startup hi
+modules hain; koi `src.app.settings` import bhi nahi tha) — `__all__`
+fix kiya. Spec: duplicate `src.core.preview_cache` hiddenimport hatayi,
+missing `src.app.startup` add kiya.
+
+**Item 2 (bundled FFmpeg wiring + clean build):** spec pehle se hi
+`bin/ffmpeg.exe`/`bin/ffprobe.exe` present hon to bundle karta hai aur
+runtime resolution (`packaging.resolve_binary`) config/env >
+bundled `bin\` > `PATH` hai — wiring sahi thi, lekin documented nahi
+tha aur binaries gitignore mein nahi the. Ab: `.gitignore` mein
+`bin/*.exe`, `bin/ffmpeg`, `bin/ffprobe`; `bin/.gitkeep` placeholder;
+README mein resolution order + ~220MB-per-binary size note;
+`validate_build_inputs` mein `requirements-dev.txt` required add kiya.
+**Clean-from-scratch build verified:** `dist`+`build` delete karke,
+FFmpeg 9.1 binaries `bin\` mein rakh kar full rebuild (17:45) —
+`dist\TalibVideoStudio\_internal\bin\ffmpeg.exe` (220.4MB) +
+`ffprobe.exe` (220.2MB) bundle hue; EXE launch par status bar
+`FFmpeg: 9.1 | ffprobe: 9.1` green (`shots\rel_01_bundled_ffmpeg.png`),
+project open theek, EXE clean band (poll 0). Verification ke baad
+binaries repo `bin\` se hata diye (gitignored the, commit nahi honge);
+dist artifact mein bundled build maujood hai.
+
+- Tests: nayi `tests/test_core/test_release_readiness.py` (6: runtime
+  mein build tools nahi, dev pins, `__all__` modules exist, spec
+  hiddenimports dedupe+startup, bin ignore) + `test_packaging`
+  counts 7->8. Targeted 18 OK. **Full suite: unittest Ran 634 OK
+  (skipped=16); pytest bhi chalaya (venv mein pytest 8.4.2 install
+  karke): 618 passed, 16 skipped** — dono runners par zero failures,
+  total 628 baseline se upar (634).
+
+**Unverified:** bundled-FFmpeg EXE ko PATH se FFmpeg hata kar (sirf
+bundled par) long export par drive nahi kiya — bundle presence +
+status-version + resolution-order unit tests se covered hai; fresh
+machine par clean install (nayi venv mein `requirements-dev.txt`) end-
+to-end nahi chalayi; code-signing/icon ab bhi nahi hai (spec mein
+pehle se aise hi tha).
