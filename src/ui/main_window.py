@@ -1370,17 +1370,19 @@ class MainWindow(QMainWindow):
             )
         self._project.media_clips = restored
         self._media_bin_panel.set_clips(restored)
+        # Proxy settings always end up in panel + manager + toolbar action
+        # together. Old projects without a "proxy" key (or with partial
+        # sub-keys) get normalize_proxy's defaults instead of leaking the
+        # previous project's values in this session.
+        proxy = normalize_proxy(document.export_settings.get("proxy"))
         if self._export_panel is not None:
             settings = dict(document.export_settings)
+            settings["proxy"] = proxy.to_dict()
             if document.text_style is not None:
                 settings["text_style"] = document.text_style
             self._export_panel.set_export_settings(settings)
-        proxy_data = document.export_settings.get("proxy")
-        if proxy_data is not None:
-            self._proxy_manager.set_settings(proxy_data)
-            self._use_proxies_action.setChecked(
-                normalize_proxy(proxy_data).enabled
-            )
+        self._proxy_manager.set_settings(proxy.to_dict())
+        self._use_proxies_action.setChecked(proxy.enabled)
 
         self._session.project_path = path
         self._session.add_recent_project(path)

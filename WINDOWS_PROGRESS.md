@@ -298,3 +298,9 @@ exactly as before.
   checked/29%/640x360; Save Project — file on disk still
   `enabled=true, scale=0.29, resolution=640x360`. EXE closed cleanly.
 - Local commit only, no push. A3 not started.
+- Follow-up (`_restore_document` restore sync): panel + proxy manager +
+  toolbar now always get the normalized proxy, so old projects without a
+  `proxy` key (or with partial sub-keys) get defaults instead of leaking
+  the previous session's values. Full suite with this diff: **568 tests
+  OK (skipped=16)**. This follow-up is **unverified on EXE** (no EXE
+  rebuild / real-mouse check done for it).

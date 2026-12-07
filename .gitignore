@@ -16,3 +16,4 @@ exe-smoke*.txt
 talib_video_studio_error.log
 build-exe.log
 docs/zip_artifacts/
+*.log
