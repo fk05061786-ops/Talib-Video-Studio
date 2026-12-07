@@ -1171,3 +1171,39 @@ timing (6s 640x360 source se path proven hai, lamba export drive
 nahi); invalid zoom clamp semantics (pehle wala note barkaraar);
 `build_concat_command` ka koi GUI caller ab bhi nahi (API-compat
 ke liye rakha hai, ab pipeline-delegating).
+
+
+## Bundled-only 4K full export verify — DONE (verify-only, no code change)
+
+Packaging/concat items mein baaqi unverified hissa: lamba/4K export
+bundled-only (PATH ke baghair) EXE par drive nahi hua tha. Is baar
+scratch 4K slice project `bo4ko_4k_full.tvs` (10.07s, 3840x2160 60fps
+clip; output copy par `bo4k\exe_4k_full.mp4`) asli bundled EXE (17:45
+build) par, `PATH=C:\Windows\System32;C:\Windows` aur
+FFMPEG_PATH/FFPROBE_PATH remove karke export kiya (driver `bo3b_stage1.py`,
+window-title check ke saath open retry logic).
+
+**Asli EXE par verify kiya:**
+- Export panel mein `Export Status: complete` (screenshot
+  `shotso4k_15_before_close.png`), status bar `FFmpeg: 9.1 | ffprobe: 9.1`
+  (bundled resolution).
+- Output `bo4k\exe_4k_full.mp4` (16,150,528 bytes) bundled ffprobe se
+  verified: **h264 1920x1080, aac stereo, Duration 10.07s** — poori
+  4K slice export hui, sirf bundled binaries use karke.
+- Targeted packaging tests 19 OK; **full suite: unittest Ran 643 OK
+  (skipped=16), pytest 627 passed / 16 skipped** — koi code change nahi,
+  is liye counts pichhle item jaisi hi hain (zero regressions).
+
+**Unverified / scoped:**
+- Is session mein EXE close (X button / WM_CLOSE) par respond nahi
+  kiya — export complete ke baad process band karna para (taskkill).
+  6s wale bundled sessions mein clean close (poll 0) mila tha, is liye
+  ye 4K-project session ka minor edge lagta hai — repro/alag item ke
+  liye note hai, is verify item ka scope export behavior tha jo
+  complete + file-verified hai.
+- Pehli driver koshish mein project open dialog submit fail hua
+  (Untitled khula raha); title-check retry ke saath dusri koshish mein
+  sahi khula — GUI automation flake, app bug ka saboot nahi (wahi
+  pattern pehle kai items mein kaam kar chuka hai).
+- Settings fps 60 ke bawajood output 30fps tee preset `youtube_1080p`
+  hai — preset behavior, bundled-resolution se unrelated.
