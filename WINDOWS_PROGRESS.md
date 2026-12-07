@@ -1127,3 +1127,47 @@ invalid zoom_level (<0.01) states par clamp semantics pehle se
 thoda alag ho sakta hai (delegate ke clamped-current ki wajah se) —
 valid states par behavior identical hai, koi caller invalid state
 bhejta nahi.
+
+## Legacy concat path unify + bundled-only full export — DONE
+
+**Item 1 (`build_concat_command`):** audit ka legacy concat path
+(`src/utils/ffmpeg.py`) app ke active pipeline se alag apna filter
+logic rakhta tha aur koi prod caller nahi rakhta tha; test bhi mock
+reimplementation par tha (asal function kabhi test nahi hua).
+Root cause/decision: duplicate logic hatana behtar hai reimplement
+karne se. Fix: `build_concat_command` ab playlist-style clips
+(`path`/`start_sec`/`duration_sec`/positional `transitions`/
+`muted_tracks`) ko timeline clips mein convert karke active
+`normalize_clips` + `build_sequence_command` ko delegate karta hai
+(cumulative `start_ms`, xfade overlap, ffprobe se missing-duration
+probe, `has_audio` map). Purana hand-rolled filter_complex block
+(~90 lines) + `xfade_offsets` import + `_XFADE_KINDS` remove.
+Behavior sudhar: silent clips par padding, fps/format
+normalization — legacy version in par fail hota.
+
+**Item 2 (bundled-only full-timeline export):** stripped PATH
+(`System32;C:\Windows`, koi `FFMPEG_PATH`/`FFPROBE_PATH` nahi) ke
+saath scratch project (bina range, poora 6s timeline) asli EXE
+(bundled build) par export kiya: dialog "Timeline export completed
+successfully. Elapsed 0:03." (`shots\bof_02_after_export.png`),
+label "No trim"; bundled ffprobe se output verify: **1920x1080
+h264 + aac, duration 6.000000s** — poora timeline bundled FFmpeg
+se export hua. Packaging item ka ye unverified hissa closed.
+
+- Tests: `tests/test_core/test_concat_command.py` (6 naye: trim
+  mapping+muted skip, all-muted ValueError, missing-file skip/raise,
+  transition xfade, sequential overlay, ffprobe duration probe);
+  `test_backend` ka mock concat test ab real `FFmpegExporter` call
+  karta hai. Targeted 35 OK; **unittest Ran 643 OK (skipped=16);
+  pytest 627 passed, 16 skipped** — zero regressions.
+- **Asli EXE par verify kiya:** Item 2 upar (bundled-only full
+  export). Item 1 ka koi prod caller nahi, is liye EXE drive nahi —
+  unit tests hi saboot hain; EXE dist ab bhi 17:45 wala bundled
+  build hai (is item ka code EXE mein rebuild nahi kiya gaya kyunke
+  `build_concat_command` app pipeline se called hi nahi hota).
+
+**Unverified:** lamba/bada (4K) full-timeline bundled-only export
+timing (6s 640x360 source se path proven hai, lamba export drive
+nahi); invalid zoom clamp semantics (pehle wala note barkaraar);
+`build_concat_command` ka koi GUI caller ab bhi nahi (API-compat
+ke liye rakha hai, ab pipeline-delegating).

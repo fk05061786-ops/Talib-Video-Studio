@@ -20,7 +20,6 @@ from src.core.text_styles import (
     style_from_dict,
 )
 from src.core.sequence_renderer import _atempo_filters
-from src.core.transitions import xfade_offsets
 from src.core.grading import (
     build_grade_filter,
     build_lut_filter,
@@ -46,7 +45,6 @@ from src.core.ffmpeg_runner import (  # noqa: F401 - re-exported for callers
 from src.core.render_presets import preset_to_export_settings
 from src.utils.packaging import resolve_binary
 
-_XFADE_KINDS = {"crossfade": "fade", "dissolve": "dissolve"}
 
 
 _EXPORT_KEYS = (
@@ -314,84 +312,119 @@ class FFmpegExporter:
         muted_tracks: Optional[List[int]] = None,
         transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> List[str]:
-        """Build a concat (or crossfade) command, skipping muted tracks."""
-        # Filter clips by muted tracks
-        active_clips = [
-            c for c in clips
-            if muted_tracks is None or c.get("track_index") not in muted_tracks
-        ]
-        if not active_clips:
-            raise ValueError("No active clips to export (all tracks may be muted)")
+        """Build a concat (or crossfade) command, skipping muted tracks.
 
-        cmd: List[str] = [self.ffmpeg_bin, "-y"]
+        Legacy playlist-style clips (``path`` plus optional ``start_sec``
+        / ``duration_sec`` source trims) are laid out back-to-back on
+        the timeline and rendered through the active sequence pipeline
+        (:func:`src.core.sequence_renderer.build_sequence_command`), so
+        format/fps normalization, silent-audio padding and per-clip
+        grade/chroma/LUT/text apply. Kept for API compatibility; the
+        app's own exports use ``SequenceRenderer`` directly.
 
-        # Inputs
-        for clip in active_clips:
-            if clip.get("start_sec") is not None:
-                cmd.extend(["-ss", f"{clip['start_sec']:.3f}"])
-            cmd.extend(["-i", str(clip["path"])])
-            if clip.get("duration_sec") is not None:
-                cmd.extend(["-t", f"{clip['duration_sec']:.3f}"])
-
-        # Filter complex for concatenation, with optional crossfades
-        scale_spec = resolution.replace("x", ":")
-        filter_parts = []
-        for i, _ in enumerate(active_clips):
-            filter_parts.append(
-                f"[{i}:v]scale={scale_spec}:force_original_aspect_ratio=decrease,"
-                f"pad={scale_spec}:(ow-iw)/2:(oh-ih)/2[v{i}];"
-            )
-
-        durations_ms = [
-            int(float(clip.get("duration_sec", 0)) * 1000) for clip in active_clips
-        ]
-        transition_durations = [
-            int(t.get("duration_ms", 0)) for t in (transitions or [])
-        ]
-        offsets = (
-            xfade_offsets(durations_ms, transition_durations)
-            if transitions
-            else []
+        Clips without ``duration_sec`` are probed with ffprobe; clips
+        whose files are missing or unprobeable are skipped, and a
+        ``ValueError`` is raised when nothing usable remains.
+        ``transitions[i]`` crossfades clip *i* into clip *i+1* (after
+        muted tracks are removed).
+        """
+        from src.core.media import get_media_info
+        from src.core.media_probe import has_audio
+        from src.core.sequence_renderer import (
+            build_sequence_command,
+            normalize_clips,
         )
 
-        if offsets and len(offsets) == len(active_clips) - 1:
-            last_v = "v0"
-            last_a = "0:a"
-            for index, (transition, offset) in enumerate(
-                zip(transitions, offsets)
-            ):
-                duration = transition_durations[index] / 1000.0
-                kind = _XFADE_KINDS.get(transition.get("kind", "crossfade"), "fade")
-                filter_parts.append(
-                    f"[{last_v}][v{index + 1}]xfade=transition={kind}:"
-                    f"duration={duration:.3f}:offset={offset:.3f}[x{index}];"
-                )
-                filter_parts.append(
-                    f"[{last_a}][{index + 1}:a]acrossfade=d={duration:.3f}:"
-                    f"c1=tri:c2=tri[a{index}];"
-                )
-                last_v = f"x{index}"
-                last_a = f"a{index}"
-            filter_parts.append(f"[{last_v}]null[outv];")
-            filter_parts.append(f"[{last_a}]anull[outa]")
-        else:
-            concat_v = "".join(f"[v{i}]" for i in range(len(active_clips)))
-            concat_a = "".join(f"[{i}:a]" for i in range(len(active_clips)))
-            filter_parts.append(
-                f"{concat_v}concat=n={len(active_clips)}:v=1:a=0[outv];"
+        muted = set()
+        for track in muted_tracks or []:
+            try:
+                muted.add(int(track))
+            except (TypeError, ValueError):
+                continue
+
+        converted: List[Dict[str, Any]] = []
+        cursor_ms = 0
+        previous_start_ms = 0
+        previous_duration_ms = 0
+        for clip in clips:
+            try:
+                track = int(clip.get("track_index", 0) or 0)
+            except (TypeError, ValueError):
+                track = 0
+            if track in muted:
+                continue
+            try:
+                speed = float(clip.get("speed", 1.0) or 1.0)
+            except (TypeError, ValueError):
+                speed = 1.0
+            if speed <= 0:
+                speed = 1.0
+            in_ms = max(
+                0, int(round(float(clip.get("start_sec") or 0) * 1000))
             )
-            filter_parts.append(
-                f"{concat_a}concat=n={len(active_clips)}:v=0:a=1[outa]"
+            duration_sec = clip.get("duration_sec")
+            if duration_sec is None:
+                duration_sec = float(
+                    get_media_info(clip.get("path", "")).get("duration") or 0
+                )
+            src_ms = max(0, int(round(float(duration_sec or 0) * 1000)))
+
+            item = dict(clip)
+            item.setdefault("id", f"clip_{len(converted)}")
+            item["in_point_ms"] = in_ms
+            if src_ms > 0:
+                item["out_point_ms"] = in_ms + src_ms
+                item["duration_ms"] = int(round(src_ms / speed))
+            else:
+                item.pop("out_point_ms", None)
+                item.pop("duration_ms", None)
+
+            if converted and transitions:
+                index = len(converted) - 1
+                if index < len(transitions):
+                    overlap = int(transitions[index].get("duration_ms", 0) or 0)
+                    overlap = max(0, min(overlap, previous_duration_ms))
+                    cursor_ms = max(previous_start_ms, cursor_ms - overlap)
+            item["start_ms"] = cursor_ms
+            previous_start_ms = cursor_ms
+            previous_duration_ms = item.get("duration_ms", 0)
+            cursor_ms += previous_duration_ms
+            converted.append(item)
+
+        synth_transitions = []
+        for index in range(len(converted) - 1):
+            if not transitions or index >= len(transitions):
+                break
+            transition = transitions[index]
+            synth_transitions.append(
+                {
+                    "from_id": converted[index]["id"],
+                    "to_id": converted[index + 1]["id"],
+                    "kind": transition.get("kind", "crossfade"),
+                    "duration_ms": int(transition.get("duration_ms", 0) or 0),
+                }
             )
 
-        cmd.extend(["-filter_complex", "".join(filter_parts)])
-        cmd.extend([
-            "-map", "[outv]", "-map", "[outa]",
-            "-r", str(fps),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k",
-            str(output_path)
-        ])
+        usable, _warnings = normalize_clips(
+            converted, transitions=synth_transitions or None
+        )
+        if not usable:
+            raise ValueError(
+                "No active clips to export (all tracks may be muted)"
+            )
+        ffprobe_bin = resolve_binary("ffprobe") or "ffprobe"
+        audio_clips = {
+            clip.id: has_audio(clip.path, ffprobe_bin) for clip in usable
+        }
+        cmd, _duration = build_sequence_command(
+            usable,
+            output_path,
+            fps=fps,
+            resolution=resolution,
+            ffmpeg_bin=self.ffmpeg_bin,
+            ffprobe_bin=ffprobe_bin,
+            audio_clips=audio_clips,
+        )
         return cmd
 
     # ------------------------------------------------------------------

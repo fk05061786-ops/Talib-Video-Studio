@@ -67,18 +67,26 @@ class TestFFmpegExporter(unittest.TestCase):
         self.assertIn("2.000", cmd)
 
     def test_build_concat_command_muted(self):
-        # Implementation of build_concat_command logic in mock for testing
-        def mock_build_concat(clips, muted_tracks):
-            active = [c for c in clips if c.get("track_index") not in (muted_tracks or [])]
-            return [str(c["path"]) for c in active]
+        # Real FFmpegExporter.build_concat_command (delegates to the
+        # sequence pipeline); previously this tested a local mock copy.
+        import tempfile
 
-        clips = [
-            {"path": Path("/a.mp4"), "track_index": 0},
-            {"path": Path("/b.mp4"), "track_index": 1}
-        ]
-        cmd = mock_build_concat(clips, muted_tracks=[1])
-        self.assertIn(str(Path("/a.mp4")), cmd)
-        self.assertNotIn(str(Path("/b.mp4")), cmd)
+        from src.utils.ffmpeg import FFmpegExporter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a.mp4"
+            b = Path(tmp) / "b.mp4"
+            a.touch()
+            b.touch()
+            clips = [
+                {"path": a, "track_index": 0, "duration_sec": 1.0},
+                {"path": b, "track_index": 1, "duration_sec": 1.0},
+            ]
+            cmd = FFmpegExporter("ffmpeg").build_concat_command(
+                clips, Path(tmp) / "out.mp4", muted_tracks=[1]
+            )
+            self.assertIn(str(a), cmd)
+            self.assertNotIn(str(b), cmd)
 
 if __name__ == "__main__":
     unittest.main()
