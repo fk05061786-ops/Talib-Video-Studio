@@ -1089,3 +1089,41 @@ status-version + resolution-order unit tests se covered hai; fresh
 machine par clean install (nayi venv mein `requirements-dev.txt`) end-
 to-end nahi chalayi; code-signing/icon ab bhi nahi hai (spec mein
 pehle se aise hi tha).
+
+## Bundled-only FFmpeg + duplicate zoom unification — DONE
+
+**Item 1 (bundled-only, PATH ke baghair):** packaging item ka unverified
+hissa close kiya. Asli EXE ko stripped PATH
+(`C:\Windows\System32;C:\Windows`, koi `FFMPEG_PATH`/`FFPROBE_PATH`)
+ke saath launch kiya — status bar `FFmpeg: 9.1 | ffprobe: 9.1` (bundled
+se), ranged export (2167–4200ms) **"Timeline export completed
+successfully. Elapsed 0:01."** (`shots\bo_03_after_export.png`), output
+bundled ffprobe se verify: **1920x1080 h264 + aac, duration 2.033333s**
+(exact ranged length). EXE clean band. Unit test add:
+`test_packaging.test_resolve_bundled_exe_wins_over_path` (bundled .exe
+PATH wale .exe par jeet-ta hai; khaali PATH par bhi bundled resolve;
+kuch na ho to None).
+
+**Item 2 (audit code-debt: duplicate zoom):** `viewport.zoom_around`
+(prod mein dead, sirf apna test use karta tha) aur
+`timeline_ops.zoom_around` (UI wala) do alag anchored-zoom
+implementations thein. Unification: `viewport.zoom_around` ab scale +
+clamp math `timeline_ops.zoom_around` ko delegate karta hai (single
+source of truth), `ViewportState` pixel-scroll adaptation barkaraar —
+public signature aur existing test expectations unchanged. 2 naye
+tests (non-zero scroll anchor retention, minimum-zoom clamp).
+
+- Tests: targeted (viewport+interaction+packaging+startup integration)
+  49 OK; **full suite unittest Ran 637 OK (skipped=16); pytest 621
+  passed, 16 skipped** — zero regressions, 628 baseline se upar.
+- **Asli EXE par verify kiya:** Item 1 ka bundled-only export (upar).
+  Item 2 UI-zoom ko chhedta hi nahi (timeline UI pehle se
+  `timeline_ops` use karta tha) — is liye EXE rebuild dobara nahi kiya;
+  dist EXE packaging-build (17:45) hi is commit ka bhi binary hai.
+
+**Unverified:** lamba (poori timeline) bundled-only export drive nahi
+kiya — 2s ranged export se resolution path proven hai; `viewport`
+invalid zoom_level (<0.01) states par clamp semantics pehle se
+thoda alag ho sakta hai (delegate ke clamped-current ki wajah se) —
+valid states par behavior identical hai, koi caller invalid state
+bhejta nahi.

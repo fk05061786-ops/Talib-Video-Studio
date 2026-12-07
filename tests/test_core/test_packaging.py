@@ -78,6 +78,34 @@ class TestBinaryResolution(unittest.TestCase):
                 str(bundled),
             )
 
+    def test_resolve_bundled_exe_wins_over_path(self):
+        # Bundled-only behaviour: the bundled ffmpeg.exe must win over a
+        # different ffmpeg.exe found on PATH, and with an empty PATH the
+        # bundled copy alone must still resolve (no system reliance).
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "bundle"
+            (root / "bin").mkdir(parents=True)
+            bundled = executable(root / "bin" / "ffmpeg.exe")
+            path_dir = Path(directory) / "pathbin"
+            path_dir.mkdir()
+            executable(path_dir / "ffmpeg.exe")
+            with patch.dict(os.environ):
+                os.environ.pop("FFMPEG_PATH", None)
+                os.environ.pop("FFPROBE_PATH", None)
+                self.assertEqual(
+                    resolve_binary("ffmpeg", base_dir=root, path_env=str(path_dir)),
+                    str(bundled),
+                )
+                self.assertEqual(
+                    resolve_binary("ffmpeg", base_dir=root, path_env=""),
+                    str(bundled),
+                )
+                self.assertIsNone(
+                    resolve_binary("ffmpeg", base_dir=path_dir / "empty", path_env="")
+                )
+
     def test_invalid_kind(self):
         self.assertIsNone(resolve_binary("not_a_tool"))
 
