@@ -1045,6 +1045,29 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("Shortcut failed (see log)", 5000)
 
     def _shortcut_play_pause(self) -> None:
+        # A5: Space used to toggle only the Source Monitor's QMediaPlayer.
+        # Its positionChanged advanced the timeline playhead through
+        # set_playhead(emit=False), so no preview seek was ever issued
+        # and the Program Monitor picture froze while the timecode
+        # ran. The Play button works because it routes to the
+        # PreviewEngine while the preview surface is active. Route
+        # Space down that same path (one clock) whenever the engine
+        # is playing or owns the surface; a playing source monitor
+        # keeps its own toggle, and with no timeline preview active
+        # Space still plays the source monitor as before.
+        engine = self._preview_engine
+        if engine is not None and engine.is_playing:
+            engine.pause()
+            return
+        if self._monitor_panel is not None and self._monitor_panel.is_playing():
+            self._monitor_panel.play_pause()
+            return
+        player = self._video_player
+        if player is not None and player.is_preview_active():
+            if self._monitor_panel is not None:
+                self._monitor_panel.pause_all()
+            player.toggle_play()
+            return
         if self._monitor_panel is not None:
             self._monitor_panel.play_pause()
 

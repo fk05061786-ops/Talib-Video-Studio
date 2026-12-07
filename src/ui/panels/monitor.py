@@ -398,6 +398,24 @@ class MonitorPanel(BasePanel):
         """Public toggle used by keyboard shortcuts."""
         self._toggle_play()
 
+    def is_playing(self) -> bool:
+        """Return whether the active monitor's media player is playing."""
+        player = self.active_player()
+        if player is None:
+            return False
+        state = (
+            player.playbackState()
+            if hasattr(player, "playbackState")
+            else player.state()
+        )
+        return state == QMediaPlayer.PlayingState
+
+    def pause_all(self) -> None:
+        """Pause both monitors (used when another clock takes over playback)."""
+        for player in (self._source_player, self._program_player):
+            if player is not None:
+                player.pause()
+
     def previous_frame(self) -> None:
         """Step one frame backward."""
         self.step_frame(-1)

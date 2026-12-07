@@ -377,3 +377,45 @@ exactly as before.
   pixels composite to near-black — alpha handling itself is covered by
   `test_preview_command` chroma-matches-export tests, not by this
   clip), and text styles beyond the default centred preset.
+
+## A5 — Space play/pause drives the PreviewEngine (picture no longer freezes) — DONE
+
+**Root cause:** two clocks. Space (`_shortcut_play_pause`) toggled only
+the Source Monitor's QMediaPlayer (`MonitorPanel.play_pause`); its
+`positionChanged` advanced the timeline via `set_playhead(emit=False)`,
+so `playhead_moved` never fired, `_sync_program_preview`/engine seeks
+were never issued, and the Program Monitor frame stayed frozen while
+timecodes ran (the A3 "Unverified" note). The Play button works
+because `VideoPlayerWidget._toggle_play` routes to
+`PreviewEngine.play()/pause()` whenever the preview surface is active.
+
+**Fix (minimal, Space routed onto the Play-button path):**
+- `VideoPlayerWidget.toggle_play()` public wrapper + `is_preview_active()`
+  (`src/ui/player.py`); Play button handler unchanged.
+- `MonitorPanel.is_playing()` + `pause_all()` (`src/ui/panels/monitor.py`).
+- `MainWindow._shortcut_play_pause`: engine playing → `engine.pause()`;
+  source monitor playing → its own toggle (unchanged); preview surface
+  active → pause source players, then `video_player.toggle_play()` (the
+  exact Play-button path, one clock); otherwise source fallback as before.
+- Tests: `tests/test_ui/test_space_play_routing.py` (5: engine start,
+  engine pause, source-playing precedence, no-preview fallback,
+  toggle_play delegation). Full suite: **576 tests OK (skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE, scratch moving-pattern clip
+`a5verify\a5_moving.mp4` testsrc2 1280x720/20s in scratch project copy,
+real keyboard, screenshots `shots\a5x_05..10_*.png`): ruler seek →
+baseline `00:00:05:01`; Space play `05:03` (+1.6 s) → `05:11` (+3.2 s);
+Program Monitor crop pixel diff baseline→play1 MAD~8 diff_frac 0.0667,
+play1→play2 MAD~7 / 0.0627 (picture moves with the timecode — not
+frozen); Space pause `05:11` held across two samples 1.2 s apart,
+pixel diff MAD 0 / diff_frac 0.0; Space resume `05:15`, diff MAD~6 /
+0.0549. EXE closed cleanly, no new error/faulthandler entries.
+
+**Unverified:** frame cadence — measured advance was only ~2 frames in
+the first 1.6 s sample and ~8 in the next (engine start-up + slow
+per-frame delivery on this 720p clip). That is the same engine path
+the Play button has always used and is unchanged by A5; playback
+smoothness (and 4K seek latency) is B2's scope. Source-monitor-only
+Space playback (no timeline preview active, fallback path) picture
+movement in the source dock was not re-verified on the EXE in this
+item (routing covered by unit test).

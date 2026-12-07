@@ -227,6 +227,18 @@ class VideoPlayerWidget(QWidget):
         self.set_preview_active(False)
         self._preview_widget.clear()
 
+    def is_preview_active(self) -> bool:
+        """Return whether the timeline preview engine owns the video surface."""
+        return bool(self._preview_active)
+
+    def toggle_play(self) -> None:
+        """Toggle playback on the active surface (preview engine or media player).
+
+        This is the exact handler behind the Play button; keyboard
+        shortcuts route here so Space and the button share one clock.
+        """
+        self._toggle_play()
+
     def seek_to(self, position_ms: int) -> None:
         """Seek the program monitor without echoing back to the timeline."""
         position = max(0, int(position_ms))
