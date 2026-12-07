@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
+from src.ui.colors import PALETTE, expand
 from src.ui.panels.base_panel import BasePanel
 from src.core.timeline import TimelineItem as CoreItem, TimelineTrack as CoreTrack
 from src.core.timecode import format_timecode
@@ -195,9 +196,14 @@ class VisualClipItem(QGraphicsItem):
         self.update()
 
     def paint(self, painter: QPainter, option, widget) -> None:
-        color = QColor("#4a90e2") if self.isSelected() else QColor("#2c3e50")
+        if self.isSelected():
+            color = QColor(PALETTE["selected"])
+        elif self.is_audio:
+            color = QColor(PALETTE["track-audio"])
+        else:
+            color = QColor(PALETTE["track-video"])
         painter.setBrush(QBrush(color))
-        painter.setPen(QPen(QColor("#34495e"), 1))
+        painter.setPen(QPen(color.lighter(125), 1))
         painter.drawRoundedRect(self.boundingRect(), 4, 4)
 
         hidden = self.panel is not None and self.panel.is_track_hidden(
@@ -220,17 +226,17 @@ class VisualClipItem(QGraphicsItem):
                     QRectF(crop_x, crop_y, crop_w, crop_h),
                 )
         elif not self.is_audio:
-            painter.setPen(QPen(QColor("#3d5a75"), 1))
+            painter.setPen(QPen(QColor(PALETTE["track-video"]).lighter(140), 1))
             painter.drawLine(4, 32, max(4, self.w - 4), 32)
 
         if self.is_audio and self.waveform:
             buckets = min(len(self.waveform), max(8, int(self.w) // 2))
             peaks = resample_peaks(self.waveform, buckets)
-            painter.setPen(QPen(QColor("#9ad1ff"), 1))
+            painter.setPen(QPen(QColor(PALETTE["track-audio"]).lighter(230), 1))
             for x, top, bottom in peaks_to_bars(peaks, self.w - 8, self.h - 22):
                 painter.drawLine(4 + x, 18 + top, 4 + x, 18 + bottom)
         elif self.is_audio:
-            painter.setPen(QPen(QColor("#7f9bb3"), 1))
+            painter.setPen(QPen(QColor(PALETTE["track-audio"]).lighter(185), 1))
             painter.drawLine(4, 18 + self.h / 2, 4 + self.w - 8, 18 + self.h / 2)
 
         if self.transition_in_ms > 0:
@@ -246,7 +252,7 @@ class VisualClipItem(QGraphicsItem):
             )
 
         if self.isSelected():
-            painter.setPen(QPen(QColor("#dceafc"), 2))
+            painter.setPen(QPen(QColor(PALETTE["selected"]).lighter(175), 2))
             painter.drawLine(3, 4, 3, int(self.h) - 4)
             painter.drawLine(int(self.w) - 3, 4, int(self.w) - 3, int(self.h) - 4)
 
@@ -353,7 +359,7 @@ class PlayheadItem(QGraphicsLineItem):
 
     def __init__(self, scene_height: float):
         super().__init__(0, 0, 0, scene_height)
-        self.setPen(QPen(QColor("#e74c3c"), 2))
+        self.setPen(QPen(QColor(PALETTE["danger"]), 2))
         self.setZValue(100)
 
 
@@ -370,7 +376,7 @@ class TimelineView(QGraphicsView):
         """Draw the time ruler band and the empty-state hint overlay."""
         super().drawForeground(painter, rect)
         if not self._panel.clip_count():
-            painter.setPen(QColor("#6f7a86"))
+            painter.setPen(QColor(PALETTE["text-secondary"]))
             painter.drawText(
                 self.viewport().rect(),
                 Qt.AlignCenter,
@@ -382,13 +388,13 @@ class TimelineView(QGraphicsView):
         """Draw the time ruler across the top band of the scene."""
         painter.fillRect(
             QRectF(rect.left(), 0, rect.width(), RULER_HEIGHT),
-            QColor("#141414"),
+            QColor(PALETTE["bg-dark"]),
         )
         scale = self._panel._scale()
         if scale <= 0:
             return
         right = rect.left() + rect.width()
-        painter.setPen(QPen(QColor("#3a4450"), 1))
+        painter.setPen(QPen(QColor(PALETTE["border-mid"]), 1))
         painter.drawLine(QPointF(rect.left(), RULER_HEIGHT), QPointF(right, RULER_HEIGHT))
         sec_px = 1000.0 * scale
         step = next(
@@ -400,15 +406,15 @@ class TimelineView(QGraphicsView):
         tick = first
         while tick <= last:
             x = tick * sec_px
-            painter.setPen(QPen(QColor("#3a4450"), 1))
+            painter.setPen(QPen(QColor(PALETTE["border-mid"]), 1))
             painter.drawLine(QPointF(x, RULER_HEIGHT - 8), QPointF(x, RULER_HEIGHT))
             minutes, seconds = divmod(int(tick), 60)
-            painter.setPen(QColor("#8a97a5"))
+            painter.setPen(QColor(PALETTE["text-secondary"]))
             painter.drawText(QPointF(x + 3, 12), f"{minutes}:{seconds:02d}")
             mid = tick + step / 2.0
             if mid <= last:
                 mid_x = mid * sec_px
-                painter.setPen(QPen(QColor("#2c343d"), 1))
+                painter.setPen(QPen(QColor(PALETTE["border-dark"]), 1))
                 painter.drawLine(
                     QPointF(mid_x, RULER_HEIGHT - 4), QPointF(mid_x, RULER_HEIGHT)
                 )
@@ -574,9 +580,10 @@ class TrackHeader(QFrame):
         self.setFixedWidth(TRACK_HEADER_WIDTH)
         self.setFixedHeight(TRACK_HEIGHT)
         self.setObjectName("panel-container")
+        header_bg = PALETTE["bg-light"] if track_type == "video" else PALETTE["bg-mid"]
         self.setStyleSheet(
-            f"background-color: {'#2d2d2d' if track_type == 'video' else '#252525'}; "
-            "border: 1px solid #333;"
+            f"background-color: {header_bg}; "
+            f"border: 1px solid {PALETTE['border-dark']};"
         )
 
         layout = QVBoxLayout(self)
@@ -584,7 +591,7 @@ class TrackHeader(QFrame):
 
         self.name_label = QLabel(name)
         self.name_label.setStyleSheet(
-            "font-weight: bold; font-size: 10px; color: #aaa;"
+            f"font-weight: bold; font-size: 10px; color: {PALETTE['text-secondary']};"
         )
         layout.addWidget(self.name_label)
 
@@ -696,7 +703,7 @@ class TimelinePanel(BasePanel):
 
         ctrl_bar = QFrame()
         ctrl_bar.setFixedHeight(40)
-        ctrl_bar.setStyleSheet("background-color: #1e1e1e; border-bottom: 1px solid #333;")
+        ctrl_bar.setStyleSheet(expand("background-color: var(--bg-mid); border-bottom: 1px solid var(--border-dark);"))
         ctrl_layout = QHBoxLayout(ctrl_bar)
 
         self.timecode_lbl = QLabel("00:00:00:00")
@@ -797,13 +804,13 @@ class TimelinePanel(BasePanel):
         ctrl_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ctrl_scroll.setWidget(ctrl_bar)
         ctrl_scroll.setStyleSheet(
-            "background-color: #1e1e1e; border-bottom: 1px solid #333;"
+            expand("background-color: var(--bg-mid); border-bottom: 1px solid var(--border-dark);")
         )
         self.layout.addWidget(ctrl_scroll)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background-color: #0a0a0a; border: none;")
+        scroll.setStyleSheet(expand("background-color: var(--bg-dark); border: none;"))
 
         container = QWidget()
         container_layout = QHBoxLayout(container)
@@ -823,7 +830,7 @@ class TimelinePanel(BasePanel):
         container_layout.addLayout(self.headers_vbox)
 
         self.scene = QGraphicsScene()
-        self.scene.setBackgroundBrush(QBrush(QColor("#1a1a1a")))
+        self.scene.setBackgroundBrush(QBrush(QColor(PALETTE["bg-dark"])))
 
         self.view = TimelineView(self.scene, self)
         self.view.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -2240,7 +2247,7 @@ class TimelinePanel(BasePanel):
                 "time_ms": time_ms,
                 "label": name,
                 "duration_ms": 0,
-                "color": "#ffffff",
+                "color": PALETTE["panel-header-fg"],
                 "notes": "",
             }
         )

@@ -76,6 +76,7 @@ from src.app.startup import init_effect_registry
 from src.utils.ffmpeg import export_kwargs
 from src.utils.ffmpeg_manager import FFmpegManager
 from src.app.session import Session
+from src.ui.colors import PALETTE
 from src.ui.preview_engine import PreviewEngine
 
 logger = logging.getLogger(__name__)
@@ -584,7 +585,7 @@ class MainWindow(QMainWindow):
         )
         self._ffmpeg_status_label.setText(text)
         self._ffmpeg_status_label.setStyleSheet(
-            "color: #2ecc71;" if status.ok else "color: #e74c3c;"
+            "color: #2ecc71;" if status.ok else f"color: {PALETTE['danger']};"
         )
 
     def configure_ffmpeg(self) -> None:

@@ -25,7 +25,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from src.ui.panels.base_panel import BasePanel
 from src.core.media import get_media_info
 from src.core.timecode import format_timecode, step_position
-from src.ui.colors import expand
+from src.ui.colors import PALETTE, expand
 
 NO_TIMECODE = "--:--:--:--"
 
@@ -106,7 +106,7 @@ class MonitorPanel(BasePanel):
         # Source monitor
         self._source_frame = QFrame()
         self._source_frame.setObjectName("panel-container")
-        self._source_frame.setStyleSheet(expand("background-color: var(--bg-dark); border: 2px solid #4a90e2;"))
+        self._source_frame.setStyleSheet(expand("background-color: var(--bg-dark); border: 2px solid var(--accent-blue);"))
         source_layout = QVBoxLayout(self._source_frame)
         source_layout.setContentsMargins(4, 4, 4, 4)
         self._source_label = QLabel("Source Monitor")
@@ -122,7 +122,7 @@ class MonitorPanel(BasePanel):
         # Program monitor
         self._program_frame = QFrame()
         self._program_frame.setObjectName("panel-container")
-        self._program_frame.setStyleSheet(expand("background-color: var(--bg-dark); border: 2px solid #333;"))
+        self._program_frame.setStyleSheet(expand("background-color: var(--bg-dark); border: 2px solid var(--border-dark);"))
         program_layout = QVBoxLayout(self._program_frame)
         program_layout.setContentsMargins(4, 4, 4, 4)
         self._program_label = QLabel("Program Monitor")
@@ -178,7 +178,7 @@ class MonitorPanel(BasePanel):
             "QSlider::handle:horizontal { width: 16px; height: 16px; "
             "background-color: var(--accent-blue); border: 2px solid var(--bg-mid); "
             "margin: -6px 0; border-radius: 50%; } "
-            "QSlider::handle:horizontal:hover { background-color: #5d9cec; }"))
+            "QSlider::handle:horizontal:hover { background-color: var(--accent-blue); }"))
         controls_layout.addWidget(self._scrubber)
 
         # Trim controls
@@ -230,7 +230,7 @@ class MonitorPanel(BasePanel):
         """Create a timecode overlay as a child of a video widget."""
         overlay = QLabel(video_widget)
         overlay.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        overlay.setStyleSheet(expand("color: #e0e0e0; background-color: rgba(0, 0, 0, 140); "
+        overlay.setStyleSheet(expand("color: var(--text-primary); background-color: rgba(0, 0, 0, 140); "
             "font-family: 'Courier New', monospace; font-size: 10px; padding: 2px;"))
         overlay.setText(f"{title}\n{NO_TIMECODE}")
         overlay.setGeometry(4, 4, max(0, video_widget.width() - 8), 56)
@@ -309,7 +309,7 @@ class MonitorPanel(BasePanel):
             (self._source_frame, which == "source"),
             (self._program_frame, which == "program"),
         ):
-            border = "#4a90e2" if is_active else "#333"
+            border = PALETTE["accent-blue"] if is_active else PALETTE["border-dark"]
             frame.setStyleSheet(expand(f"background-color: var(--bg-dark); border: 2px solid {border};"))
 
         if active is not None:

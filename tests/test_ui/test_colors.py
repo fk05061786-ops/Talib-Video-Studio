@@ -52,6 +52,23 @@ class TestColorExpansion(unittest.TestCase):
         self.assertIn(PALETTE["accent-blue"], expanded)
         self.assertIn(PALETTE["bg-dark"], expanded)
 
+    def test_inline_hex_swept_to_palette(self):
+        # THEME_PLAN.md phase 3: inline hex in panels/main window now
+        # comes from PALETTE tokens (two semantic literals remain:
+        # ffmpeg-ok green #2ecc71 and marker amber #f0c674).
+        files = (
+            "src/ui/main_window.py",
+            "src/ui/panels/monitor.py",
+            "src/ui/panels/timeline.py",
+            "src/ui/panels/workspace.py",
+        )
+        old_hexes = ("#4a90e2", "#e74c3c", "#909090", "#2c3e50", "#34495e")
+        for rel in files:
+            source = (ROOT / rel).read_text(encoding="utf-8")
+            for token in old_hexes:
+                self.assertNotIn(token, source, f"{rel} still has {token}")
+            self.assertIn("PALETTE", source, rel)
+
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:
             source = (ROOT / rel).read_text(encoding="utf-8")

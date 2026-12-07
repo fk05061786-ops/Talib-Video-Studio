@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from src.core.grading import is_valid_cube_lut, normalize_grade
 from src.ui.panels.base_panel import BasePanel
+from src.ui.colors import PALETTE
 
 
 EFFECT_TARGETS: Dict[str, str] = {
@@ -76,7 +77,7 @@ class EffectsPanel(BasePanel):
             "are not rendered."
         )
         note.setWordWrap(True)
-        note.setStyleSheet("color: #909090; font-size: 11px;")
+        note.setStyleSheet(f"color: {PALETTE['text-secondary']}; font-size: 11px;")
         layout.addWidget(note)
 
     def connect_signals(self) -> None:
@@ -128,7 +129,7 @@ class PropertiesPanel(BasePanel):
         form = QVBoxLayout(frame)
         self._path = QLabel("")
         self._path.setWordWrap(True)
-        self._path.setStyleSheet("color: #909090; font-size: 11px;")
+        self._path.setStyleSheet(f"color: {PALETTE['text-secondary']}; font-size: 11px;")
         form.addWidget(self._path)
         self._info = QLabel("")
         self._info.setWordWrap(True)
