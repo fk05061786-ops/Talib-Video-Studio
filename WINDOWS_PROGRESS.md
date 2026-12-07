@@ -967,3 +967,36 @@ Light theme chahiye to alag item hoga: dusri palette + View-menu toggle
 
 **Unverified:** light theme (by design deferred); dark theme ke
 contrast/phone-size variants — desktop 1920x1080 par verified hai.
+
+## THEME VR — final visual review polish (spin/combo arrows) — DONE
+
+Rebuilt EXE par poori GUI review ki (main window, media bin, monitor,
+timeline V1/A1 + selected clip, dialogs, export/color controls).
+Hierarchy/contrast/borders/spacing overall consistent mili. **Ek clear
+defect mila aur fix kiya:** `QSpinBox`/`QDoubleSpinBox` ke up/down
+arrows aur `QComboBox` dropdown arrow stylesheet active hone par
+glyph-less khaali boxes render hote the (FPS/From/To spinboxes,
+timeline zoom, preset/resolution combos).
+
+- Root cause: Qt stylesheet custom rules arrow image disable kar deti
+  hain aur default glyph nahi aata. Fix: `src/ui/assets/spin_up.png`/
+  `spin_down.png` (12x12, text-primary rang) + theme.qss mein
+  `QSpinBox/QDoubleSpinBox::up/down-arrow` aur `QComboBox::down-arrow`
+  ke `image: url(__SPIN_UP__/__SPIN_DOWN__)` rules; `src/main.py`
+  load par placeholders ko bundle-absolute paths se replace karta hai.
+  Packaging: spec datas + `packaging.validate_build_inputs` mein dono
+  PNGs add.
+- Tests: `test_spin_arrow_assets_wired` (qss placeholders/rules, assets
+  exist, main.py wiring) + packaging counts 5->7 update; targeted 19 OK;
+  **full suite 621 OK (skipped=16)** (620 baseline + 1 naya).
+- **Asli EXE par verify kiya:** rebuilt EXE (17:20); screenshots
+  `shots\vr2_01_project.png`, crops `shots\vr2_crop_export.png`
+  (combo chevrons + FPS/From/To triangles) aur `shots\vr2_crop_zoom.png`
+  (zoom spinbox triangles) — arrows ab visible hain. EXE clean band.
+
+**Unverified:** Media Bin Details thumbnail well khaali dikhta hai —
+ye theme defect nahi, R4 se deferred pre-existing thumbnail-path bug
+hai (`_get_thumbnail_path` file generate hi nahi karta), alag future
+item; Configure FFmpeg dialog ki light title bar Windows OS chrome
+hai (custom frameless titlebar scope se bahar); chhoti screens par
+theme check nahi kiya.

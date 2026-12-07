@@ -85,13 +85,15 @@ class TestBinaryResolution(unittest.TestCase):
 class TestBuildHelpers(unittest.TestCase):
     def test_validate_inputs_detects_missing(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(len(validate_build_inputs(directory)), 5)
+            self.assertEqual(len(validate_build_inputs(directory)), 7)
 
     def test_validate_inputs_complete(self):
         required = (
             "talib_video_studio.spec",
             "src/main.py",
             "src/ui/theme.qss",
+            "src/ui/assets/spin_up.png",
+            "src/ui/assets/spin_down.png",
             ".env.hub",
             "requirements.txt",
         )

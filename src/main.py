@@ -248,7 +248,17 @@ def main() -> None:
     app = QApplication(sys.argv)
     theme_path = bundle_dir() / "src" / "ui" / "theme.qss"
     if theme_path.is_file():
-        app.setStyleSheet(expand(theme_path.read_text(encoding="utf-8")))
+        sheet = expand(theme_path.read_text(encoding="utf-8"))
+        # Arrow glyphs are PNGs (QSS-only arrows win no glyph under a
+        # stylesheet); substitute absolute bundle paths for url().
+        sheet = sheet.replace(
+            "__SPIN_UP__",
+            (theme_path.parent / "assets" / "spin_up.png").as_posix(),
+        ).replace(
+            "__SPIN_DOWN__",
+            (theme_path.parent / "assets" / "spin_down.png").as_posix(),
+        )
+        app.setStyleSheet(sheet)
 
     window = MainWindow(config=config, registry=registry)
     window.setWindowTitle(config["APP_NAME"])

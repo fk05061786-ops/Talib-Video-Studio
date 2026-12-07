@@ -82,6 +82,8 @@ def validate_build_inputs(root: str | Path) -> List[str]:
         "talib_video_studio.spec",
         "src/main.py",
         "src/ui/theme.qss",
+        "src/ui/assets/spin_up.png",
+        "src/ui/assets/spin_down.png",
         ".env.hub",
         "requirements.txt",
     )

@@ -52,6 +52,23 @@ class TestColorExpansion(unittest.TestCase):
         self.assertIn(PALETTE["accent-blue"], expanded)
         self.assertIn(PALETTE["bg-dark"], expanded)
 
+    def test_spin_arrow_assets_wired(self):
+        # Visual review (VR): stylesheet-active spin/combo arrows have
+        # no glyph without an image; qss references PNG placeholders
+        # that src/main.py substitutes with bundle-absolute paths.
+        qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
+        self.assertIn("url(__SPIN_UP__)", qss)
+        self.assertIn("url(__SPIN_DOWN__)", qss)
+        self.assertIn("QSpinBox::up-arrow", qss)
+        self.assertIn("QComboBox::down-arrow", qss)
+        for name in ("spin_up.png", "spin_down.png"):
+            asset = ROOT / "src" / "ui" / "assets" / name
+            self.assertTrue(asset.is_file(), name)
+            self.assertGreater(asset.stat().st_size, 0, name)
+        main_src = (ROOT / "src" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("spin_up.png", main_src)
+        self.assertIn("__SPIN_DOWN__", main_src)
+
     def test_inline_hex_swept_to_palette(self):
         # THEME_PLAN.md phase 3: inline hex in panels/main window now
         # comes from PALETTE tokens (two semantic literals remain:

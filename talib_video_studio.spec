@@ -16,6 +16,8 @@ ROOT = Path(SPECPATH)
 datas = [
     (str(ROOT / ".env.hub"), "."),
     (str(ROOT / "src" / "ui" / "theme.qss"), "src/ui"),
+    (str(ROOT / "src" / "ui" / "assets" / "spin_up.png"), "src/ui/assets"),
+    (str(ROOT / "src" / "ui" / "assets" / "spin_down.png"), "src/ui/assets"),
 ]
 for _binary in ("ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe"):
     _path = ROOT / "bin" / _binary
