@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import json
+from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Dict, Any
 
@@ -21,7 +22,17 @@ from src.utils.packaging import resolve_binary
 from src.core.ffmpeg_runner import no_window_creationflags
 from src.core.media_cache import MediaAssetCache
 
-_thumbnail_pixmaps: Dict[tuple, QPixmap] = {}
+# Bounded LRU of generated thumbnail pixmaps (oldest evicted first).
+_THUMBNAIL_CACHE_MAX = 64
+_thumbnail_pixmaps: "OrderedDict[tuple, QPixmap]" = OrderedDict()
+
+
+def _remember_thumbnail(key: tuple, pixmap: "QPixmap") -> None:
+    """Store a thumbnail pixmap, evicting least-recently-used entries."""
+    _thumbnail_pixmaps[key] = pixmap
+    _thumbnail_pixmaps.move_to_end(key)
+    while len(_thumbnail_pixmaps) > _THUMBNAIL_CACHE_MAX:
+        _thumbnail_pixmaps.popitem(last=False)
 
 
 def get_media_info(path: str | Path) -> Dict[str, Any]:
@@ -120,6 +131,7 @@ def get_clip_thumbnail(path: str | Path, width: int = 160, height: int = 90) -> 
     key = (str(path), int(width), int(height))
     cached = _thumbnail_pixmaps.get(key)
     if cached is not None and not cached.isNull():
+        _thumbnail_pixmaps.move_to_end(key)
         return cached
     fallback = QPixmap(max(1, width), max(1, height))
     # QPixmap.fill() takes a color, not a QImage.Format (the old
@@ -135,7 +147,7 @@ def get_clip_thumbnail(path: str | Path, width: int = 160, height: int = 90) -> 
                     max(1, width), max(1, height),
                     Qt.KeepAspectRatio, Qt.SmoothTransformation,
                 )
-                _thumbnail_pixmaps[key] = result
+                _remember_thumbnail(key, result)
                 return result
     except Exception:
         pass

@@ -6,13 +6,15 @@ functionality. Uses Premiere Pro-inspired dark theme.
 
 from __future__ import annotations
 
+import logging
 import os
+from collections import OrderedDict
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtCore import Qt, Signal, QUrl, QObject, QRunnable, QThreadPool
 from PySide6.QtCore import QMimeData
-from PySide6.QtGui import QDrag
+from PySide6.QtGui import QDrag, QPixmap
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -27,8 +29,46 @@ from PySide6.QtWidgets import (
 
 from src.ui.panels.base_panel import BasePanel
 from src.app.project import MediaClip
-from src.core.media import get_clip_thumbnail
+from src.core.media_cache import MediaAssetCache
 from src.ui.colors import expand
+
+logger = logging.getLogger(__name__)
+
+# Details-well thumbnails are generated at 2x and scaled down by the label.
+_THUMB_WIDTH = 320
+_THUMB_HEIGHT = 180
+_THUMB_CACHE_MAX = 64
+
+
+class _ThumbnailSignals(QObject):
+    """Signals emitted by a background Media Bin thumbnail worker."""
+
+    ready = Signal(str, object)
+
+
+class _ThumbnailWorker(QRunnable):
+    """Generate one clip thumbnail off the GUI thread.
+
+    Returns filesystem paths only; ``QPixmap`` objects are created in the
+    GUI thread when the result is applied (same pattern as the timeline
+    asset workers).
+    """
+
+    def __init__(self, cache: MediaAssetCache, path: str, signals: _ThumbnailSignals) -> None:
+        super().__init__()
+        self._cache = cache
+        self._path = path
+        self._signals = signals
+
+    def run(self) -> None:
+        try:
+            result = self._cache.thumbnails(
+                self._path, count=1, width=_THUMB_WIDTH, height=_THUMB_HEIGHT
+            )
+        except Exception:
+            logger.exception("Media Bin thumbnail generation failed for %s", self._path)
+            result = []
+        self._signals.ready.emit(self._path, list(result))
 
 
 class MediaBinPanel(BasePanel):
@@ -45,7 +85,15 @@ class MediaBinPanel(BasePanel):
         super().__init__(parent)
         self._clips: List[MediaClip] = []
         self._selected_clip: Optional[MediaClip] = None
-        self._thumbnail_cache: Dict[str, Path] = {}
+        # Bounded LRU of generated thumbnail paths keyed by source path;
+        # None means "generation already failed/empty, don't requeue".
+        self._thumb_cache: OrderedDict[str, Optional[Path]] = OrderedDict()
+        self._thumb_pending: set[str] = set()
+        self._asset_cache = MediaAssetCache()
+        self._thumb_pool = QThreadPool(self)
+        self._thumb_pool.setMaxThreadCount(2)
+        self._thumb_signals = _ThumbnailSignals(self)
+        self._thumb_signals.ready.connect(self._on_thumbnail_ready)
 
     def setup_ui(self) -> None:
         """Build the media bin UI with dark theme styling.
@@ -155,6 +203,7 @@ class MediaBinPanel(BasePanel):
         if not clip:
             self._detail_name.setText("Select a clip to view details")
             self._detail_info.setText("")
+            self._detail_thumbnail.setPixmap(QPixmap())
             self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
             return
 
@@ -166,24 +215,56 @@ class MediaBinPanel(BasePanel):
             f"Size: {clip.size / (1024*1024):.2f} MB"
         )
 
-        # Load thumbnail if available
-        thumbnail_path = self._get_thumbnail_path(clip)
-        if thumbnail_path and thumbnail_path.exists():
-            self._detail_thumbnail.setPixmap(
-                get_clip_thumbnail(str(thumbnail_path), self._detail_thumbnail.width(), self._detail_thumbnail.height())
-            )
-        else:
-            self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
+        # Thumbnail: reused from cache, or generated off the GUI thread
+        # and applied by _on_thumbnail_ready when the worker finishes.
+        self._detail_thumbnail.setPixmap(QPixmap())
+        self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
+        self._request_thumbnail(clip)
 
-    def _get_thumbnail_path(self, clip: MediaClip) -> Optional[Path]:
-        """Return cached thumbnail path or generate if needed.
-        """
-        if clip.id in self._thumbnail_cache:
-            return self._thumbnail_cache[clip.id]
+    def _store_thumb_cache(self, key: str, value: Optional[Path]) -> None:
+        """Store a thumbnail result in the bounded LRU cache."""
+        self._thumb_cache[key] = value
+        self._thumb_cache.move_to_end(key)
+        while len(self._thumb_cache) > _THUMB_CACHE_MAX:
+            self._thumb_cache.popitem(last=False)
 
-        # Generate thumbnail path
-        thumbnail_dir = Path("assets/thumbnails")
-        thumbnail_dir.mkdir(parents=True, exist_ok=True)
-        thumbnail_path = thumbnail_dir / f"{clip.id}.jpg"
-        self._thumbnail_cache[clip.id] = thumbnail_path
-        return thumbnail_path
+    def _request_thumbnail(self, clip: MediaClip) -> None:
+        """Show the cached thumbnail for *clip*, or queue its generation."""
+        key = str(clip.path)
+        if key in self._thumb_cache:
+            self._thumb_cache.move_to_end(key)
+            cached = self._thumb_cache[key]
+            if cached is not None:
+                self._apply_thumbnail(cached)
+            return
+        if key in self._thumb_pending:
+            return
+        if not Path(key).is_file():
+            self._store_thumb_cache(key, None)
+            return
+        self._thumb_pending.add(key)
+        self._thumb_pool.start(
+            _ThumbnailWorker(self._asset_cache, key, self._thumb_signals)
+        )
+
+    def _apply_thumbnail(self, path: Path) -> None:
+        """Apply a generated thumbnail file to the Details well."""
+        pixmap = QPixmap(str(path))
+        if pixmap.isNull():
+            return
+        scaled = pixmap.scaled(
+            max(1, self._detail_thumbnail.width()),
+            max(1, self._detail_thumbnail.height()),
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation,
+        )
+        self._detail_thumbnail.setPixmap(scaled)
+
+    def _on_thumbnail_ready(self, key: str, paths: object) -> None:
+        """Receive a worker result; cache it and show it if still relevant."""
+        self._thumb_pending.discard(key)
+        result = Path(paths[0]) if paths else None  # type: ignore[index]
+        self._store_thumb_cache(key, result)
+        selected = self._selected_clip
+        if result is not None and selected is not None and str(selected.path) == key:
+            self._apply_thumbnail(result)

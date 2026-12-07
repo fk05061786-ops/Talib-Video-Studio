@@ -968,6 +968,50 @@ Light theme chahiye to alag item hoga: dusri palette + View-menu toggle
 **Unverified:** light theme (by design deferred); dark theme ke
 contrast/phone-size variants — desktop 1920x1080 par verified hai.
 
+## Media Bin thumbnail + cache stability — DONE
+
+**Root cause (thumbnail):** `MediaBinPanel._get_thumbnail_path` sirf
+`assets/thumbnails/{clip.id}.jpg` path banata tha — file generate
+kabhi hoti hi nahi thi — aur `_update_details` ka `exists()` gate
+`get_clip_thumbnail` ko asli `clip.path` ke saath kabhi call hi nahi
+karta tha. Details well hamesha khaali rehta tha (R4/VR mein noted).
+
+**Fix (minimal, APIs unchanged):**
+- `media_bin.py`: buggy path-gate hata diya. Ab selection par
+  `_ThumbnailWorker` (QRunnable, timeline `_AssetWorker` pattern)
+  `MediaAssetCache.thumbnails(path, count=1, 320x180)` background
+  thread mein generate karta hai; `QPixmap` GUI thread mein banta hai
+  aur Details well mein lagta hai. Results path-keyed bounded LRU
+  (64) mein cache hote hain; missing/failed files `None` cache hote
+  hain taaki dobara queue na hun; purani clip ki pixmap nayi selection
+  par clear hoti hai.
+- `media.py`: `_thumbnail_pixmaps` unbounded dict -> OrderedDict LRU
+  (cap 64, `_remember_thumbnail` eviction).
+- `timeline.py`: `_waveform_cache` (cap 128) aur
+  `_thumbnail_pixmaps` (cap 32) OrderedDict LRU via `_bounded_store`;
+  cache hits `move_to_end` se refresh hote hain.
+- `media_cache.py`: disk cache prune — `prune()` thumbs/waveforms ko
+  defaults 256 dirs / 512 files par cap karta hai (sabse purane pehle
+  delete, entries regenerable hain); successful generation ke baad
+  auto-prune.
+
+- Tests: `tests/test_ui/test_media_bin_thumbnail.py` (5: async
+  generation+display real ffmpeg clip par, missing-file no-loop,
+  media/media-bin/timeline cache bounds) +
+  `tests/test_core/test_media_cache_prune.py` (2);
+  targeted 9 OK; **full suite 628 OK (skipped=16)** — 621 baseline se
+  upar, zero regressions.
+- **Asli EXE par verify kiya:** rebuilt EXE (17:33); scratch project
+  khola, Media Bin mein `colors6s.mp4` select kiya — Details well mein
+  asal thumbnail dikha (mid-frame yellow segment)
+  `shots\mb_crop_details.png` + `shots\mb_01_bin_selected.png`.
+  EXE clean band (poll 0).
+
+**Unverified:** badi/multi-clip bins par worker queue timing (sirf
+ek clip driven); disk-prune ka real cache par asar (unit test fake
+tree par); waveform generation timeline mein pehle se async thi —
+dispatch behavior change nahi kiya, sirf memory bound lagaya.
+
 ## THEME VR — final visual review polish (spin/combo arrows) — DONE
 
 Rebuilt EXE par poori GUI review ki (main window, media bin, monitor,

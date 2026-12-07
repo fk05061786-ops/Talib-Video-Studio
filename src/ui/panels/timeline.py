@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -99,6 +100,10 @@ MAX_ZOOM = 10.0
 EDGE_ZONE_PX = 8
 MIN_CLIP_WIDTH_PX = 6
 
+# In-memory asset cache bounds (LRU eviction in _bounded_store).
+_WAVEFORM_CACHE_MAX = 128
+_THUMBNAIL_CACHE_MAX = 32
+
 logger = logging.getLogger(__name__)
 
 
@@ -142,6 +147,14 @@ class _AssetWorker(QRunnable):
             logger.exception("Timeline asset generation failed for %s", self._key)
             result = []
         self._signals.ready.emit(self._key, self._kind, result, self._epoch)
+
+
+def _bounded_store(cache: "OrderedDict[str, Any]", key: str, value: Any, max_size: int) -> None:
+    """Store ``value`` in an LRU dict, evicting oldest entries past ``max_size``."""
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > max_size:
+        cache.popitem(last=False)
 
 
 # ------------------------------------------------------------------
@@ -658,7 +671,7 @@ class TimelinePanel(BasePanel):
         self._fps = 30.0
         self._hidden_tracks: set[int] = set()
         self._asset_cache = MediaAssetCache()
-        self._thumbnail_pixmaps: Dict[str, List[QPixmap]] = {}
+        self._thumbnail_pixmaps: OrderedDict[str, List[QPixmap]] = OrderedDict()
         self._zoom = 1.0
         self._ms_to_px = 0.1
         self._clips: List[VisualClipItem] = []
@@ -682,7 +695,7 @@ class TimelinePanel(BasePanel):
         self._batching = False
         self._retired_items: List[VisualClipItem] = []
         self._retire_scheduled = False
-        self._waveform_cache: Dict[str, List[float]] = {}
+        self._waveform_cache: OrderedDict[str, List[float]] = OrderedDict()
         self._asset_pending: set[str] = set()
         self._asset_epoch = 0
         super().__init__(parent)
@@ -1016,6 +1029,7 @@ class TimelinePanel(BasePanel):
             else self._thumbnail_pixmaps
         )
         if key in cache:
+            cache.move_to_end(key)
             self._apply_item_asset(item, kind, cache[key])
             return
         pending_key = f"{kind}:{key}"
@@ -1057,11 +1071,16 @@ class TimelinePanel(BasePanel):
         if epoch != self._asset_epoch:
             return
         if kind == "waveform":
-            self._waveform_cache[key] = list(result)
+            _bounded_store(
+                self._waveform_cache, key, list(result), _WAVEFORM_CACHE_MAX
+            )
         else:
-            self._thumbnail_pixmaps[key] = [
-                QPixmap(str(file)) for file in result
-            ]
+            _bounded_store(
+                self._thumbnail_pixmaps,
+                key,
+                [QPixmap(str(file)) for file in result],
+                _THUMBNAIL_CACHE_MAX,
+            )
         for item in list(self._clips):
             try:
                 request = self._asset_request(item)
