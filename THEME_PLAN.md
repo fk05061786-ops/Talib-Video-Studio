@@ -1,5 +1,14 @@
 # Theme Plan (D) — Premiere jaisi theme, sirf plan (code abhi nahi)
 
+## Status (implementation ke baad)
+- **P1 DONE** (`9f82812`): colors.py Premiere palette + naye tokens.
+- **P2 DONE** (`0563da8`): theme.qss token-driven, `expand()` se load.
+- **P3 DONE** (`8a7094e` + docs `c8b3c59`): inline hex sweep to tokens.
+- **P4 DEFERRED**: light theme plan mein optional/baad-ke-liye tha; dark theme
+  complete hai, light theme + switcher alag future item hoga (session
+  `"theme"` key wiring ready hai uske liye).
+- **P5 DONE (no-op)**: font pehle se `Segoe UI` first tha theme.qss mein.
+
 ## Aaj ki haalat (verified)
 - Dark theme pehle se hai: `src/ui/theme.qss` `src/main.py:248-250` mein load hota hai.
 - `src/ui/colors.py` mein `PALETTE` tokens + `expand()` hai; kuch panels (export/monitor/media_bin)

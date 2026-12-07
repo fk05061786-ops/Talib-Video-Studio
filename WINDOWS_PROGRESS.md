@@ -950,3 +950,20 @@ commit pehle chal gaya tha — ye section usi ka docs-fix hai.)
 **Unverified:** P4 light theme plan mein optional tha — is order mein
 Premiere jaisi *dark* theme hi mangi gayi thi, is liye light theme
 defer ki (plan doc mein note). P5 font Segoe UI pehle se qss mein hai.
+
+## THEME P4/P5 — light theme deferred, font verified — CLOSED
+
+THEME_PLAN.md ke mutaabiq: **P4 (light theme + switcher) plan mein
+optional/baad-ke-liye tha**, is liye defer kiya — dark Premiere theme
+P1–P3 mein complete hai (suite **620 OK (skipped=16)**, asli EXE
+screenshots `shots\tp3_02_project.png`/`tp3_03_clip_selected.png`).
+**P5 DONE (no-op):** `theme.qss` mein font pehle se
+`"Segoe UI", "Roboto", "DejaVu Sans"` hai (verify kiya, koi change nahi).
+Light theme chahiye to alag item hoga: dusri palette + View-menu toggle
++ session `"theme"` key wiring (key `session.py` mein pehle se hai).
+
+**Asli EXE par verify kiya:** P1–P3 ke builds/screenshots is se pehle
+(wahi EXE abhi dist mein hai, 17:00 build; P4/P5 mein koi code nahi badla).
+
+**Unverified:** light theme (by design deferred); dark theme ke
+contrast/phone-size variants — desktop 1920x1080 par verified hai.
