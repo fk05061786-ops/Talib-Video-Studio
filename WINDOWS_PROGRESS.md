@@ -882,3 +882,23 @@ cleanup uska fix nahi hai; `assets/thumbnails/` ab ignore hai taaki
 mutabik runtime files future mein status ganda na karein.)
 
 
+
+## THEME P1 — Premiere palette values in colors.py — DONE
+
+THEME_PLAN.md phase 1: src/ui/colors.py PALETTE Premiere-like values
+(bg-dark #1f1f1f, bg-mid #232323, bg-light #2a2a2a, border-dark #3a3a3a,
+text-primary #e6e6e6, text-secondary #9a9a9a, accent-blue #2680eb) plus
+new tokens danger #e05a4e, track-video #2d4a68, track-audio #20503c,
+selected #2680eb. Timecode colours unchanged. Root cause nahi — plan
+step hai; expand() users (export/monitor/media_bin panels) ko naye
+values automatically mil gaye, baaqi surfaces P2 (theme.qss) aur
+P3 (inline hex sweep) mein aayenge.
+
+- Tests: 	ests/test_ui/test_colors.py +1 (palette tokens lock);
+  targeted 4 OK; **full suite 618 OK (skipped=16)**.
+- **Asli EXE par verify kiya:** rebuilt EXE (16:50), project open
+  screenshot shots\tp1_02_project.png — sliders/panel surfaces naye
+  accent/palette mein, layout/readability theek, EXE clean band (poll 0).
+
+**Unverified:** theme.qss abhi bhi hardcoded hex hai (P2), inline hex
+baaqi hai (P3) — is liye toolbar/timeline paint colours purane hain.

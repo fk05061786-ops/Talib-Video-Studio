@@ -26,6 +26,18 @@ class TestColorExpansion(unittest.TestCase):
         self.assertIn(PALETTE["bg-light"], result)
         self.assertIn(PALETTE["text-primary"], result)
 
+    def test_premiere_palette_tokens(self):
+        # THEME_PLAN.md phase 1: Premiere-like dark values + new tokens.
+        self.assertEqual(PALETTE["accent-blue"], "#2680eb")
+        self.assertEqual(PALETTE["bg-dark"], "#1f1f1f")
+        self.assertEqual(PALETTE["bg-mid"], "#232323")
+        self.assertEqual(PALETTE["border-dark"], "#3a3a3a")
+        self.assertEqual(PALETTE["text-primary"], "#e6e6e6")
+        self.assertEqual(PALETTE["text-secondary"], "#9a9a9a")
+        self.assertEqual(PALETTE["danger"], "#e05a4e")
+        for name in ("track-video", "track-audio", "selected"):
+            self.assertIn(name, PALETTE)
+
     def test_expand_leaves_unknown_tokens_untouched(self):
         self.assertEqual(expand("var(--nope)"), "var(--nope)")
 

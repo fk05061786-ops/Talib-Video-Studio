@@ -7,17 +7,22 @@ references are expanded to literal colors before a sheet is applied.
 from __future__ import annotations
 
 PALETTE = {
-    "bg-dark": "#141414",
-    "bg-mid": "#1e1e1e",
-    "bg-light": "#252525",
-    "border-dark": "#333333",
+    # Premiere Pro-like dark NLE palette (THEME_PLAN.md phase 1).
+    "bg-dark": "#1f1f1f",
+    "bg-mid": "#232323",
+    "bg-light": "#2a2a2a",
+    "border-dark": "#3a3a3a",
     "border-mid": "#3d3d3d",
-    "text-primary": "#e0e0e0",
-    "text-secondary": "#a0a0a0",
+    "text-primary": "#e6e6e6",
+    "text-secondary": "#9a9a9a",
     "panel-header-fg": "#ffffff",
     "timecode-bg": "#101810",
     "timecode-fg": "#5ce65c",
-    "accent-blue": "#4a90e2",
+    "accent-blue": "#2680eb",
+    "danger": "#e05a4e",
+    "track-video": "#2d4a68",
+    "track-audio": "#20503c",
+    "selected": "#2680eb",
 }
 
 
