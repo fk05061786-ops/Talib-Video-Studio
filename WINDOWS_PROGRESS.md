@@ -925,3 +925,28 @@ comment mein list): separator #101010, scrollbar thumb #4a4a4a, hover
 
 **Unverified:** inline setStyleSheet hex baaqi hai panels mein (P3);
 light theme optional hai (P4, plan mein baad ke liye).
+
+## THEME P3 — inline hex sweep to palette tokens — DONE
+
+THEME_PLAN.md phase 3: panels/main_window ke inline hex palette tokens
+par aaye. `timeline.py`: clip paint fills ab `track-video`/`track-audio`/
+`selected` tokens hain (borders/waveform unke `lighter()` shades),
+playhead `danger`, ruler/track-header/ctrl/scroll surfaces `bg-*`/
+`border-*`/`text-secondary` tokens. `monitor.py`: frame borders,
+scrubber hover, overlay text tokens. `workspace.py`: #909090 ->
+`text-secondary`. `main_window.py`: FFmpeg error colour `danger`.
+Sirf 2 semantic literals intentionally bache: FFmpeg-ok green
+#2ecc71 aur marker amber #f0c674 (qss status colours ki tarah).
+(Note: docs append script quoting ki wajah se fail hua tha aur code
+commit pehle chal gaya tha — ye section usi ka docs-fix hai.)
+
+- Tests: `tests/test_ui/test_colors.py` +1 (`test_inline_hex_swept_to_palette`);
+  targeted colors+wiring 23 OK; **full suite 620 OK (skipped=16)**.
+- **Asli EXE par verify kiya:** rebuilt EXE (17:00);
+  `shots\tp3_02_project.png` (V1 blue clip, A1 green clip+waveform) aur
+  `shots\tp3_03_clip_selected.png` (selected clip #2680eb bright blue).
+  EXE clean band (poll 0).
+
+**Unverified:** P4 light theme plan mein optional tha — is order mein
+Premiere jaisi *dark* theme hi mangi gayi thi, is liye light theme
+defer ki (plan doc mein note). P5 font Segoe UI pehle se qss mein hai.
