@@ -68,8 +68,16 @@ class TestExportCancelStatus(unittest.TestCase):
         self.assertEqual(
             self.panel._progress_label.text(), "Export Status: complete"
         )
-        info.assert_called_once()
+        # The complete notice is deliberately non-modal so it cannot
+        # swallow a main-window quit request (close responsiveness).
+        info.assert_not_called()
         crit.assert_not_called()
+        box = self.panel._export_complete_box
+        self.assertIsNotNone(box)
+        self.assertEqual(box.windowTitle(), "Export Complete")
+        self.assertFalse(box.isModal())
+        self.assertTrue(box.isVisible())
+        box.close()
 
 
 class _FakeRenderer:

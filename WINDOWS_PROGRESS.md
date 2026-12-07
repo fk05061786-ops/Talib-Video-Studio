@@ -1207,3 +1207,42 @@ window-title check ke saath open retry logic).
   pattern pehle kai items mein kaam kar chuka hai).
 - Settings fps 60 ke bawajood output 30fps tee preset `youtube_1080p`
   hai — preset behavior, bundled-resolution se unrelated.
+
+## Close responsiveness fix (4K export close hang) — DONE
+
+**Investigation:** 4K bundled session mein EXE X/WM_CLOSE par respond
+nahi karta tha. Repro (bo5) mein window list mein modal **Export
+Complete dialog** mila — `QMessageBox.information` (export_panel
+`_on_export_finished`) exec loop mein tha, is liye main-window close
+events modality se block ho rahe the. Koi thread/cleanup hang nahi
+tha: cleanup waits bounded hain (export 10s, timeline 2s, engine
+waits) aur error log mein close path ka koi traceback nahi.
+
+**Fix (minimal, safe):**
+- Export Complete dialog ab **non-modal** hai (`QMessageBox` instance,
+  `setModal(False)` + `show()`, reference `_export_complete_box` par
+  rakha taaki GC na ho; `finished` par clear). Export Failed dialog
+  modal hi raha (error attention ke liye).
+- `MainWindow.closeEvent` pehle `_dismiss_visible_dialogs()` call
+  karta hai (visible top-level `QDialog`s close) — quit request kisi
+  bhi khule dialog ke peeche nahi fasta.
+
+**Tests:** naya `tests/test_ui/test_close_dialog_dismiss.py` (3:
+dialog dismissed, closeEvent accepts + dismisses, noop) +
+`test_export_cancel_status` success test naye non-modal behavior par
+update. Targeted 26 OK; **full suite unittest Ran 646 OK
+(skipped=16); pytest 630 passed, 16 skipped** — zero regressions.
+
+**Asli EXE par verify kiya:** rebuilt bundled EXE (18:46). Pehle
+modal build par bo5 flow mein X ke baad 120s tak alive (dialog open
+`screenshots\bo5_02_alive_10s.png`). Fix ke baad bo8 flow: 4K export
+ke baad non-modal Export Complete box dikha
+(`shots\bo8_01_export_done.png`, "Elapsed 0:44"), main X click par
+**2.1s mein clean exit rc=0**. Control (bina export) bo7 bhi 2.1s.
+
+**Unverified:** ek attempt-2 driver run mein (fix ke baad) X ke baad
+process 30s+ alive raha phir khud exit ho gaya (koi taskkill nahi) —
+us run ka exact delay cause (cleanup waits load ke neeche stack hona
+vs click timing) reproduce nahi hua; bo7/bo8 measured runs dono 2.1s
+hain. Export Failed modal dialog ke saath X behavior intentionally
+modal rakha hai (quit se pehle OK chahiye) — note hai.

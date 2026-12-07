@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QDockWidget,
     QFileDialog,
+    QDialog,
     QMessageBox,
     QToolBar,
     QWidgetAction,
@@ -1720,12 +1721,33 @@ class MainWindow(QMainWindow):
             return True
         return bool(self.save_project())
 
+    def _dismiss_visible_dialogs(self) -> int:
+        """Close visible top-level dialogs (e.g. Export Complete).
+
+        A modal informational dialog otherwise swallows the user's
+        quit request: clicking the main window's X (or WM_CLOSE)
+        appears to do nothing until the dialog is acknowledged.
+        Dismissing them first makes quit work from any state.
+        Returns the number of dialogs closed.
+        """
+        closed = 0
+        for widget in QApplication.topLevelWidgets():
+            if (
+                widget is not self
+                and isinstance(widget, QDialog)
+                and widget.isVisible()
+            ):
+                widget.close()
+                closed += 1
+        return closed
+
     def closeEvent(self, event) -> None:
         """Handle window close event.
 
         Stops any active export thread and notifies the main loop
         that cleanup is complete.
         """
+        self._dismiss_visible_dialogs()
         if self._dirty and not self._confirm_close():
             event.ignore()
             return

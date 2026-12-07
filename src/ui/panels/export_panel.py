@@ -97,6 +97,7 @@ class ExportPanel(BasePanel):
         self._current_settings: Dict[str, Any] = {}
         self._lut_path: Optional[str] = None
         self._is_exporting = False
+        self._export_complete_box: Optional[QMessageBox] = None
         self._applying_settings = False
         self._ffmpeg_manager: Optional[FFmpegManager] = None
         self._sequence_provider: Optional[Any] = None
@@ -811,11 +812,20 @@ class ExportPanel(BasePanel):
         self.export_completed.emit(success, message)
         if success:
             self._open_folder_btn.setVisible(True)
-            QMessageBox.information(
-                self,
-                "Export Complete",
-                f"{message}\n\nOutput: {self._output_label.text()}",
+            # Non-modal on purpose: a modal info box swallows main-window
+            # close requests, leaving the app apparently unresponsive to
+            # quit until OK is clicked. A modeless complete notice keeps
+            # quit working; the failure dialog below stays modal.
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Information)
+            box.setWindowTitle("Export Complete")
+            box.setText(f"{message}\n\nOutput: {self._output_label.text()}")
+            box.setModal(False)
+            box.finished.connect(
+                lambda *_args: setattr(self, "_export_complete_box", None)
             )
+            self._export_complete_box = box
+            box.show()
         elif cancelled:
             self._error_details.setVisible(False)
         else:
