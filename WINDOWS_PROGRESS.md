@@ -778,4 +778,41 @@ consistent. Koi code change nahi, is liye suite state R1-commit par hi
 **Unverified:** playback smoothness/fps cadence (A5 note, ab bhi open —
 B2/R2 dono ka scope nahi tha); half/quarter preview modes ka timing.
 
+## R3 — C3 standard .cube LUT check — DONE (1D rejection bug found and fixed)
+
+**Check:** C3 mein sirf generated size-2 swap LUT drive hua tha. Is baar
+standard-size `LUT_3D_SIZE 16` cube (4096 entries, R-fastest, R<->B swap,
+scratch `r3verify\standard16_swap.cube`) direct FFmpeg + app dono se test
+kiya: red pixel -> **(0,0,253)** blue — ordering sahi hai.
+
+**Bug mila (1D LUTs):** `is_valid_cube_lut` `LUT_1D_SIZE` bhi accept karta
+tha, lekin is FFmpeg build ka `lut3d` 1D cube reject karta hai
+("3D LUT is empty", render fail) — matlab 1D `.cube` import karne par app
+use accept karke preview/export tod deta. Dono 1D formats (triple-column
+aur single-column) empirical test mein fail hue.
+
+**Fix (minimal):**
+- `grading.is_valid_cube_lut`: sirf `LUT_3D_SIZE` accept (docstring update).
+- `workspace.ColorPanel` warning text: "(missing LUT_3D_SIZE)".
+
+**Tests:** `test_1d_cube_rejected` (pehle FAIL — 1D accept hota tha),
+`test_standard_size_cube_validates`, `test_render_with_standard_16_lut_
+swaps_channels` (real render red->blue). Targeted 11 OK; **full suite 615
+OK (skipped=16)** — suite ke baad sirf warning-text ka 1-word change aaya,
+`test_lut_panel` uske baad dobara 3 OK.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch `r3verify\r3_lut16.tvs`,
+red clip, originals untouched):
+- 1D cube import try -> "Invalid LUT" warning dialog, LUT apply nahi hua
+  (`shots\r3x_01_1d_import_attempt.png` — naya text "missing LUT_3D_SIZE").
+- Standard-16 cube import -> label `standard16_swap.cube`, preview turant
+  **blue** (`shots\r3x_03_preview_blue16.png`); Export Video completed
+  (`shots\r3x_05_close_state.png` dialog), output `exe_lut16.mp4` 2.0s,
+  centre pixel **(0,0,252)** blue — export mein bhi apply hua.
+
+**Unverified:** real-world badi `.cube` files (size 32/33 film LUTs — is
+baar size-16 generated standard cube drive hua, size-2 se bada standard
+format); per-clip LUT UI (ab bhi project-global); saved absolute
+`lut_path` portability; half/quarter preview modes.
+
 

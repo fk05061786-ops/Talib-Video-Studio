@@ -35,6 +35,19 @@ DOMAIN_MAX 1.0 1.0 1.0
 """
 
 
+def _standard_swap_cube(path, size=16):
+    """Write a standard-size 3D swap LUT (R<->B), R-fastest ordering."""
+    lines = ['TITLE "standard swap"', f"LUT_3D_SIZE {size}",
+             "DOMAIN_MIN 0.0 0.0 0.0", "DOMAIN_MAX 1.0 1.0 1.0"]
+    denom = size - 1
+    for b in range(size):
+        for g in range(size):
+            for r in range(size):
+                lines.append(f"{b/denom:.6f} {g/denom:.6f} {r/denom:.6f}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 class TestLutFilterBuilding(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -55,6 +68,23 @@ class TestLutFilterBuilding(unittest.TestCase):
         self.assertEqual(build_lut_filter(None), "")
         self.assertEqual(build_lut_filter(""), "")
         self.assertEqual(build_lut_filter(str(self.cube) + ".missing"), "")
+
+    def test_1d_cube_rejected(self):
+        # FFmpeg lut3d rejects 1D cubes ("3D LUT is empty"), so the app
+        # must not accept LUT_1D_SIZE files at import time.
+        one_d = Path(self._tmp.name) / "gamma1d.cube"
+        one_d.write_text(
+            'TITLE gamma\nLUT_1D_SIZE 16\n' + "\n".join(
+                f"{(i/15) ** 0.5:.6f} {(i/15) ** 0.5:.6f} {(i/15) ** 0.5:.6f}"
+                for i in range(16)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(is_valid_cube_lut(str(one_d)))
+
+    def test_standard_size_cube_validates(self):
+        cube = _standard_swap_cube(Path(self._tmp.name) / "std16.cube", 16)
+        self.assertTrue(is_valid_cube_lut(str(cube)))
 
     def test_cube_validation(self):
         self.assertTrue(is_valid_cube_lut(str(self.cube)))
@@ -125,6 +155,18 @@ class TestLutRender(unittest.TestCase):
         ok, message = self.renderer.render(
             self._clips(), target, fps=10, resolution="160x120",
             defaults={"lut_path": str(self.cube)},
+        )
+        self.assertTrue(ok, message)
+        red, green, blue = self._frame_pixel(target)
+        self.assertGreater(blue, 150)
+        self.assertLess(red, 80)
+
+    def test_render_with_standard_16_lut_swaps_channels(self):
+        cube = _standard_swap_cube(self.root / "std16.cube", 16)
+        target = self.root / "with_std16.mp4"
+        ok, message = self.renderer.render(
+            self._clips(), target, fps=10, resolution="160x120",
+            defaults={"lut_path": str(cube)},
         )
         self.assertTrue(ok, message)
         red, green, blue = self._frame_pixel(target)

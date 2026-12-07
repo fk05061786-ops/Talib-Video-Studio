@@ -141,8 +141,10 @@ def build_lut_filter(path: Any = None) -> str:
 def is_valid_cube_lut(path: Any) -> bool:
     """Return True when ``path`` looks like a usable ``.cube`` LUT.
 
-    Checks the file exists and declares a 1D/3D LUT size of at least
-    2 near the top of the file.
+    Checks the file exists and declares a 3D LUT size of at least
+    2 near the top of the file. 1D cubes are rejected: FFmpeg's
+    ``lut3d`` filter refuses them ("3D LUT is empty"), so accepting
+    one here would only break the render later.
     """
     if not path:
         return False
@@ -153,7 +155,7 @@ def is_valid_cube_lut(path: Any) -> bool:
         return False
     for line in head.splitlines():
         token = line.strip().upper()
-        if token.startswith("LUT_3D_SIZE") or token.startswith("LUT_1D_SIZE"):
+        if token.startswith("LUT_3D_SIZE"):
             parts = token.split()
             try:
                 return len(parts) >= 2 and int(parts[1]) >= 2

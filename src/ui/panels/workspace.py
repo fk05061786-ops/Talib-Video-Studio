@@ -307,7 +307,7 @@ class ColorPanel(BasePanel):
                 self,
                 "Invalid LUT",
                 "This file is not a valid .cube LUT "
-                "(missing LUT_3D_SIZE/LUT_1D_SIZE).",
+                "(missing LUT_3D_SIZE).",
             )
 
     def _clear_lut(self) -> None:
