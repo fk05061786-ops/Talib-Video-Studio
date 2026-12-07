@@ -302,5 +302,18 @@ exactly as before.
   toolbar now always get the normalized proxy, so old projects without a
   `proxy` key (or with partial sub-keys) get defaults instead of leaking
   the previous session's values. Full suite with this diff: **568 tests
-  OK (skipped=16)**. This follow-up is **unverified on EXE** (no EXE
-  rebuild / real-mouse check done for it).
+  OK (skipped=16)**.
+- **A2-verify (real rebuilt EXE, HEAD `9f64935`, real mouse):** fresh EXE
+  rebuild (`scratch\talib_qa\a2verify_build.log`). Opened a project with
+  proxy `enabled=true, scale=0.29, 640x360` — panel + toolbar showed
+  checked/29%/640x360 (`a2v_03_proxy_opened.png`). In the same session
+  opened an old project with no `proxy` key — panel showed defaults
+  unchecked/50%/960x540, toolbar unchecked, no leak from the previous
+  project (`a2v_04_old_opened.png`). In that old project set proxy via
+  the GUI (checkbox on, size 640x360, scale 29% — `a2v_06_set_in_gui.png`),
+  Save Project — file on disk `proxy={enabled: true, scale: 0.29,
+  resolution: 640x360}`; closed EXE cleanly, relaunched, reopened —
+  checked/29%/640x360 back in panel + toolbar (`a2v_09_reopened.png`).
+  Proxy regression tests: 7 OK. Status: **A2-verify DONE** (this
+  follow-up is now verified on EXE; earlier "unverified on EXE" note
+  superseded).
