@@ -636,4 +636,60 @@ text style; the global-vs-per-clip interaction when *both* are set
 (per-clip wins for its clip, global elsewhere) is unit-tested, not
 driven on the EXE; audio-clip titles intentionally not offered.
 
+## C3 — LUT import (.cube) + lut3d in preview & export — DONE
+
+**Root cause:** no LUT support existed at all — no `.cube` handling,
+no `lut3d` filter anywhere in the grade chain.
+
+**Minimal fix:**
+- `src/core/grading.py`: `build_lut_filter(path)` — emits
+  `lut3d=<path>` with doubled-backslash escapes (lut3d parses its
+  file argument through two levels; a Windows drive colon must arrive
+  as `\\:` — verified empirically against real FFmpeg 9.1, single
+  `\\:` and quoted forms both fail); missing file -> no filter
+  (render proceeds instead of failing). `is_valid_cube_lut(path)` —
+  file exists + `LUT_3D_SIZE`/`LUT_1D_SIZE` >= 2 near the top.
+- Wired after the grade filter in all three chains: sequence export
+  (`sequence_renderer._clip_video_filters`, `SequenceClip.lut_path`,
+  `normalize_clips` clip-key > defaults), preview
+  (`preview_timeline` clip `lut_path` + revision defaults so the
+  preview cache invalidates on LUT change; `preview_command`
+  appends `lut3d`), and the single-file exporter
+  (`utils/ffmpeg.FFmpegExporter`, `lut_path` in `_EXPORT_KEYS`).
+- UI: **Color tab** gets `LUT (.cube):` label + **Import LUT...** /
+  **Clear LUT** buttons (`ColorPanel`, new `lut_path_changed`
+  signal; invalid files rejected with a warning dialog). MainWindow
+  mirrors `_apply_grade`: pushes the path into export settings
+  (`lut_path` round-trips through `ExportPanel.current_settings()`
+  / guarded load, so it persists in the project and feeds preview
+  defaults via `export_kwargs`). Reset Color also clears the LUT.
+- Tests: `tests/test_core/test_lut.py` (escaping, validation, real
+  render: red clip + R<->B swap LUT -> blue output; without LUT ->
+  stays red), `tests/test_ui/test_lut_panel.py` (apply/clear/reject,
+  settings round-trip). Targeted 49 OK; **full suite 607 tests OK
+  (skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch red project
+`c3verify\c3_lut.tvs` + generated size-2 R<->B swap `.cube` in
+scratch; originals untouched):
+- Color tab -> **Import LUT...** -> native dialog, typed the cube
+  path: label shows `swap_rb.cube`, status bar "Unsaved changes",
+  and the Program Monitor preview turned **blue immediately**
+  (`shots\c3x_02_lut_imported.png`); ruler seek to 00:00:01:05 still
+  blue (`shots\c3x_03_preview_lut.png`).
+- Export tab -> **Export Video**: "Timeline export completed
+  successfully. Elapsed 0:01." (`shots\c3x_04_state.png`). Output
+  `exe_lut.mp4` 1920x1080 2.0 s; centre pixel **(0,0,252)** blue —
+  LUT applied in export too.
+- Close -> Save: saved `.tvs` contains
+  `"lut_path": "C:/.../swap_rb.cube"` — persistence verified.
+  EXE closed cleanly, no new traceback.
+
+**Unverified:** 1D LUTs and large real-world `.cube` files (only a
+generated size-2 3D swap LUT was driven); per-clip LUTs (the clip
+dict key is honoured by normalize/preview, but the UI sets one
+global LUT for the project); relative-path portability of a saved
+`lut_path` when the project moves machines (absolute path stored,
+same as other settings paths); LUT + half/quarter preview modes.
+
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.core.chroma import build_chroma_filter
-from src.core.grading import normalize_grade, build_grade_filter
+from src.core.grading import build_grade_filter, build_lut_filter, normalize_grade
 from src.core.media_probe import has_audio
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
 from src.core.transitions import transition_fade_map
@@ -53,6 +53,7 @@ class SequenceClip:
     text_style: Optional[Any] = None
     grade: Optional[Any] = None
     chroma: Optional[Any] = None
+    lut_path: Optional[str] = None
 
     @property
     def end_ms(self) -> int:
@@ -198,6 +199,7 @@ def normalize_clips(
                 text_style=text_style,
                 grade=data.get("grade", defaults.get("grade")),
                 chroma=data.get("chroma", defaults.get("chroma")),
+                lut_path=data.get("lut_path", defaults.get("lut_path")),
             )
         )
     usable.sort(key=lambda clip: (clip.track_index, clip.start_ms, clip.id))
@@ -376,6 +378,9 @@ def _clip_video_filters(
     grade_filter = build_grade_filter(normalize_grade(clip.grade))
     if grade_filter:
         filters.append(grade_filter)
+    lut_filter = build_lut_filter(clip.lut_path)
+    if lut_filter:
+        filters.append(lut_filter)
     filters.append(
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"

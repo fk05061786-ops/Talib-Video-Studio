@@ -671,6 +671,7 @@ class MainWindow(QMainWindow):
             signal.connect(self.mark_dirty)
         self._timeline_panel.track_lock_changed.connect(self.mark_dirty)
         self._color_panel.grade_changed.connect(self.mark_dirty)
+        self._color_panel.lut_path_changed.connect(self.mark_dirty)
         self._timeline_panel.clip_selected.connect(self._properties_panel.set_clip)
         self._timeline_panel.clip_trimmed.connect(
             lambda data, _start, _end: self._properties_panel.set_clip(data)
@@ -725,8 +726,14 @@ class MainWindow(QMainWindow):
             self._apply_clip_properties
         )
         self._color_panel.grade_changed.connect(self._apply_grade)
+        self._color_panel.lut_path_changed.connect(self._apply_lut_path)
         self._color_panel.set_grade(
             self._export_panel.grade_settings() if self._export_panel else {}
+        )
+        self._color_panel.set_lut_path(
+            self._export_panel.current_settings().get("lut_path")
+            if self._export_panel
+            else None
         )
 
     def _sequence_export_data(self) -> Optional[dict]:
@@ -884,6 +891,15 @@ class MainWindow(QMainWindow):
             return
         settings = self._export_panel.current_settings()
         settings["grade"] = grade
+        self._export_panel.set_export_settings(settings)
+        self._refresh_preview_after_edit()
+
+    def _apply_lut_path(self, path: str) -> None:
+        """Push the Color-panel LUT choice into the export settings."""
+        if self._export_panel is None:
+            return
+        settings = self._export_panel.current_settings()
+        settings["lut_path"] = path or None
         self._export_panel.set_export_settings(settings)
         self._refresh_preview_after_edit()
 

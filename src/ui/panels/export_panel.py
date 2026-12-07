@@ -95,6 +95,7 @@ class ExportPanel(BasePanel):
         self._exporter: Optional[FFmpegExporter] = None
         self._export_thread: Optional[ExportWorkerThread] = None
         self._current_settings: Dict[str, Any] = {}
+        self._lut_path: Optional[str] = None
         self._is_exporting = False
         self._applying_settings = False
         self._ffmpeg_manager: Optional[FFmpegManager] = None
@@ -486,6 +487,8 @@ class ExportPanel(BasePanel):
                 self._chroma_color_combo.setCurrentIndex(index)
             self._chroma_similarity_slider.setValue(int(round(chroma.similarity * 100)))
             self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
+        if "lut_path" in settings:
+            self._lut_path = settings.get("lut_path") or None
         if "proxy" in settings:
             proxy = normalize_proxy(settings.get("proxy"))
             self._proxy_enabled.setChecked(proxy.enabled)
@@ -503,6 +506,7 @@ class ExportPanel(BasePanel):
         settings["volume"] = self._volume_slider.value() / 100.0
         settings["text_style"] = self._build_text_style()
         settings["grade"] = self.grade_settings()
+        settings["lut_path"] = self._lut_path
         settings["chroma"] = self.chroma_settings()
         settings["proxy"] = self.proxy_settings()
         settings["preset"] = (

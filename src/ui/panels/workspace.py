@@ -21,9 +21,11 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QSlider,
     QFrame,
+    QFileDialog,
+    QMessageBox,
 )
 
-from src.core.grading import normalize_grade
+from src.core.grading import is_valid_cube_lut, normalize_grade
 from src.ui.panels.base_panel import BasePanel
 
 
@@ -200,6 +202,7 @@ class ColorPanel(BasePanel):
     """Color controls that feed the export grade filter chain."""
 
     grade_changed = Signal(dict)
+    lut_path_changed = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -240,6 +243,21 @@ class ColorPanel(BasePanel):
         reset = QPushButton("Reset Color")
         reset.clicked.connect(self.reset)
         layout.addWidget(reset)
+
+        # LUT import (C3): a .cube file applied via ffmpeg lut3d in
+        # both preview and export, after the grade sliders above.
+        self._lut_path: Optional[str] = None
+        layout.addWidget(QLabel("LUT (.cube):"))
+        self._lut_label = QLabel("No LUT")
+        layout.addWidget(self._lut_label)
+        lut_row = QHBoxLayout()
+        import_lut = QPushButton("Import LUT...")
+        import_lut.clicked.connect(self._import_lut)
+        clear_lut = QPushButton("Clear LUT")
+        clear_lut.clicked.connect(self._clear_lut)
+        lut_row.addWidget(import_lut, 1)
+        lut_row.addWidget(clear_lut, 1)
+        layout.addLayout(lut_row)
         layout.addStretch(1)
 
     def connect_signals(self) -> None:
@@ -256,6 +274,45 @@ class ColorPanel(BasePanel):
     def reset(self) -> None:
         self.set_grade({})
         self._emit_grade()
+        self._clear_lut()
+
+    def set_lut_path(self, path: Optional[str]) -> None:
+        """Show the active LUT without emitting (project restore sync)."""
+        self._lut_path = str(path) if path else None
+        if self._lut_path:
+            name = self._lut_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            self._lut_label.setText(name)
+        else:
+            self._lut_label.setText("No LUT")
+
+    def apply_lut_file(self, path: str) -> bool:
+        """Validate and apply a .cube file; emit when accepted."""
+        if not is_valid_cube_lut(path):
+            return False
+        self.set_lut_path(path)
+        self.lut_path_changed.emit(str(path))
+        return True
+
+    def _import_lut(self) -> None:
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "Import LUT (.cube)",
+            "",
+            "Cube LUT (*.cube);;All files (*)",
+        )
+        if not path:
+            return
+        if not self.apply_lut_file(path):
+            QMessageBox.warning(
+                self,
+                "Invalid LUT",
+                "This file is not a valid .cube LUT "
+                "(missing LUT_3D_SIZE/LUT_1D_SIZE).",
+            )
+
+    def _clear_lut(self) -> None:
+        self.set_lut_path(None)
+        self.lut_path_changed.emit("")
 
     def _emit_grade(self) -> None:
         raw = {name: slider.value() / 100.0 for name, slider in self._sliders.items()}

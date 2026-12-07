@@ -283,6 +283,9 @@ def normalize_preview_clips(
                 "chroma": _json_safe(
                     data.get("chroma", effective_defaults.get("chroma"))
                 ),
+                "lut_path": _text(
+                    data.get("lut_path", effective_defaults.get("lut_path"))
+                ),
                 "fade_in_ms": _int(data.get("fade_in_ms", 0)),
                 "fade_out_ms": _int(data.get("fade_out_ms", 0)),
                 "hidden": track in hidden,
@@ -542,6 +545,7 @@ def timeline_revision(
             "text_style": _json_safe(effective_defaults.get("text_style")),
             "grade": _json_safe(effective_defaults.get("grade")),
             "chroma": _json_safe(effective_defaults.get("chroma")),
+            "lut_path": _json_safe(effective_defaults.get("lut_path")),
         }
         if effective_defaults
         else None,

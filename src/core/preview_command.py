@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from src.core.chroma import build_chroma_filter
 from src.core.ffmpeg_runner import no_window_creationflags
-from src.core.grading import build_grade_filter, normalize_grade
+from src.core.grading import build_grade_filter, build_lut_filter, normalize_grade
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
 from src.core.transitions import transition_fade_map
 from src.core.preview_timeline import (
@@ -232,6 +232,9 @@ def _composed_clip_filters(
     grade = build_grade_filter(normalize_grade(clip.get("grade")))
     if grade:
         filters.append(grade)
+    lut = build_lut_filter(clip.get("lut_path"))
+    if lut:
+        filters.append(lut)
     filters.append(
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"

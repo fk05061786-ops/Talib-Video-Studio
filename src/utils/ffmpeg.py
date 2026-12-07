@@ -21,7 +21,12 @@ from src.core.text_styles import (
 )
 from src.core.sequence_renderer import _atempo_filters
 from src.core.transitions import xfade_offsets
-from src.core.grading import build_grade_filter, merge_grade, normalize_grade
+from src.core.grading import (
+    build_grade_filter,
+    build_lut_filter,
+    merge_grade,
+    normalize_grade,
+)
 from src.core.chroma import build_chroma_filter
 from src.core.audio_mixer import (
     build_audio_filter,
@@ -48,6 +53,7 @@ _EXPORT_KEYS = (
     "resolution", "fps", "start_sec", "duration_sec", "speed", "volume",
     "fade_in", "fade_out", "brightness", "contrast", "saturation", "opacity",
     "scale", "text_overlay", "text_style", "grade", "chroma", "audio_mix",
+    "lut_path",
     "loudnorm", "subtitle_cues", "chapter_markers", "encoder_preset",
     "video_bitrate", "audio_bitrate", "codec", "audio_codec", "crf",
     "pixel_format", "audio_only",
@@ -133,6 +139,7 @@ class FFmpegExporter:
         text_style: Optional[Any] = None,
         grade: Optional[Any] = None,
         chroma: Optional[Any] = None,
+        lut_path: Optional[Any] = None,
         audio_mix: Optional[Any] = None,
         loudnorm: bool = False,
         encoder_preset: Optional[str] = None,
@@ -219,6 +226,9 @@ class FFmpegExporter:
         grade_filter = build_grade_filter(grade_settings)
         if grade_filter:
             v_filters.append(grade_filter)
+        lut_filter = build_lut_filter(lut_path)
+        if lut_filter:
+            v_filters.append(lut_filter)
 
         if opacity < 1.0:
             v_filters.append(f"format=rgba,colorchannelmixer=aa={opacity}")
@@ -408,6 +418,7 @@ class FFmpegExporter:
         text_style: Optional[Any] = None,
         grade: Optional[Any] = None,
         chroma: Optional[Any] = None,
+        lut_path: Optional[Any] = None,
         audio_mix: Optional[Any] = None,
         loudnorm: bool = False,
         subtitle_cues: Optional[Any] = None,
@@ -454,6 +465,7 @@ class FFmpegExporter:
             text_style=text_style,
             grade=grade,
             chroma=chroma,
+            lut_path=lut_path,
             audio_mix=audio_mix,
             loudnorm=loudnorm,
             encoder_preset=encoder_preset,
