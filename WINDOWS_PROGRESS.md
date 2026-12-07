@@ -755,4 +755,27 @@ saath trim clear karne ka koi UI nahi (out<=in set karne par provider
 range ignore karta hai, lekin saved range file mein reh sakta hai jab
 tak nayi valid trim save na ho).
 
+## R2 — B2 proxy-OFF seek latency check — DONE (verify-only, no code change)
+
+**Check:** B2 ka unverified hissa — proxy OFF par rebuilt EXE ka seek
+kabhi naapa nahi gaya tha (resolve()->source unit-tested tha, EXE par
+nahi). Is baar scratch project copy `r2verify\r2_4k_proxyoff.tvs`
+(`proxy.enabled=false`, paas koi proxy file/folder hi nahi hai) asli EXE
+par kholi; toolbar "Use Proxy Media" button unpressed dikha
+(`shots\r2x_02_export_panel_proxyoff.png`).
+
+**Asli EXE par verify kiya** (ruler-click seeks, Program Monitor crop
+MAD>8 polling — B2 wala hi tareeqa): t7=1.19s, t2=2.31s, t7=0.28s,
+t4=0.27s, t9=3.30s — **worst 3.30s**, median ~1.19s
+(`shots\r2y_seek_*.png`). Ye B2 pre-fix numbers (max 3.42s, jab preview
+hamesha 4K original decode karta tha) se match karta hai — matlab OFF
+par original decode hota hai, bilkul expected. Proxy ON par B2 mein
+measured max 0.61s tha; OFF/ON ka farq ab EXE par dono taraf se naapa
+hua hai. Direct-FFmpeg reference (4K first-frame 0.80–1.55s) se bhi
+consistent. Koi code change nahi, is liye suite state R1-commit par hi
+(**612 OK, skipped=16**); targeted proxy tests dobara 3 OK.
+
+**Unverified:** playback smoothness/fps cadence (A5 note, ab bhi open —
+B2/R2 dono ka scope nahi tha); half/quarter preview modes ka timing.
+
 
