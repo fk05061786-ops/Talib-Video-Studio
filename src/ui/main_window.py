@@ -804,6 +804,26 @@ class MainWindow(QMainWindow):
             data["range_out_ms"] = range_out_ms
         return data
 
+    def _sync_trim_from_settings(self, settings: dict) -> None:
+        """Restore the program-monitor export range from saved settings.
+
+        Projects without a valid range reset the trim to (0, 0) so a
+        previous project's Set In/Set Out never leaks into this one.
+        """
+        player = self._video_player
+        if player is None or not hasattr(player, "set_trim_range"):
+            return
+        trim_in = trim_out = 0
+        try:
+            saved_in = settings.get("range_in_ms")
+            saved_out = settings.get("range_out_ms")
+            if saved_in is not None and saved_out is not None:
+                if int(saved_out) > int(saved_in) >= 0:
+                    trim_in, trim_out = int(saved_in), int(saved_out)
+        except (TypeError, ValueError):
+            pass
+        player.set_trim_range(trim_in, trim_out)
+
     def _update_timecode(self, position_ms: int) -> None:
         """Mirror the timeline playhead in the toolbar timecode display."""
         from src.core.timecode import format_timecode
@@ -1323,6 +1343,15 @@ class MainWindow(QMainWindow):
         settings = (
             self._export_panel.current_settings() if self._export_panel else {}
         )
+        # The live Set In/Set Out trim only reaches the panel settings
+        # when the export provider runs; overlay it here so a plain
+        # Set In/Set Out -> Save persists the range for reopen.
+        player = self._video_player
+        if player is not None and hasattr(player, "get_trim_range"):
+            trim_in, trim_out = player.get_trim_range()
+            if trim_out > trim_in >= 0:
+                settings["range_in_ms"] = int(trim_in)
+                settings["range_out_ms"] = int(trim_out)
         return ProjectDocument(
             name=self._project.name,
             timeline=(
@@ -1494,6 +1523,9 @@ class MainWindow(QMainWindow):
             self._export_panel.set_export_settings(settings)
         self._proxy_manager.set_settings(proxy.to_dict())
         self._use_proxies_action.setChecked(proxy.enabled)
+        # Restore the saved Set In/Set Out export range into the
+        # program monitor (reset when the project has none).
+        self._sync_trim_from_settings(document.export_settings)
 
         self._session.project_path = path
         self._session.add_recent_project(path)

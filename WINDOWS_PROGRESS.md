@@ -709,4 +709,50 @@ plus phased implementation steps, verify tareeqa, aur risks.
 tokenization, inline-hex sweep, optional light theme) — ye future item
 hai, `THEME_PLAN.md` mein steps + verify plan likha hai.
 
+## R1 — C1 reopen persistence check — DONE (bug found and fixed)
+
+C1 ka unverified hissa (Set In/Out -> Save -> reopen -> export) asli EXE
+par drive kiya to **bug mila**: trim set karke seedha Ctrl+S karne par
+saved `.tvs` mein `range_in_ms/range_out_ms` aate hi nahi the (logo
+`Trim: 2167ms–4200ms` dikh raha tha, status "Saved", lekin file mein
+dono `None`).
+
+**Root cause:** live trim panel settings mein sirf tab mirror hota tha
+jab `_sequence_export_data()` (preview refresh/export) chalta tha;
+`_build_document()` panel settings jaisi-hain-taisi save kar deta tha.
+Aur load par player trim restore hota hi nahi tha (label "No trim",
+export saved-range fallback se chalta — inconsistent UI).
+
+**Fix (minimal):**
+- `_build_document()`: save se pehle live valid trim settings par
+  overlay (provider chala ho ya na ho).
+- `VideoPlayerWidget.set_trim_range(tin, tout)`: position-independent
+  restore method.
+- `MainWindow._sync_trim_from_settings(settings)`: `_restore_document`
+  mein proxy sync ke paas call — valid saved range player mein restore,
+  warna (0,0) reset (pichle project ki range leak nahi).
+
+**Tests:** `tests/test_ui/test_c1_reopen_persistence.py` (5: save-without-
+provider regression `2167` assert pehle FAIL `None != 2167`, no-trim
+no-keys, restore set/reset/invalid). Targeted 18 OK; **full suite 612 OK
+(skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch copy
+`c1reopen\c1_reopen.tvs`, originals untouched):
+- Pre-fix EXE: Set In ~2s / Set Out ~4s -> Ctrl+S -> `.tvs` mein
+  `range_in_ms: None` (bug reproduced, `shots\rel_c1_01_trim_set.png`).
+- Fix ke baad: wahi flow -> `.tvs` mein `range_in_ms: 2167`,
+  `range_out_ms: 4200`. EXE band, reopen: label
+  `Trim: 2167ms–4200ms` restore (`shots\rel_c1_04_reopened.png`).
+- Reopen ke baad Export Video: output `exe_reopen.mp4` duration
+  **2.033 s** (4200−2167 exact), 1920x1080; frame colours 0.5s=blue /
+  1.5s=yellow / 1.95s=magenta — ranged export reopen ke baad bhi sahi.
+
+**Unverified:** trim set karne se project dirty mark nahi hota (Set
+In/Out buttons koi signal nahi bhejte) — bina save kiye EXE band karne
+par prompt nahi aayega; explicit Ctrl+S flow verified hai. Range ke
+saath trim clear karne ka koi UI nahi (out<=in set karne par provider
+range ignore karta hai, lekin saved range file mein reh sakta hai jab
+tak nayi valid trim save na ho).
+
 

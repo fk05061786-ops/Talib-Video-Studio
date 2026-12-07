@@ -322,6 +322,17 @@ class VideoPlayerWidget(QWidget):
         """
         return self._trim_in, self._trim_out
 
+    def set_trim_range(self, trim_in: int, trim_out: int) -> None:
+        """Restore saved trim points directly (project load).
+
+        Unlike :meth:`set_trim_in`/:meth:`set_trim_out` this takes both
+        points explicitly and never reads the player position, so it is
+        safe to call before any media is loaded.
+        """
+        self._trim_in = int(trim_in)
+        self._trim_out = int(trim_out)
+        self._update_trim_status()
+
     # ------------------------------------------------------------------
     # Playback control helpers
     # ------------------------------------------------------------------
