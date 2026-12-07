@@ -317,3 +317,36 @@ exactly as before.
   Proxy regression tests: 7 OK. Status: **A2-verify DONE** (this
   follow-up is now verified on EXE; earlier "unverified on EXE" note
   superseded).
+
+## A3 — Space key play/pause — DONE
+
+- **Root cause (pause jump-back):** Space toggles the monitor media
+  player, which drives the timeline playhead. Preview-engine seeks
+  issued earlier complete asynchronously and unconditionally emitted
+  `position_changed`; MainWindow applied every echo to the timeline.
+  A late seek echo behind the playhead yanked it backwards on pause
+  (real EXE, ruler-focus run: pause dropped timecode 3:01 -> 0:24 and
+  the playhead then kept crawling while the preview frame was frozen).
+  The VIDEO_CHECK "Space does not advance" report was the harness not
+  focusing the timeline (shortcuts are correctly suppressed while a
+  text field has focus); with timeline focus Space always toggled.
+- **Fix (minimal):** `MainWindow._on_engine_position` — ignore engine
+  positions behind the current playhead while the engine itself is not
+  playing. Engine-driven playback (Play button) positions are
+  authoritative and always applied; scrub/edit seeks target the current
+  playhead exactly, so they are unaffected.
+- **Tests:** `tests/test_ui/test_engine_position_guard.py` (stale echo
+  ignored, forward/equal applied, behind applies while engine playing).
+  Targeted 18 OK; full suite **571 tests OK (skipped=16)**.
+- **Asli EXE par verify kiya** (rebuilt EXE with fix, real keyboard,
+  scratch project copy): baseline `00:00:00:26` -> Space play
+  `00:00:02:28` -> Space pause `00:00:03:05` frozen across two more
+  samples 2 s apart (no jump-back) -> Space resume `00:00:05:09`
+  (`shots\a3x_tc_montage.png`).
+- **Unverified:** the preview *picture* does not continuously update
+  during Space (media-player) playback — the playhead/timecode advance
+  in real time, but no preview seeks are issued on that path
+  (`playhead_position -> set_playhead(emit=False)` chain), so the frame
+  stays at the last seek render. The Play-button (engine) path does
+  update frames. Preview-motion smoothness is left to B2, not changed
+  here.

@@ -648,10 +648,7 @@ class MainWindow(QMainWindow):
             self._preview_engine.frame_ready.connect(
                 self._video_player.show_preview_frame
             )
-        self._preview_engine.position_changed.connect(
-            self._timeline_panel.set_playhead
-        )
-        self._preview_engine.position_changed.connect(self._update_timecode)
+        self._preview_engine.position_changed.connect(self._on_engine_position)
         self._preview_engine.error.connect(
             lambda message: self.status_bar.showMessage(
                 f"Preview error: {message}", 5000
@@ -753,6 +750,29 @@ class MainWindow(QMainWindow):
         from src.core.timecode import format_timecode
 
         self._timecode_label.setText(format_timecode(position_ms))
+
+    def _on_engine_position(self, position_ms: int) -> None:
+        """Apply a preview-engine position to the timeline, ignoring stale echoes.
+
+        Seeks complete asynchronously. A seek issued earlier (for example
+        while the monitor media player is driving playback via the Space
+        shortcut) can finish after the playhead has already moved past
+        its target; applying that echo would yank the playhead backwards
+        (seen on the real EXE when pausing playback). While the engine
+        itself is playing, its positions are authoritative and always
+        applied. Scrub/edit seeks target the current playhead, so their
+        echoes are never behind it.
+        """
+        if (
+            self._preview_engine is not None
+            and not self._preview_engine.is_playing
+            and self._timeline_panel is not None
+            and int(position_ms) < self._timeline_panel.get_playhead()
+        ):
+            return
+        if self._timeline_panel is not None:
+            self._timeline_panel.set_playhead(position_ms)
+        self._update_timecode(position_ms)
 
     def _refresh_preview_after_edit(self, *args) -> None:
         """Drop stale frames and re-render the current timeline position."""
