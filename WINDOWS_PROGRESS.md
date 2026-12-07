@@ -471,3 +471,53 @@ behaviour still resolves through render presets (not separately
 re-timed here). Preview/decode hardware acceleration not touched
 (that is B2).
 
+## B2 — 4K preview seek latency + proxy workflow — DONE (proxy path fix)
+
+**Measurement (direct FFmpeg, 10 s 4K60 slice):** input-seek to first
+5 raw frames at 1080p preview size — original 4K file **0.80–1.55 s**;
+app-generated 960x540 proxy **0.20–0.22 s** (proxy generation for the
+10 s slice took 13.6 s). So the proxy file itself is ~4–7x cheaper to
+seek in.
+
+**Measurement (real EXE, ruler-click seek latency, Program Monitor
+frame-change detection):** with "Use Proxy Media" ON and the proxy
+file present, seeks took **1.11 s / 2.45 s / 0.31 s / 3.42 s** —
+i.e. the slowness from the report ("seek mein kuch second") reproduced
+and the proxy setting changed nothing.
+
+**Root cause:** preview never used proxy files at all. The export
+panel resolves clip paths through `ProxyManager.resolve()` (export
+only), but the PreviewEngine state provider
+`MainWindow._sequence_export_data()` passed timeline clip paths
+untouched, so the engine always decoded the 4K originals.
+
+**Minimal fix:** `_sequence_export_data()` now resolves each clip
+path through `self._proxy_manager.resolve(...)` (returns the source
+unchanged when proxies are disabled or the file is missing). The
+resolved path is already part of the engine cache revision
+(`timeline_revision` includes clip path), so toggling proxies
+invalidates stale frames automatically. Nothing else touched; export
+behaviour unchanged. New tests
+`tests/test_ui/test_preview_proxy_path.py` (enabled+file -> proxy,
+disabled -> source, enabled+missing -> source). Targeted 25 OK;
+**full suite 580 tests OK (skipped=16)**.
+
+**Asli EXE par verify kiya** (rebuilt EXE; scratch 4K 10 s project
+`b1verify\b2_4k10s.tvs`, original media untouched):
+- Deleted the proxy file, clicked the panel's **Generate Proxy**
+  button in the EXE: `proxies\in_4k_10s_proxy.mp4` recreated by the
+  app (3,456,203 bytes) — proxy workflow end-to-end in the real EXE.
+- Same ruler-seek measurement after the fix (proxy ON): **0.61 s /
+  0.44 s / 0.28 s / 0.42 s / 0.45 s** (max 0.61 s vs 3.42 s worst
+  before), screenshots `shots\b2y_seek_*.png`.
+- EXE closed cleanly afterwards.
+
+**Unverified:** seek latency with proxy OFF on the rebuilt EXE was
+not re-measured (code path unchanged: resolve() returns the source;
+direct-FFmpeg original-file numbers above are the reference);
+playback *smoothness* (frames/sec while playing, cf. A5 cadence
+note) was not re-measured in this item — seek latency was B2's
+stated symptom and the measured fix target; half/quarter preview
+modes were not re-timed.
+
+

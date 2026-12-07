@@ -734,8 +734,21 @@ class MainWindow(QMainWindow):
             if self._export_panel is not None
             else {}
         )
+        clips = []
+        for data in state.clips:
+            clip = dict(data)
+            # Preview must honour "Use Proxy Media" too: resolve each clip
+            # to its proxy file when enabled and present. The proxy path
+            # is part of the engine's cache revision, so toggling proxies
+            # invalidates stale frames automatically. Export already
+            # resolved proxies in the export panel; preview never did,
+            # which made 4K seeks stay slow with proxies on.
+            path = clip.get("path")
+            if path and self._proxy_manager is not None:
+                clip["path"] = str(self._proxy_manager.resolve(str(path)))
+            clips.append(clip)
         return {
-            "clips": [dict(data) for data in state.clips],
+            "clips": clips,
             "transitions": [dict(data) for data in state.transitions],
             "muted_tracks": list(state.muted_tracks),
             "solo_tracks": list(state.solo_tracks),
