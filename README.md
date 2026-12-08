@@ -61,8 +61,8 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-Expected on this machine: **669 tests ran, 0 failures, 16 skipped**
-(unittest; pytest reports the same suite as 653 passed + 16 skipped).
+Expected on this machine: **673 tests ran, 0 failures, 16 skipped**
+(unittest; pytest reports the same suite as 657 passed + 16 skipped).
 The skipped tests use POSIX shell-script fake executables and cannot run
 on Windows.
 

@@ -447,7 +447,19 @@ def build_composed_preview_command(
                 f"color=c=black:s={width}x{height}:r={rate:.6f}:d={window_sec:.3f}[base]"
             )
             current = "base"
-            for index, clip in enumerate(video):
+            # Stacking follows the UI, same as sequence_renderer export:
+            # track_index 0 is the top video row (V2) and must composite
+            # last (on top); draw bottom rows (higher track_index) first.
+            overlay_order = sorted(
+                range(len(video)),
+                key=lambda i: (
+                    -video[i]["track_index"],
+                    video[i]["start_ms"],
+                    video[i]["id"],
+                ),
+            )
+            for index in overlay_order:
+                clip = video[index]
                 fi, fo, pre_roll = clip_fades[clip["id"]]
                 filters = _composed_clip_filters(
                     clip,

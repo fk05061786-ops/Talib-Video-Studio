@@ -552,8 +552,14 @@ def build_sequence_command(
             f"color=c=black:s={width}x{height}:r={rate}:d={total_sec:.3f}[base]"
         )
         current = "base"
+        # Stacking follows the UI: track_index 0 is the TOP video row
+        # (V2), the highest index the bottom video row (V1). Draw the
+        # bottom rows first so the top row (track 0) composites last,
+        # i.e. on top. Same order as preview_command (see there).
         for step, index in enumerate(
-            idx for indexes in video_tracks.values() for idx in indexes
+            idx
+            for track in sorted(video_tracks, reverse=True)
+            for idx in video_tracks[track]
         ):
             clip = clips[index]
             label = f"v{index}"

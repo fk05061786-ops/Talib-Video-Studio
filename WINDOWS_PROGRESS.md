@@ -1611,3 +1611,65 @@ screenshot mein app dikha tha).
 (pytest requirements-dev mein hai; is item ka scope install +
 launch tha); ffmpeg ke saath source-run export bhi nahi (stripped
 PATH par ffmpeg missing hona design hai).
+
+## Stacking Fix — Multi-track render order UI ke hisaab se — DONE
+
+Verify 2 ka documented FAIL fix kiya: upar wali video row (V2)
+pehle sabse neeche render hoti thi, V1 uske upar — UI labels ke
+opposite.
+
+**Root cause (confirm karke):** timeline headers is order mein add
+hote hain — `timeline.py:838` V2 pehle, phir V1 (phir A1, A2) — is
+liye `track_index 0 = V2` (sabse upar wali row), `1 = V1`. Lekin
+`sequence_renderer.normalize_clips` (line 205) aur
+`preview_timeline.normalize_preview_clips` (line 296) clips ko
+ascending track_index mein sort karte the, aur dono overlay chains
+us list order mein draw karte the (baad wala upar) — matlab track 1
+(V1) track 0 (V2) ke upar. Isi liye Verify 2 mein arrangement A
+(colors V2-row par) export/preview dono mein gayab tha.
+
+**Fix (sirf render order, data nahi):** normalize order barkaraar
+(ascending) rakha — purane `.tvs` projects bilkul waise hi load
+honge, koi migration nahi. Sirf composite karne wale dono loops
+badle:
+- `sequence_renderer.build_sequence_command`: overlay chain ab
+  `sorted(video_tracks, reverse=True)` order mein — neeche wali
+  rows pehle draw, track 0 (V2) aakhri = sabse upar.
+- `preview_command.build_composed_preview_command`: overlay loop
+  ab `overlay_order` (track_index descending, phir start/id) mein
+  — inputs ke indices wahi rehte hain, sirf draw order badla.
+  Xfade (same-track) path untouched.
+
+Purane projects par asar: single-track projects bilkul same.
+Multi-track overlap wale projects ab UI ke hisaab se dikhenge —
+yaani jin projects ko ulta order dekh kar arrange kiya gaya tha
+unka visual result badlega; yehi is fix ka maqsad hai. `.tvs`
+data/format mein koi tabdeeli nahi, isliye koi project hamare
+purane build se khul kar kharab nahi hoga — render hi sahi hoga.
+
+Tests: nayi `tests/test_core/test_track_stacking.py` (4: normalize
+ascending pin — data order unchanged; export overlay order [1,0];
+preview overlay order [1,0]; V2 par title drawtext + on-top order).
+Purane stacking assumptions wale tests UI semantics par update
+kiye (`test_multiple_video_tracks_overlay`, preview ke two-track/
+three-clip/hidden/chroma/opacity/overlay-fade tests — "top" ab
+track 0 hai). **Full suite unittest Ran 673 OK (skipped=16);
+pytest 657 passed/16 skipped.**
+
+**Asli EXE par verify kiya** (rebuild 08-12 15:29, bundled 9.1):
+- Arrangement A (V1-row tractor track1, V2-row colors track0):
+  export frames — t=2s poori uniform `(66,40,72)`, t=3s poori
+  uniform `(251,255,106)` (colors source ke solid rang, tractor
+  gayab), t=8s tractor wapas. (Fix se pehle t=2 tractor tha.)
+  Preview crop bhi poori uniform purple — colors upar
+  (`shots\stack_preview_crop.png`).
+- Title dobara: V2 colors clip par `text_overlay="TOPTITLE"` —
+  export frame t=2s mein safed "TOPTITLE" saaf dikha (near-white
+  pixels 70 vs bina-title frame mein 0; frame
+  `shots\stackTitle_t2.png`), preview crop mein bhi title upar
+  dikha (`shots\stacktitle_preview_crop.png`). Dono exports par
+  X exit 0.36s rc=0, exit poll clean.
+
+**Unverified:** 3+ video rows (app mein waise bhi sirf V2/V1 hain);
+audio track order is fix se matasir nahi (amix sum hai); title ki
+preset positions (center ke alawa) pixel test nahi kiye.

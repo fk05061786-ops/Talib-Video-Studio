@@ -254,9 +254,11 @@ class TestSequenceRendering(unittest.TestCase):
         self.assertGreater(loud, -40)
 
     def test_multiple_video_tracks_overlay(self):
+        # UI stacking: track 0 is the top video row (V2), so it must
+        # composite ON TOP of track 1 (V1) regardless of clip order.
         clips = [
-            clip("bottom", self.red, 0, 1000, track=0),
-            clip("top", self.green, 0, 1000, track=1),
+            clip("bottom", self.red, 0, 1000, track=1),
+            clip("top", self.green, 0, 1000, track=0),
         ]
         output, _ = self.render("tracks", clips)
         assert_color(frame_color(output, 0.5), (0, 128, 0))
