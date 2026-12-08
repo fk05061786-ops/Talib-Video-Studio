@@ -1450,3 +1450,37 @@ nahi chalaya (Item 1 ke build par 4K export+exit verify ho chuka
 hai; final binary par is dafa launch/project/trim/seek/exit hi
 verify kiya). Is commit ke baad koi code change nahi — sirf docs;
 EXE is commit se pehle ke HEAD tree se bana hai.
+
+## Verify 1 — AMF exports on final EXE (4K10s + 1080p) — DONE
+
+Final EXE (08-12 14:32 build, HEAD `8caa439` tree) par, stripped
+PATH (bundled ffmpeg 9.1 hi resolve hota hai), window-messages
+drivers (`scratch	alib_qa1_stage1.py`, `v1b_stage1.py`) se:
+
+- **1a: 4K 10s source -> 1080p `h264_amf`** (project
+  `v1verify1_a_4k10s.tvs`, source `in_4k_10s.mp4` 3840x2160):
+  output `out_a_4k10s_1080p_amf.mp4` — ffprobe: h264, 1920x1080,
+  30 fps, nb_frames 302, duration 10.066667, encoder
+  `Lavc63.24.100 h264_amf`. App dialog Elapsed `0:12`; driver wall
+  (export click -> file stable) 21.2s. Real X click se exit 0.86s,
+  rc=0. (Pehla run keyboard selection fail hone se libx264/Auto se
+  hua tha — evidence mein nahi gina; combo row click se sahi select
+  hua.)
+- **1b: 1080p source -> 1080p `h264_amf`** (project
+  `v1verify1_b_1080p.tvs`, source `direct_amf_1080p.mp4`):
+  output `out_b_1080p_amf.mp4` 15228916 bytes — ffprobe: h264,
+  1920x1080, 30 fps, nb_frames 302, duration 10.066667, encoder
+  `Lavc63.24.100 h264_amf`. App dialog Elapsed `0:35`; driver wall
+  42.2s. Real X click se exit 0.62s, rc=0. (Do pehle runs driver/
+  path bugs se fail hue the — ek mein project open hi nahi hua,
+  doosre mein PROJ path galat tha; teesra run upar wala hai,
+  screenshots `shots1b_04_export_done.png`.)
+
+Notes: `.tvs` mein `codec` likhne se encoder combo restore nahi
+hota (GUI combo se select karna pada — combo sirf live settings se
+banta hai). Export times app ke apne Elapsed se zyada hain driver
+wall mein kyunke poll 3s granularity par hai + dialog overhead.
+
+**Unverified:** 4K output resolution par export (dono runs 1080p
+preset the); AMF ki asal GPU decode speed ka benchmark nahi —
+Elapsed/wall hi record hai.
