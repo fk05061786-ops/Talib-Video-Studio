@@ -1673,3 +1673,36 @@ pytest 657 passed/16 skipped.**
 **Unverified:** 3+ video rows (app mein waise bhi sirf V2/V1 hain);
 audio track order is fix se matasir nahi (amix sum hai); title ki
 preset positions (center ke alawa) pixel test nahi kiye.
+
+## Real-test Stacking — asal clips (1.mp4/2.mp4) par verify — DONE
+
+User ke real clips (`scratch\talib_realtest\clips\` 1-5.mp4,
+1080p h264 100fps, PCM audio) par stacking fix ki asal footage par
+pushti. Project `realtest_stack.tvs`: V1-row (track 1) = 1.mp4
+(poora 9.6s), V2-row (track 0) = 2.mp4 (timeline 2-6s, source
+0-4s), A1 = 1.mp4 audio. Grade neutral rakha taaki pixel compare
+saaf ho.
+
+**Export pixel verdict** (output `out_stack.mp4`, h264+aac 9.6s,
+wall 69.8s; grayscale 160x90 MAD):
+- export@4s vs 2.mp4@2s (V2): **MAD 6.37** (match)
+- export@4s vs 1.mp4@4s (V1): **MAD 84.96** (bilkul alag)
+- export@8s vs 1.mp4@8s (V2 khatam, V1 akela): **MAD 4.77** (match)
+- baseline 1.mp4 vs 2.mp4 aapas mein: 82.23 — is liye upar ka
+  farq conclusive hai: overlap window mein **V2 upar** hai, uske
+  baad V1 wapas.
+
+**Preview:** seek ~3-4s par monitor crop (`shots\rt_preview_crop.png`)
+mein 2.mp4 wala scene (dulha-dulhan entry, sparklers) dikha —
+preview bhi V2 ko upar dikhata hai, export se agree.
+
+Exit note: export run mein X par "Unsaved Changes" prompt aaya
+(Save click Export Complete dialog ki wajah se miss hua tha —
+driver flake, app sahi ruka); Discard click ke ~5s ke andar exit
+confirm nahi hua aur process force-kill karna pada, jabke dusre
+run (preview) mein WM_CLOSE par exit poll=0 foran hua. Is liye
+prompt-wale close ka exact exit time is test mein unverified raha
+(app hang ka koi error-log traceback nahi mila).
+
+Koi code change nahi — sirf ye verification docs. Test counts
+wahi hain (**unittest 673 OK; pytest 657 passed**).
