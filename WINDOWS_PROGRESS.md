@@ -1524,3 +1524,25 @@ window-messages drivers (`v2_stage1.py`, `v2b_stage1.py`,
    lekin GUI se bana kar verify nahi kiya).
 
 Export wall 45.2s / 42.2s (dono arrangements), X exit 0.62s/0.36s.
+
+## Verify 3 — hevc_amf poora export — DONE
+
+Final EXE par, combo se `hevc_amf` select karke (popup row click,
+Verify 1 wala tareeka), project `v3verify\v3_hevc.tvs` (1080p source
+`direct_amf_1080p.mp4`, youtube_1080p preset) ka **poora export**
+chalaya — sirf probe nahi.
+
+Output `v3verify\out_hevc_amf.mp4` (15263107 bytes) — ffprobe:
+`codec_name=hevc`, 1920x1080, 30 fps, nb_frames 302, duration
+10.066667, encoder `Lavc63.24.100 hevc_amf`. App dialog:
+"Timeline export completed successfully. Elapsed 0:35."
+(`shots\v3_04_export_done.png`, combo mein `hevc_amf` dikhta hai);
+driver wall 42.2s (3s poll granularity). Export ke baad Save +
+real X exit 0.62s, rc=0.
+
+Note: file size h264_amf run (Verify 1b, 15228916 bytes) ke qareeb
+hai lekin codec/encoder tag alag hai — verification ffprobe
+`codec_name` + encoder tag se ki, size se nahi.
+
+**Unverified:** hevc_amf 4K input par export; bitrate/quality
+lisence-scale comparison h264 se nahi kiya.
