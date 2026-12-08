@@ -168,6 +168,9 @@ class MainWindow(QMainWindow):
         self._save_as_action.setShortcut("Ctrl+Shift+S")
         self._save_as_action.triggered.connect(self.save_as_project)
         self._generate_proxy_action = QAction("Generate Proxy", self)
+        self._generate_proxy_action.setToolTip(
+            "Generate proxies for all imported clips"
+        )
         self._generate_proxy_action.setShortcut("Ctrl+P")
         self._generate_proxy_action.triggered.connect(self.generate_proxy)
         self._use_proxies_action = QAction("Use Proxy Media", self)
@@ -985,12 +988,30 @@ class MainWindow(QMainWindow):
         )
 
     def generate_proxy(self, source: Optional[str] = None) -> bool:
-        """Generate a proxy for the current source media with error handling."""
+        """Generate proxies, with error handling.
+
+        With an explicit *source* only that file is proxied (the Export
+        panel's Generate Proxy button, which is scoped to its input).
+        Without one (toolbar / File menu / Ctrl+P) proxies are generated
+        for **all imported media clips**, reusing existing proxy files.
+        """
+        explicit = bool(source)
         if not source:
-            source = getattr(self._video_player, "_media_path", None)
-        if not source:
-            QMessageBox.warning(self, "Proxy Error", "No media file loaded.")
-            return False
+            sources = list(
+                dict.fromkeys(
+                    str(clip.path)
+                    for clip in self._project.media_clips
+                    if getattr(clip, "path", None)
+                )
+            )
+            if not sources:
+                current = getattr(self._video_player, "_media_path", None)
+                sources = [str(current)] if current else []
+            if not sources:
+                QMessageBox.warning(self, "Proxy Error", "No media file loaded.")
+                return False
+        else:
+            sources = [str(source)]
         try:
             self._proxy_manager.set_settings(
                 self._export_panel.proxy_settings()
@@ -1004,17 +1025,44 @@ class MainWindow(QMainWindow):
             if error:
                 QMessageBox.critical(self, "Proxy Error", error)
                 return False
-            ok, message = self._proxy_manager.ensure(source)
+            if explicit or len(sources) == 1:
+                ok, message = self._proxy_manager.ensure(sources[0])
+                if not ok:
+                    logger.error("Proxy generation failed: %s", message)
+                    QMessageBox.critical(self, "Proxy Error", message)
+                    self.status_bar.showMessage(message, 5000)
+                    return False
+                self.status_bar.showMessage(f"Proxy ready: {message}", 5000)
+                return True
+            existing = sum(
+                1
+                for item in sources
+                if self._proxy_manager.path_for(item).is_file()
+            )
+            ready, failures = self._proxy_manager.ensure_all(sources)
         except Exception:
             logger.exception("Proxy generation failed")
             QMessageBox.critical(self, "Proxy Error", "Unexpected proxy error.")
             return False
-        if not ok:
+        if failures and not ready:
+            message = failures[0][1]
             logger.error("Proxy generation failed: %s", message)
             QMessageBox.critical(self, "Proxy Error", message)
             self.status_bar.showMessage(message, 5000)
             return False
-        self.status_bar.showMessage(f"Proxy ready: {message}", 5000)
+        message = (
+            f"Proxies ready: {len(ready)}/{len(sources)} "
+            f"({existing} already existed)"
+        )
+        self.status_bar.showMessage(message, 8000)
+        if failures:
+            logger.error("Some proxies failed: %s", failures)
+            QMessageBox.warning(
+                self,
+                "Proxy Error",
+                f"{len(failures)} proxy generation(s) failed. "
+                f"First error: {failures[0][1]}",
+            )
         return True
 
     # ------------------------------------------------------------------
@@ -1611,11 +1659,16 @@ class MainWindow(QMainWindow):
                 "format": info.get("format", ""),
             }
             if self._timeline_panel is not None and duration_ms > 0:
+                # Append after the existing content on each track instead of
+                # always at 0, where every import after the first silently
+                # collided with the first clip and never reached the timeline.
+                video_pos = self._timeline_panel.track_end_ms(1)
+                audio_pos = self._timeline_panel.track_end_ms(2)
                 self._timeline_panel.add_clip_to_timeline(
-                    {**base, "id": f"v{self._import_seq}"}, 1, 0
+                    {**base, "id": f"v{self._import_seq}"}, 1, video_pos
                 )
                 self._timeline_panel.add_clip_to_timeline(
-                    {**base, "id": f"a{self._import_seq}"}, 2, 0
+                    {**base, "id": f"a{self._import_seq}"}, 2, audio_pos
                 )
             from src.app.project import MediaClip
 

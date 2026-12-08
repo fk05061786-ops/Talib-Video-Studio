@@ -1841,3 +1841,44 @@ Known: drop ek hi track par ek clip lagata hai (video lane par
 sirf video) — existing drop semantics, badla nahi. Drag ke dauraan
 uncaught exception ho to excepthook app quit kar deta hai (existing
 design).
+
+## Real-test Bugfix 4 - Proxy batch + import append (2026-12-08)
+
+ROOT CAUSE: (1) `generate_proxy` bina source ke sirf
+`_video_player._media_path` (last imported) ka proxy banata tha -
+baaki imported clips ke proxies banane ka koi GUI raasta nahi tha.
+(2) `handle_import` har clip ko V(track1)/A(track2) position 0 par
+lagata tha; pehli import ke baad overlap par add silently reject
+ho jati thi (clip Media Bin mein reh jati, koi warning nahi).
+
+Fix: `ProxyManager.ensure_all(sources)` naya core helper
+(dedupe, existing proxy reuse, ready/failure lists alag).
+`generate_proxy(source=None)` ab project ki saari media clips par
+batch chalata hai (status: "Proxies ready: N/M (K already
+existed)"; partial failure par warning dialog, total failure par
+error dialog). Explicit source wala raasta (Export panel button)
+single-clip hi rehta hai. Toolbar action par tooltip add kiya.
+Import placement: naya `TimelinePanel.track_end_ms(track)` -
+import ab us track ke last clip-end ke baad append hota hai
+(V aur A alag-alag end par). Khali timeline par pehli import
+pehle ki tarah 0 par aati hai.
+
+Tests: `test_manager_ensure_all` (ready/failure/dedupe, bina
+FFmpeg call ke - pre-made proxy), `test_track_end_ms_appends_
+after_existing`, aur `test_toolbar_generate_proxy_covers_all_
+imported_clips` (batch UI behavior + explicit single-source
+raasta). Suite pytest 668 passed/16 skipped; unittest
+Ran 684 OK (skipped=16).
+
+Asli EXE verify (fix4 build, alternate distpath `dist_fix4`):
+tone440/880/1320 teeno import par V+A sequential timeline par
+aaye (status 6 clips, shot `f4_04_after_import3.png`); ek
+Generate Proxy click - teeno proxies bane (960x540, ~40 KB);
+Use Proxy ON + export - output duration 12.0s, audio=video,
+volumedetect mean -21.1 dB max -17.0 dB. Close Discard se 1.05s
+mein clean exit.
+
+Known: import ab bhi ek-ek file per dialog hai (multi-select
+unchange); locked track par append reject hoga (existing locked
+behavior); batch proxy synchronous hai (UI block) - single proxy
+bhi pehle aisa hi tha.

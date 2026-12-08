@@ -1321,6 +1321,21 @@ class TimelinePanel(BasePanel):
         """Return the number of clips currently on the timeline."""
         return len(self._clips)
 
+    def track_end_ms(self, track_index: int) -> int:
+        """Return the end (start + duration) of the last clip on a track.
+
+        Returns 0 when the track holds no clips. Used to append newly
+        imported media after the existing content instead of at 0, where
+        it would silently collide with the first clip.
+        """
+        end = 0
+        for item in self._clips:
+            if int(item.clip_data.get("track_index", -1)) == track_index:
+                start = int(item.clip_data.get("start", 0) or 0)
+                duration = int(item.clip_data.get("duration", 0) or 0)
+                end = max(end, start + duration)
+        return end
+
     def snapshot(self) -> TimelineState:
         """Capture the current editable timeline state."""
         return TimelineState(

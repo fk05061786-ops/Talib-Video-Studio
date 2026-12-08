@@ -52,6 +52,24 @@ class TestPlayheadBounds(unittest.TestCase):
         self.assertEqual(self.panel.get_playhead(), self.END_MS)
         self.assertEqual(self.panel.timecode_lbl.text(), "00:00:12:00")
 
+    def test_track_end_ms_appends_after_existing(self):
+        # Import placement: a new clip appended at track_end_ms must not
+        # collide with the clip already occupying the track (the old
+        # always-at-0 import was silently rejected for clips 2+).
+        self.assertEqual(self.panel.track_end_ms(1), self.END_MS)
+        self.assertEqual(self.panel.track_end_ms(2), 0)
+        clip = {
+            "id": "c2", "name": "b.mp4", "path": "",
+            "duration": 3000, "in_point_ms": 0,
+            "out_point_ms": 3000, "speed": 1.0,
+        }
+        item = self.panel.add_clip_to_timeline(
+            clip, 1, self.panel.track_end_ms(1)
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(self.panel.track_end_ms(1), self.END_MS + 3000)
+        self.assertEqual(self.panel.track_end_ms(2), 0)
+
     def test_invalid_positions_rejected(self):
         self.panel.set_playhead(5000)
         before = self.panel.get_playhead()

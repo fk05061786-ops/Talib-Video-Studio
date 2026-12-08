@@ -165,6 +165,21 @@ class TestProxyHelpers(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(message, str(proxy))
 
+    def test_manager_ensure_all(self):
+        with tempfile.TemporaryDirectory() as directory:
+            present = Path(directory) / "a.mp4"
+            present.write_bytes(b"video")
+            proxy = proxy_path_for(present)
+            proxy.parent.mkdir(parents=True, exist_ok=True)
+            proxy.write_bytes(b"proxy")
+            missing = Path(directory) / "b.mp4"
+            manager = ProxyManager({"enabled": True, "folder": "proxies"})
+            ready, failures = manager.ensure_all([present, missing, present])
+            self.assertEqual(ready, [str(proxy)])
+            self.assertEqual(len(failures), 1)
+            self.assertEqual(failures[0][0], str(missing))
+            self.assertIn("not found", failures[0][1])
+
 
 class TestFFmpegCommandGeneration(unittest.TestCase):
     def setUp(self):

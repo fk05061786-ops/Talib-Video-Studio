@@ -167,3 +167,28 @@ class ProxyManager:
             resolution or self.settings.resolution,
             self.ffmpeg_bin,
         )
+
+    def ensure_all(
+        self, sources
+    ) -> Tuple[list, list]:
+        """Ensure proxies for every source, in order, de-duplicated.
+
+        Returns ``(ready, failures)`` where *ready* holds proxy paths for
+        sources whose proxy now exists (pre-existing proxies are reused
+        without re-encoding) and *failures* holds ``(source, message)``
+        pairs for sources that could not be proxied.
+        """
+        ready: list = []
+        failures: list = []
+        seen: set = set()
+        for source in sources:
+            key = str(Path(source))
+            if key in seen:
+                continue
+            seen.add(key)
+            ok, message = self.ensure(source)
+            if ok:
+                ready.append(message)
+            else:
+                failures.append((str(source), message))
+        return ready, failures
