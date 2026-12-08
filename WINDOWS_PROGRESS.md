@@ -1352,3 +1352,47 @@ hai, preview mein pehle se tha).
 Code change: koi nahi (docs-only is item mein), is liye EXE rebuild /
 re-verify nahi kiya. Suite state Cleanup-1 par hi hai (**unittest 656
 OK, pytest 640 passed, skipped=16**).
+
+## Cleanup 3 — Trim dirty mark + Clear Trim button — DONE
+
+**Pehle ka gap:** Set In/Set Out karne se project dirty mark nahi
+hota tha (R1 ka unverified note), aur trim clear karne ka koi UI
+nahi tha — purani range saved file mein reh sakti thi.
+
+**Fix:**
+- `src/ui/player.py`: naya `trim_changed(int, int)` signal —`
+  set_trim_in`/`set_trim_out` aur naye `clear_trim()` par emit hota
+  hai. Program Monitor ke Set In/Set Out ke saath **Clear Trim**
+  button (valid trim par enabled, "No trim" par disabled).
+  `set_trim_range()` (project restore) emit nahi karta.
+- `src/ui/main_window.py`: `_on_trim_changed` handler — `mark_dirty()`
+  karta hai aur range turant export-panel settings mein mirror karta
+  hai (valid par keys set, clear/invalid par keys hataye), taaki
+  plain Ctrl+S bhi wahi persist kare jo monitor dikhata hai aur
+  cleared range leak na ho. `_wire_signals` mein connect kiya.
+
+Tests: nayi `tests/test_ui/test_trim_dirty_clear.py` (7: player signal
++ button enabled/disabled + click clear + restore-no-emit; MainWindow
+dirty on set, panel keys set/removed, `_build_document` mein clear ke
+baad koi range nahi, restore dirty nahi karta). Targeted
+R1/provider tests ke saath 15 OK; **full suite unittest Ran 663 OK
+(skipped=16); pytest 647 passed/16 skipped**.
+
+**Asli EXE par verify kiya:** rebuilt EXE (08-12 14:16, bundled 9.1,
+scratch copy project `trim3\trim3.tvs`): open par restored trim
+`2167ms–4200ms` dikha, title mein `*` nahi aur status "Saved"
+(restore dirty nahi karta) — `shots\trim3_01_opened.png`. Clear Trim
+click -> title `*c1_reopen`, status "Unsaved changes", button disabled
+— `shots\trim3_02_cleared.png`. Ruler seek ~2s -> Set In, seek ~4s ->
+Set Out (`shots\trim3_04_setout.png`), Save Project -> on-disk `.tvs`
+mein `range_in_ms` maujud. Phir Clear Trim + Save -> `.tvs` mein
+`range_in_ms` **gayab** (driver ne file text khud check kiya:
+save1 True, clear+save False), title asterisk gaya, status "Saved"
+— `shots\trim3_06_cleared_saved.png`. EXE clean exit (poll 0).
+
+**Unverified:** Source Monitor (left dock) wale Set In/Set Out ab
+bhi sirf source-trim display hain — export range Program Monitor
+buttons se hi banti hai (purana C1 note barkaraar). Bina save band
+karne par jo Save/Discard/Cancel prompt aata hai (`_confirm_close`)
+wo is item mein EXE par capture nahi kiya; dirty flag ka title/status
+saboot upar hai.

@@ -674,6 +674,10 @@ class MainWindow(QMainWindow):
         self._timeline_panel.track_lock_changed.connect(self.mark_dirty)
         self._color_panel.grade_changed.connect(self.mark_dirty)
         self._color_panel.lut_path_changed.connect(self.mark_dirty)
+        if self._video_player is not None and hasattr(
+            self._video_player, "trim_changed"
+        ):
+            self._video_player.trim_changed.connect(self._on_trim_changed)
         self._timeline_panel.clip_selected.connect(self._properties_panel.set_clip)
         self._timeline_panel.clip_trimmed.connect(
             lambda data, _start, _end: self._properties_panel.set_clip(data)
@@ -805,6 +809,30 @@ class MainWindow(QMainWindow):
             data["range_in_ms"] = range_in_ms
             data["range_out_ms"] = range_out_ms
         return data
+
+    def _on_trim_changed(self, trim_in: int, trim_out: int) -> None:
+        """Mark the project dirty when the user sets/clears the trim.
+
+        Also mirrors the range into the export panel settings right away
+        (and removes the keys when cleared) so a plain Save persists
+        exactly what the monitor shows — no stale range leaks into a
+        cleared project. Project restore uses ``set_trim_range``, which
+        does not emit, so loading a project never marks it dirty.
+        """
+        self.mark_dirty()
+        panel_settings = (
+            getattr(self._export_panel, "_current_settings", None)
+            if self._export_panel is not None
+            else None
+        )
+        if panel_settings is None:
+            return
+        if trim_out > trim_in >= 0:
+            panel_settings["range_in_ms"] = int(trim_in)
+            panel_settings["range_out_ms"] = int(trim_out)
+        else:
+            panel_settings.pop("range_in_ms", None)
+            panel_settings.pop("range_out_ms", None)
 
     def _sync_trim_from_settings(self, settings: dict) -> None:
         """Restore the program-monitor export range from saved settings.

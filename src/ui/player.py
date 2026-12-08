@@ -46,6 +46,10 @@ class VideoPlayerWidget(QWidget):
         Parent widget.
     """
 
+    #: Emitted when the user sets or clears the trim (export range).
+    #: Project restore via :meth:`set_trim_range` does not emit this.
+    trim_changed = Signal(int, int)
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._media_player: Optional[QMediaPlayer] = None
@@ -173,6 +177,13 @@ class VideoPlayerWidget(QWidget):
         self._set_out_btn.clicked.connect(self.set_trim_out)
         bottom_layout.addWidget(self._set_out_btn)
 
+        self._clear_trim_btn = QPushButton("Clear Trim")
+        self._clear_trim_btn.setObjectName("clear_trim_btn")
+        self._clear_trim_btn.setToolTip("Clear the Set In/Set Out export range")
+        self._clear_trim_btn.setEnabled(False)
+        self._clear_trim_btn.clicked.connect(self.clear_trim)
+        bottom_layout.addWidget(self._clear_trim_btn)
+
         main_layout.addLayout(bottom_layout)
 
     # ------------------------------------------------------------------
@@ -298,6 +309,7 @@ class VideoPlayerWidget(QWidget):
             position = self._current_position()
         self._trim_in = position
         self._update_trim_status()
+        self.trim_changed.emit(int(self._trim_in), int(self._trim_out))
 
     def set_trim_out(self, position: Optional[int] = None) -> None:
         """Set the trim out position.
@@ -311,6 +323,14 @@ class VideoPlayerWidget(QWidget):
             position = self._current_position()
         self._trim_out = position
         self._update_trim_status()
+        self.trim_changed.emit(int(self._trim_in), int(self._trim_out))
+
+    def clear_trim(self) -> None:
+        """Clear the Set In/Set Out export range back to the full timeline."""
+        self._trim_in = 0
+        self._trim_out = 0
+        self._update_trim_status()
+        self.trim_changed.emit(0, 0)
 
     def get_trim_range(self) -> Tuple[int, int]:
         """Get the current trim range.
@@ -441,11 +461,16 @@ class VideoPlayerWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _update_trim_status(self) -> None:
-        """Update the trim status label."""
+        """Update the trim status label and the Clear Trim button state."""
         if self._trim_in == 0 and self._trim_out == 0:
             self._trim_status.setText("No trim")
         else:
             self._trim_status.setText(f"Trim: {self._trim_in}ms–{self._trim_out}ms")
+        clear_btn = getattr(self, "_clear_trim_btn", None)
+        if clear_btn is not None:
+            clear_btn.setEnabled(
+                not (self._trim_in == 0 and self._trim_out == 0)
+            )
 
     # ------------------------------------------------------------------
     # State handling
