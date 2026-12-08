@@ -170,6 +170,15 @@ def mean_volume(path: Path, seconds: float, length: float = 0.3) -> float:
     return float(match.group(1))
 
 
+def audio_duration_of(path: Path) -> float:
+    text = run(
+        FFPROBE, "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+    )
+    return float(text)
+
+
 def assert_color(actual, expected, tolerance=25):
     for channel, value in zip(actual, expected):
         assert abs(channel - value) <= tolerance, (actual, expected)
@@ -252,6 +261,47 @@ class TestSequenceRendering(unittest.TestCase):
         loud = mean_volume(output, 1.5)
         self.assertLess(quiet, loud - 20)
         self.assertGreater(loud, -40)
+
+    def test_audio_after_leading_gap_is_not_silent(self):
+        # Regression (REAL_TEST_REPORT bug 1): on FFmpeg 9.1 the old
+        # graph (per-clip adelay -> amix) truncated audio at the first
+        # clip's start delay (0.51 s of silence), so any timeline whose
+        # first audio starts after 0 ms exported silent audio. Three
+        # trimmed tone clips with gaps must all sound, the gaps must
+        # stay quiet, and audio duration must match the video/total.
+        tone_a = make_clip(self.root / "gap_tone_a.mp4", "white", 3.0, "tone", 440)
+        tone_b = make_clip(self.root / "gap_tone_b.mp4", "white", 3.0, "tone", 880)
+        tone_c = make_clip(self.root / "gap_tone_c.mp4", "white", 3.0, "tone", 1320)
+        # Paired V+A shape (the real edit): each file sits on a video
+        # track and an audio track, so only the audio-track lanes feed
+        # the mix. This is the shape that truncated to 0.5 s on 9.1.
+        clips = []
+        for suffix, path, start in (
+            ("a", tone_a, 500), ("b", tone_b, 3000), ("c", tone_c, 6000)
+        ):
+            clips.append(
+                clip(f"v{suffix}", path, start, 2000, track=1,
+                     in_ms=500, out_ms=2500)
+            )
+            clips.append(
+                clip(f"a{suffix}", path, start, 2000, track=2,
+                     in_ms=500, out_ms=2500)
+            )
+        output, _ = self.render(
+            "audio_gaps", clips, track_types={1: "video", 2: "audio"}
+        )
+        self.assertAlmostEqual(audio_duration_of(output), 8.0, delta=0.25)
+        self.assertAlmostEqual(duration_of(output), 8.0, delta=0.25)
+        gap0 = mean_volume(output, 0.05, length=0.3)
+        tone1 = mean_volume(output, 1.0, length=0.5)
+        gap1 = mean_volume(output, 2.65, length=0.25)
+        tone2 = mean_volume(output, 3.5, length=0.5)
+        gap2 = mean_volume(output, 5.2, length=0.5)
+        tone3 = mean_volume(output, 6.5, length=0.5)
+        for tone in (tone1, tone2, tone3):
+            self.assertGreater(tone, -40)
+        for gap in (gap0, gap1, gap2):
+            self.assertLess(gap, min(tone1, tone2, tone3) - 20)
 
     def test_multiple_video_tracks_overlay(self):
         # UI stacking: track 0 is the top video row (V2), so it must

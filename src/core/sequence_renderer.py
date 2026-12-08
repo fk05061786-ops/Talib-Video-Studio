@@ -418,7 +418,9 @@ def _clip_video_filters(
     return filters
 
 
-def _clip_audio_filters(clip: SequenceClip, absolute: bool = True) -> List[str]:
+def _clip_audio_filters(
+    clip: SequenceClip, absolute: bool = True, total_sec: Optional[float] = None
+) -> List[str]:
     filters = ["asetpts=PTS-STARTPTS"]
     filters.extend(_atempo_filters(clip.speed))
     if clip.volume != 1.0:
@@ -437,6 +439,15 @@ def _clip_audio_filters(clip: SequenceClip, absolute: bool = True) -> List[str]:
         )
     if absolute:
         filters.append(f"adelay={clip.start_ms}:all=1")
+        # FFmpeg 9.1 amix mishandles adelay lanes whose first PTS is the
+        # delay: the mix ends at the smallest delay (e.g. 0.51 s of
+        # silence for a trimmed first clip). Rebase the lane onto a
+        # sample-count timeline starting at 0 (leading silence becomes
+        # real samples) and pad it to the full timeline length, so
+        # every amix input has identical length and start PTS.
+        filters.append("asetpts=N/SR/TB")
+        if total_sec is not None:
+            filters.append(f"apad=whole_dur={total_sec:.3f}")
     return filters
 
 
@@ -594,7 +605,7 @@ def build_sequence_command(
             continue
         label = f"a{index}"
         parts.append(
-            f"[{index}:a]{','.join(_clip_audio_filters(clip))}[{label}]"
+            f"[{index}:a]{','.join(_clip_audio_filters(clip, total_sec=total_sec))}[{label}]"
         )
         audio_labels.append(label)
 

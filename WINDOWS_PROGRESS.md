@@ -1706,3 +1706,66 @@ prompt-wale close ka exact exit time is test mein unverified raha
 
 Koi code change nahi — sirf ye verification docs. Test counts
 wahi hain (**unittest 673 OK; pytest 657 passed**).
+
+---
+
+## Real-test Bugfix 1 — Export audio silent (REAL_TEST_REPORT bug 1)
+
+**Root cause.** Timeline render ka audio graph (`sequence_renderer.py`
+`build_sequence_command`) har audio clip ko `adelay=<start_ms>:all=1`
+kar ke `amix` mein deta tha. FFmpeg 9.1 par adelay lane ka pehla frame
+delay ke barabar PTS rakhta hai, aur `amix` usi sabse chhoti delay par
+mix khatm kar deta hai — trimmed first clip (start 510 ms) par export
+mein sirf 0.51s silence aata tha, baaki poora audio gayab
+(REAL_TEST_REPORT STEP 3). Micro-isolation (rb19/rb20, pichhla session):
+bina adelay graph kaam karta hai, contiguous adelay bhi fail — wajah
+adelay+amix interaction hi thi, solo/mute indexing innocent thi.
+
+**Fix (minimal, `src/core/sequence_renderer.py`).** `_clip_audio_filters`
+mein `absolute` mode par adelay ke baad do filters jode:
+`asetpts=N/SR/TB` — lane ko sample-count timeline par 0 se rebase karta
+hai (leading silence asli samples ban jati hai), aur
+`apad=whole_dur={total_sec:.3f}` — lane ko poori timeline length tak pad
+karta hai. Ab har amix input identical start PTS (0) aur length
+(total_sec) par hota hai. Dono filters purane FFmpeg versions par bhi
+standard hain (koi 9.1-specific syntax nahi). `total_sec` upar
+`max(0.1, total_ms/1000)` se aata hai, isliye apad hamesha positive
+rehta hai. Ye candidate diff prep session se uncommitted pada tha —
+use pehle targeted + full suite se verify karke hi adopt kiya.
+
+**Regression test.** `test_audio_after_leading_gap_is_not_silent`:
+3 tone clips (440/880/1320 Hz) paired V+A shape mein, starts
+500/3000/6000 ms, gaps ke saath; assert audio duration ≈ 8.0s
+(±0.25), video duration ≈ 8.0s, har tone segment > −40 dB, har gap
+tones se 20 dB neeche. Renderer file: 22 passed.
+
+**Suite.** pytest **658 passed, 16 skipped**; unittest **Ran 674 OK
+(skipped=16)**. (Ek beech wala unittest run 1 failure dikha tha —
+`test_detect_missing_reports_actionable_error` — jo build ke liye
+`bin\` mein copy kiye gaye ffmpeg/ffprobe ki wajah se tha; copies
+hata kar rerun par OK. Code se unrelated environment artifact.)
+
+**Asli EXE verification** (fix-build, stripped PATH, bundled 9.1;
+dist EXE ek purani instance se locked tha isliye build alternate
+distpath `scratch\talib_audio_fix\dist_fix1` par banaya — code wahi):
+fixtures `aud_main / aud_vol80 / aud_muted / aud_solo /
+aud_music_nosolo` GUI se export kiye, har output ffprobe +
+per-segment volumedetect + bandpass frequency se check kiya:
+
+- Har file mein **audio_dur = video_dur = 8.0s** (mute par bhi —
+  pehle 0.51s par kat jata tha).
+- `aud_main`: tones −21.1 dB, gaps −91 dB; bandpass dominant
+  440 Hz (0.5–2.5s), 880 Hz (3–5s), 1320 Hz (6–8s) — sahi tone sahi
+  segment mein.
+- `aud_vol80`: tones −23.0 dB — main se exactly −1.9 dB (0.8×).
+- `aud_muted`: har segment −91 dB (poora silent), duration 8.0s.
+- `aud_solo` (solo=[2]): tone1 mein sirf 440 Hz; 660 band sirf
+  leak-level (−24.9 dB) — music track exclude.
+- `aud_music_nosolo`: tone1 mein 440 aur 660 dono −19.6 dB — music
+  mix mein maujood.
+
+Evidence: `scratch\talib_audio_fix\af5_analysis.json`,
+`af6_freq.json`, export shots `shots\af3_*`. Limitation: preview
+playback audio ka ear-test is session mein nahi hua (fix bas
+sequence-render graph ka hai); lambe real-world clips par yahi
+fixture-class volumedetect chalaya gaya (8s tones).
