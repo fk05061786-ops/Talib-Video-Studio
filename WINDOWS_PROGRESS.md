@@ -1546,3 +1546,39 @@ hai lekin codec/encoder tag alag hai — verification ffprobe
 
 **Unverified:** hevc_amf 4K input par export; bitrate/quality
 lisence-scale comparison h264 se nahi kiya.
+
+## Verify 4 — App icon (.ico) + EXE version info — DONE
+
+Pehle `talib_video_studio.spec` mein `icon=None` tha aur koi version
+resource nahi — EXE ka koi icon/version nahi dikhta tha.
+
+**Kiya gaya:**
+- Icon design kiya (Pillow se supersampled): dark slate rounded
+  square, steel-blue border, safed play triangle (16px par bhi
+  padha jane wala). `src/ui/assets/app.ico` (16/20/24/32/48/64/128/
+  256) + master `app_icon.png` (512) commit kiye.
+- `version_info.txt` (repo root): VSVersionInfo quad `1.0.0.0`
+  (`src.__version__` `1.0.0rc1` se map — rc suffix quad mein nahi
+  hota), CompanyName Talib, FileDescription/ProductName
+  "Talib Video Studio", OriginalFilename TalibVideoStudio.exe.
+- Spec: `icon=...app.ico`, `version=...version_info.txt`, aur app.ico
+  datas mein bhi (runtime window icon ke liye). `src/main.py` mein
+  guarded `app.setWindowIcon(QIcon(app.ico))` (file ho to hi).
+
+Tests: nayi `tests/test_core/test_app_icon.py` (4: ico header/sizes,
+spec wiring, version quad package version se match, Qt QIcon loads).
+Packaging tests 13 OK saath. **Full suite unittest Ran 669 OK
+(skipped=16); pytest 653 passed/16 skipped.**
+
+**Asli EXE par verify kiya:** rebuild 08-12 15:10:53 (bundled ffmpeg
+9.1 ke saath; bin copies baad mein delete). PowerShell VersionInfo:
+FileVersion/ProductVersion `1.0.0.0`, FileDescription/ProductName
+sahi, CompanyName Talib. EXE se extracted icon (32x32,
+`shots\verify4_exe_icon.png`) play-triangle design dikhata hai.
+Naya binary stripped PATH par launch + project open + WM_CLOSE
+clean exit (poll 0) — `main.py` ka window-icon path crash nahi kiya.
+
+**Unverified:** Explorer/taskbar mein live icon ka visual screenshot
+is item mein nahi liya (extracted icon + VersionInfo hi saboot
+hain); source-run (`python src/main.py`) par window icon Item 5
+mein dikhega to wahan note hoga.

@@ -18,6 +18,7 @@ datas = [
     (str(ROOT / "src" / "ui" / "theme.qss"), "src/ui"),
     (str(ROOT / "src" / "ui" / "assets" / "spin_up.png"), "src/ui/assets"),
     (str(ROOT / "src" / "ui" / "assets" / "spin_down.png"), "src/ui/assets"),
+    (str(ROOT / "src" / "ui" / "assets" / "app.ico"), "src/ui/assets"),
 ]
 for _binary in ("ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe"):
     _path = ROOT / "bin" / _binary
@@ -119,7 +120,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon=str(ROOT / "src" / "ui" / "assets" / "app.ico"),
+    version=str(ROOT / "version_info.txt"),
 )
 
 coll = COLLECT(

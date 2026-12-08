@@ -260,6 +260,12 @@ def main() -> None:
         )
         app.setStyleSheet(sheet)
 
+    icon_path = bundle_dir() / "src" / "ui" / "assets" / "app.ico"
+    if icon_path.is_file():
+        from PySide6.QtGui import QIcon
+
+        app.setWindowIcon(QIcon(str(icon_path)))
+
     window = MainWindow(config=config, registry=registry)
     window.setWindowTitle(config["APP_NAME"])
 
