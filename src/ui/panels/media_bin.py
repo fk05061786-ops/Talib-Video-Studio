@@ -14,7 +14,7 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal, QUrl, QObject, QRunnable, QThreadPool
 from PySide6.QtCore import QMimeData
-from PySide6.QtGui import QDrag, QPixmap
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -38,6 +38,53 @@ logger = logging.getLogger(__name__)
 _THUMB_WIDTH = 320
 _THUMB_HEIGHT = 180
 _THUMB_CACHE_MAX = 64
+
+
+class _ClipListWidget(QListWidget):
+    """Media Bin list whose drag mime carries the clip's file path.
+
+    A plain QListWidget drag emits only the default item-model mime
+    (the item's UserRole clip id), which the timeline drop handler
+    cannot resolve to a file. Overriding ``mimeData`` here — where Qt's
+    drag initiation actually asks — emits file URLs plus the
+    ``application/x-talib-clip`` format the timeline accepts.
+    """
+
+    def __init__(self, clip_lookup, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._clip_lookup = clip_lookup
+
+    def mimeData(self, indexes):  # noqa: N802 (Qt override name)
+        # Qt's drag initiation calls QListWidget.mimeData with a list of
+        # QListWidgetItem; direct callers may pass QModelIndex instead.
+        paths = []
+        for entry in indexes:
+            item = (
+                entry
+                if isinstance(entry, QListWidgetItem)
+                else self.item(entry.row())
+            )
+            if item is None:
+                continue
+            clip = self._clip_lookup(item.data(Qt.UserRole))
+            if clip is not None:
+                paths.append(str(Path(clip.path).resolve()))
+        if not paths:
+            items = [
+                item
+                for item in (
+                    entry
+                    if isinstance(entry, QListWidgetItem)
+                    else self.item(entry.row())
+                    for entry in indexes
+                )
+                if item is not None
+            ]
+            return super().mimeData(items)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        mime.setData("application/x-talib-clip", paths[0].encode("utf-8"))
+        return mime
 
 
 class _ThumbnailSignals(QObject):
@@ -109,8 +156,8 @@ class MediaBinPanel(BasePanel):
         header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         main_layout.addWidget(header)
 
-        # Clip list
-        self._clip_list = QListWidget()
+        # Clip list (drag mime carries file URLs via _ClipListWidget)
+        self._clip_list = _ClipListWidget(self._clip_by_id)
         self._clip_list.setSelectionMode(QListWidget.SingleSelection)
         self._clip_list.setDragEnabled(True)
         self._clip_list.itemClicked.connect(self._on_clip_clicked)
@@ -161,40 +208,29 @@ class MediaBinPanel(BasePanel):
             self._clip_list.addItem(item)
         self._update_details()
 
+    def _clip_by_id(self, clip_id) -> Optional[MediaClip]:
+        """Return the bin clip with *clip_id*, or None."""
+        for clip in self._clips:
+            if clip.id == clip_id:
+                return clip
+        return None
+
     def get_selected_clip(self) -> Optional[MediaClip]:
         """Return the currently selected clip.
         """
         item = self._clip_list.currentItem()
         if item:
-            clip_id = item.data(Qt.UserRole)
-            for clip in self._clips:
-                if clip.id == clip_id:
-                    return clip
+            return self._clip_by_id(item.data(Qt.UserRole))
         return None
-
-    def startDrag(self, supportedActions) -> None:
-        """Drag the selected media path onto the timeline."""
-        selected = self.get_selected_clip()
-        if selected is None:
-            return
-        path = str(Path(selected.path).resolve())
-        mime = QMimeData()
-        mime.setData("application/x-talib-clip", path.encode("utf-8"))
-        mime.setUrls([QUrl.fromLocalFile(path)])
-        drag = QDrag(self)
-        drag.setMimeData(mime)
-        drag.exec(Qt.CopyAction, Qt.CopyAction)
 
     def _on_clip_clicked(self, item: QListWidgetItem) -> None:
         """Handle clip selection.
         """
-        clip_id = item.data(Qt.UserRole)
-        for clip in self._clips:
-            if clip.id == clip_id:
-                self._selected_clip = clip
-                self.clip_selected.emit(clip.to_dict())
-                self._update_details()
-                break
+        clip = self._clip_by_id(item.data(Qt.UserRole))
+        if clip is not None:
+            self._selected_clip = clip
+            self.clip_selected.emit(clip.to_dict())
+            self._update_details()
 
     def _update_details(self) -> None:
         """Update the details panel based on selected clip.

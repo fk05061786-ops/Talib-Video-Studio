@@ -1803,3 +1803,41 @@ confirm (pehle yahi project silent tha).
 Known remaining (is fix mein nahi): resolution priority ab bhi
 preset > sequence > panel hai; panel spin range 15�?"60 hai isliye
 100fps output panel se set nahi ho sakta (intended: panel hi control).
+
+## Real-test Bugfix 3 — Media Bin drag-to-timeline (2026-12-08)
+
+Root cause: `MediaBinPanel.startDrag` (sahi mime banata tha — file
+URL + `application/x-talib-clip`) dead code tha. Qt drag initiation
+hamesha list widget khud karti hai (`QListWidget.setDragEnabled`),
+panel par kabhi nahi aati; default mime mein sirf item UserRole
+(clip id) jata tha. Timeline `dropEvent` urls/x-talib-clip accept
+karta hai isliye drop kabhi file path nahi mila. Git: startDrag aur
+setDragEnabled dono ek hi commit (d45a39d) mein aaye the — bin drag
+shuru se broken tha, kabhi chala nahi.
+
+Fix (`src/ui/panels/media_bin.py`): `_ClipListWidget(QListWidget)`
+subclass — `mimeData` override selected item(s) ke resolved file
+paths se `setUrls` + `application/x-talib-clip` banata hai (jo
+timeline accept karta hai). Entry forms dono handle kiye:
+QModelIndex (direct callers/tests) aur QListWidgetItem (Qt runtime
+drag initiation yahi bhejta hai — index-only version EXE par
+AttributeError de raha tha jo excepthook -> app.quit -> Unsaved
+dialog bankar dikha; item-mode regression test usi ko pakadta hai).
+Unknown clip id par default mime fallback. Dead panel `startDrag`
+hataya gaya; `_clip_by_id` helper get_selected/clicked mein bhi
+use hua (same behavior).
+
+Tests: `tests/test_ui/test_media_bin_drag.py` 4 naye (index mime,
+items mime, selectedIndexes contract, unknown-id fallback).
+Suite pytest 665 passed/16 skipped; unittest Ran 681 OK (skipped=16).
+
+Asli EXE verify (fix3 build, alternate distpath `dist_fix3`):
+tone880 import (timeline par), tone440 bin-only — asli mouse drag
+se V1 lane par drop: clip end par snap, status "Timeline: 3
+clip(s)" (shots `f3v_02_hover_target.png`, `f3v_03_after_drop.png`
+scratch `talib_audio_fix\shots\` mein).
+
+Known: drop ek hi track par ek clip lagata hai (video lane par
+sirf video) — existing drop semantics, badla nahi. Drag ke dauraan
+uncaught exception ho to excepthook app quit kar deta hai (existing
+design).
