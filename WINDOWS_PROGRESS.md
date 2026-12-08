@@ -1484,3 +1484,43 @@ wall mein kyunke poll 3s granularity par hai + dialog overhead.
 **Unverified:** 4K output resolution par export (dono runs 1080p
 preset the); AMF ki asal GPU decode speed ka benchmark nahi —
 Elapsed/wall hi record hai.
+
+## Verify 2 — Multi-track compositing (preview + export) — DONE (1 semantics fail mila)
+
+Projects (scratch `v2verify\`): V1-row par `direct_amf_1080p.mp4`
+(tractor, 0-10s) + doosri row par `colors6s.mp4` (0-6s, har second
+solid rang — is liye pixel check conclusive hai). Final EXE,
+window-messages drivers (`v2_stage1.py`, `v2b_stage1.py`,
+`v2prev_stage1.py`).
+
+**Jo kaam karta hai:**
+- Compositing mechanical tor par sahi hai: jab colors clip
+  `track_index=1` (UI V1 row) par rakha to export frame t=3s par
+  poori frame yellow `(251,255,106)` thi (source yellow
+  `(253,253,0)`), t=2s uniform rang, aur t=8s (colors khatam)
+  par tractor wapas `center (150,113,19)`. Preview bhi wahi
+  dikhata hai: playhead 2:22s par monitor mein sirf colors clip
+  ka frame (`shots2_04_preview_clean.png`, crop
+  `v2_preview_crop.png`). Preview aur export is arrangement mein
+  agree karte hain. Renderer (`sequence_renderer.py:550-575`)
+  har video clip ko black base par `overlay` karta hai;
+  preview (`preview_command.py:468`) bhi yahi order use karta hai.
+
+**Jo kaam NAHI karta (fail list):**
+1. **Track stacking UI labels ke opposite hai.** UI ki top row
+   V2 (`track_index=0`) renderer mein SABSE neeche aati hai;
+   V1 (`track_index=1`) uske upar. Pehle arrangement (colors V2
+   row par) ke export mein colors 0-6s bilkul gayab raha
+   (t=2s frame mein 0 blue pixels; center V1 jaisa hi). Kisi bhi
+   NLE convention mein upar wali track upar dikhti hai — yahan
+   user V2 par clip daal kar "upar" laye to wo V1 ke neeche chhup
+   jayegi. Preview bhi yahi inverted order dikhata hai, to kam se
+   kam preview/export consistent hain — galti sirf semantics ki
+   hai, crash/mismatch ki nahi. Fix is verification pass ke scope
+   se bahar hai (order reverse karna code change hoga).
+2. V2 par **title clip** is item mein test nahi kiya (clip se hi
+   stacking semantics prove ho gaya; per-clip `text_overlay`
+   renderer code mein maujud hai, `sequence_renderer.py:171-175`,
+   lekin GUI se bana kar verify nahi kiya).
+
+Export wall 45.2s / 42.2s (dono arrangements), X exit 0.62s/0.36s.
