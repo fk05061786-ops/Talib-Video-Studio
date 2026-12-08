@@ -298,6 +298,7 @@ class VisualClipItem(QGraphicsItem):
             event.ignore()
             return
 
+        # QGraphicsSceneMouseEvent has no position(); pos() is its scene pos.
         x = event.pos().x()
         if x <= EDGE_ZONE_PX:
             mode = "trim_start"
@@ -460,7 +461,7 @@ class TimelineView(QGraphicsView):
         if not paths:
             event.ignore()
             return
-        scene_pos = self.mapToScene(event.pos())
+        scene_pos = self.mapToScene(event.position().toPoint())
         panel = self._panel
         scale = panel._scale()
         position_ms = ms_from_x(scene_pos.x(), scale)
@@ -500,7 +501,7 @@ class TimelineView(QGraphicsView):
         panel = self._panel
         if event.modifiers() & Qt.ControlModifier:
             cursor_ms = ms_from_x(
-                self.mapToScene(event.pos()).x(), panel._scale()
+                self.mapToScene(event.position().toPoint()).x(), panel._scale()
             )
             factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
             panel.zoom_at(factor, cursor_ms)
@@ -515,7 +516,7 @@ class TimelineView(QGraphicsView):
         super().wheelEvent(event)
 
     def mousePressEvent(self, event) -> None:
-        scene_pos = self.mapToScene(event.pos())
+        scene_pos = self.mapToScene(event.position().toPoint())
         panel = self._panel
         scale = panel._scale()
         if panel.current_tool == "razor":
@@ -564,7 +565,7 @@ class TimelineView(QGraphicsView):
     def mouseMoveEvent(self, event) -> None:
         """Keep scrubbing while the button stays down after a ruler press."""
         if self._scrubbing and event.buttons() & Qt.LeftButton:
-            self._scrub_to(self.mapToScene(event.pos()).x())
+            self._scrub_to(self.mapToScene(event.position().toPoint()).x())
             event.accept()
             return
         super().mouseMoveEvent(event)

@@ -1396,3 +1396,28 @@ buttons se hi banti hai (purana C1 note barkaraar). Bina save band
 karne par jo Save/Discard/Cancel prompt aata hai (`_confirm_close`)
 wo is item mein EXE par capture nahi kiya; dirty flag ka title/status
 saboot upar hai.
+
+## Cleanup 4 — QMouseEvent.pos() deprecation fix — DONE
+
+Pytest warnings mein `timeline.py:518, 567` par
+`QMouseEvent.pos() const is deprecated` aa raha tha. Fix: view/wheel/
+drop handlers ki 4 sites `event.position().toPoint()` par aayi
+(ruler press 518, ruler scrub-move 567, Ctrl+wheel zoom 503, drop
+463). Ek site jaan-bujh kar rehti hai: `VisualClipItem.mousePressEvent`
+(line 301) ko `QGraphicsSceneMouseEvent` milta hai jiske paas
+`position()` hai hi nahi — uska `pos()` scene position deta hai aur
+deprecated nahi hai; wahan comment laga diya. (Pehle blanket replace
+se ye site tood gayi thi — existing mouse tests ne pakda, revert
+kiya.)
+
+Tests: nayi `tests/test_ui/test_timeline_mouse_deprecation.py` (2:
+src scan — allowed graphics-item site ke alawa koi `.pos()` nahi;
+QTest ruler scrub + clip press `DeprecationWarning` as error ke
+saath). Existing timeline mouse tests (8) bhi green. **Full suite
+unittest Ran 665 OK (skipped=16); pytest 649 passed/16 skipped,
+warnings 13 -> 7** (dono pos() deprecations gaye; baaki concat-test
+ffprobe RuntimeWarnings hain).
+
+**Unverified (is commit par):** asal EXE mein mouse-drag scrub —
+ye Item 5 ke final rebuild + launch test mein verify hoga. Offscreen
+QTest warnings-as-errors is commit ka saboot hai.
