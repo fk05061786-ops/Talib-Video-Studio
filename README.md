@@ -74,8 +74,9 @@ on Windows.
 
 Output: `dist\TalibVideoStudio\TalibVideoStudio.exe`.
 
-This was built and launch-tested on Windows on 2026-12-08 (Cleanup 1
-rebuild; see `WINDOWS_PROGRESS.md`). To make the build
+This was built and launch-tested on Windows on 2026-12-08 (final
+Cleanup rebuild from HEAD, Items 1-4 included; see
+`WINDOWS_PROGRESS.md`). To make the build
 self-contained, copy `ffmpeg.exe` and `ffprobe.exe` into `bin\` before
 building. Otherwise the EXE uses the system `PATH`.
 

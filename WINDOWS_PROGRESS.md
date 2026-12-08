@@ -1421,3 +1421,32 @@ ffprobe RuntimeWarnings hain).
 **Unverified (is commit par):** asal EXE mein mouse-drag scrub —
 ye Item 5 ke final rebuild + launch test mein verify hoga. Offscreen
 QTest warnings-as-errors is commit ka saboot hai.
+
+## Cleanup 5 — Final EXE rebuild + launch test — DONE
+
+Nayi EXE HEAD (`8caa439`, Cleanup 4) ke tree se rebuild ki:
+`LastWriteTime 08-12-2026 14:32:43` > HEAD commit `14:30:01`, is liye
+binary mein Items 1-4 ka saara code hai. EXE size 2087656 bytes;
+bundled `ffmpeg`/`ffprobe` dono `9.1-full_build-www.gyan.dev`
+(dist `_internal\bin` se `-version` se verify kiya). Build ke liye
+`bin\` mein copy kiye gaye binaries build ke baad delete kar diye
+(gitignored; dist ki bundled copies barkaraar).
+
+**Launch test (stripped PATH, window-messages driver
+`trim3_stage2.py`, scratch copy project):** launch -> Email Scan
+popup dismiss -> project open (title `c1_reopen`) -> Clear Trim ->
+ruler clicks se seeks (yeh Items 4 ke `position()` press/move paths
+hain — koi crash/AttributeError nahi) -> Set In/Set Out -> Save:
+on-disk `.tvs` mein `range_in_ms` maujud -> Clear Trim + Save: keys
+gayab -> WM_CLOSE clean exit (poll 0). Error log
+(`%LOCALAPPDATA%\TalibVideoStudioVideoEditor\logs\error_2026-12-08.log`)
+run se pehle bhi absent tha aur baad mein bhi kuch nahi likha gaya —
+koi traceback record nahi hua. Screenshots `shots\trim3_02/04/06_*.png`
+(is run ke; OpenCode window kuch hissa dhakta hai, lekin dirty
+title/status aur buttons dikhte hain).
+
+**Unverified:** final binary par poora export render is item mein
+nahi chalaya (Item 1 ke build par 4K export+exit verify ho chuka
+hai; final binary par is dafa launch/project/trim/seek/exit hi
+verify kiya). Is commit ke baad koi code change nahi — sirf docs;
+EXE is commit se pehle ke HEAD tree se bana hai.
