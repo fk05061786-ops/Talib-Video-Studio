@@ -34,6 +34,11 @@
 - Koi behavior/layout change nahi — sirf rang. Contrast check: secondary text `#9a9a9a` on `#232323` readable.
 
 ## Unverified / notes
-- Ye sirf plan hai, is item mein **koi code nahi badla**. Implementation + EXE visual check pending hai.
-- Timeline `paint()` colors QSS se nahi aate — step 3 mein palette import zaroori hoga.
+- **Status update:** P1–P3 + visual review implement aur EXE par verified
+  hain (details upar status mein aur `WINDOWS_PROGRESS.md` ke THEME
+  sections mein). P4 light theme deferred hai (optional tha), P5 font
+  pehle se Segoe UI tha.
+- Timeline `paint()` colors QSS se nahi aate — step 3 mein palette import
+  zaroori hoga (ho gaya: timeline paint ab PALETTE tokens use karta hai).
 - QSS selector specificity ka dhyaan: `objectName` selectors pehle se use ho rahe hain, wahi pattern rakho.
+- Dark theme chhoti screen/laptop par abhi unchecked hai (VR note).

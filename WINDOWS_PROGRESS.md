@@ -151,19 +151,56 @@ in the real Windows app:
   automation. Normal launches worked in many other runs; root cause not yet
   identified — please report if the app ever fails to start for you.
 
-## Item 3 — Audio volume/music/mute/solo — PENDING
+## Item 3 — Audio volume/music/mute/solo — DONE
 
-## Item 4 — Dissolve transition — PENDING
+Implemented and verified in the `QA_REPORT.md` fix logs (Item 1 volume
+`27e107a`, Item 2 mute `0d60a42`, Item 3 solo `a3305de`): volume slider
+levels, per-track mute, and multi-solo measured with real FFmpeg
+volumedetect on the exported files. Preview audio audibility itself is
+a user-ear check (agent cannot hear it).
 
-## Item 5 — Per-clip titles — PENDING
+## Item 4 — Dissolve transition — DONE
 
-## Item 6 — Grade + LUT import — PENDING
+Crossfade/dissolve transitions verified in `QA_REPORT.md` (item 6 PASS;
+GUI reachability fixes `046857a` overlap creation and `9ffdb61` click
+handler). Sequence export applies xfades; range exports drop xfades at
+cut edges (C1, unit-tested).
 
-## Item 7 — Slow motion/speed — PENDING
+## Item 5 — Per-clip titles — DONE
 
-## Item 8 — 1080p export/progress/cancel/playback — PENDING
+See the C2 section below (`Set Clip Title...` context menu, exported
+frames verified on the real EXE) and the C2 row in `FINAL_REPORT.md`.
 
-## Item 9 — Multi-track live preview compositing — PENDING (last)
+## Item 6 — Grade + LUT import — DONE
+
+See the C3 section below (Color tab LUT import, `lut3d` in preview and
+export, verified on the real EXE) plus R3 (standard size-16 cube, 1D
+rejection fix). Grade controls predate this list (`QA_REPORT.md`
+item 4).
+
+## Item 7 — Slow motion/speed — DONE
+
+Per-clip speed (slow/fast) is wired through Properties and export
+settings; verified in `QA_REPORT.md` item 4 (speed 1.5 -> duration
+halved from 12000 ms to 8000 ms) and covered by sequence-renderer
+tests. Speed < 1x gives the slow-motion behavior through the same path.
+
+## Item 8 — 1080p export/progress/cancel/playback — DONE
+
+1080p export verified real-EXE in B1 (`h264_amf`, 1920x1080 output);
+export progress/cancel status in A1; Space/Play playback routing in
+A3/A5 (picture-follows-timecode verified on the EXE). Remaining noted
+gap is playback frame cadence smoothness (A5/B2 notes), not a missing
+feature.
+
+## Item 9 — Multi-track live preview compositing — DONE
+
+`PreviewEngine` builds composed preview commands
+(`src/core/preview_command.py::build_composed_preview_command`) that
+`overlay`-composite stacked timeline clips into the single preview
+feed; exercised on the real EXE throughout the B2/A4/C-items preview
+checks. Frame cadence on 4K originals remains dependent on proxies
+(B2), not compositing itself.
 
 ## Bug 1 — Black console window flashes while scrubbing (windowed EXE) — FIXED
 
@@ -1284,10 +1321,34 @@ passed/16 skipped** (646/630 + 10 naye).
 (WM_CLOSE message). Teenon valid runs <1s mein clean exit.
 
 **Unverified / notes:** pehle do extra attempts automation flakes the
-— PC par baar-baar aane wala system "Email Scan activation" popup
+- PC par baar-baar aane wala system "Email Scan activation" popup
 (EMAILSCN.EXE) keyboard focus chura raha tha, isliye project-open
 clicks miss hue (app ka bug nahi; driver ko window-messages par
 switch karke last attempt saaf chalaya). Bounded waits ka matlab hai
-stuck worker par close aage badh jayega — worker thread ko zabardasti
+stuck worker par close aage badh jayega - worker thread ko zabardasti
 killed nahi kiya jata (export mein `terminate()` sirf last resort
 hai, preview mein pehle se tha).
+
+## Cleanup 2 — Docs counts/dates + stale pending text — DONE (docs-only)
+
+- `README.md`: test counts **656 ran / 640 passed + 16 skipped**
+  (Cleanup-1 ke naye tests ke baad ke actual numbers; pehle stale
+  634/618 the). Build line 2026-12-05 -> 2026-12-08 Cleanup-1 rebuild.
+- `docs/WINDOWS_FIXES.md`: "20 skips" -> current suite par **16 skips**
+  (historical 515/20 result note ke saath rakhi hai). Section 7 ki do
+  stale limitations bhi sahi ki: live multi-track preview compositing
+  maujud hai (`PreviewEngine` composed preview), pixmap caches bounded
+  hain (Media Bin item), bundled FFmpeg build-time par depend karta hai.
+- `THEME_PLAN.md`: neeche wala purana "sirf plan hai, implementation
+  pending" text hataya; P1–P3 DONE + P4 deferred status ke mutaabiq
+  notes likhe.
+- `WINDOWS_PROGRESS.md`: Items 3–9 ke `PENDING` headers hataye — har
+  item par DONE ke saath uska saboot/reference likha (Item 3/4/7
+  `QA_REPORT.md` fix logs, Item 5 = C2, Item 6 = C3/R3, Item 8 =
+  B1/A1/A3/A5, Item 9 = `build_composed_preview_command` overlay
+  compositing). References likhne se pehle `QA_REPORT.md`,
+  `FINAL_REPORT.md` aur code (grep) se cross-check kiya.
+
+Code change: koi nahi (docs-only is item mein), is liye EXE rebuild /
+re-verify nahi kiya. Suite state Cleanup-1 par hi hai (**unittest 656
+OK, pytest 640 passed, skipped=16**).

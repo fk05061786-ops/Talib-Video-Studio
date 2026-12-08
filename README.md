@@ -61,8 +61,8 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-Expected on this machine: **634 tests ran, 0 failures, 16 skipped**
-(unittest; pytest reports the same suite as 618 passed + 16 skipped).
+Expected on this machine: **656 tests ran, 0 failures, 16 skipped**
+(unittest; pytest reports the same suite as 640 passed + 16 skipped).
 The skipped tests use POSIX shell-script fake executables and cannot run
 on Windows.
 
@@ -74,7 +74,8 @@ on Windows.
 
 Output: `dist\TalibVideoStudio\TalibVideoStudio.exe`.
 
-This was built and launch-tested on Windows on 2026-12-05. To make the build
+This was built and launch-tested on Windows on 2026-12-08 (Cleanup 1
+rebuild; see `WINDOWS_PROGRESS.md`). To make the build
 self-contained, copy `ffmpeg.exe` and `ffprobe.exe` into `bin\` before
 building. Otherwise the EXE uses the system `PATH`.
 

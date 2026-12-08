@@ -53,8 +53,10 @@ Windows. The file is optional; FFmpeg still resolves from `PATH` or `bin\`.
 - Added a regression test that `build_drawtext()` emits an explicit
   `fontfile` when a system font is available.
 
-Result: **515 tests, 0 failures, 20 skipped** with
-`QT_QPA_PLATFORM=offscreen`. The 20 skips are POSIX-only fake-binary tests.
+Result at the time: **515 tests, 0 failures, 20 skipped** with
+`QT_QPA_PLATFORM=offscreen`. The skips are POSIX-only fake-binary tests
+(16 on the current suite — 4 of the original 20 were since replaced by
+Windows equivalents).
 
 ## 5. Packaging/content cleanup
 
@@ -83,14 +85,20 @@ Timeline thumbnails and audio waveforms were generated synchronously inside
 
 Verified with a deliberately blocking fake cache: `add_clip_to_timeline()`
 returned in 0.0012 s while the worker was blocked, and the result was applied
-after unblocking. Full suite: **515 tests, 0 failures, 20 skipped**.
+after unblocking. Full suite at the time: **515 tests, 0 failures, 20 skipped**
+(16 skips remain on the current suite; see `WINDOWS_PROGRESS.md`).
 
 ## 7. Remaining known limitations
 
 These are pre-existing product limitations, not installation failures:
 
-- No live multi-track preview compositing.
+- Live preview compositing exists (`PreviewEngine` composed preview with
+  `overlay`); playback frame cadence on large clips is still slow
+  (see A5/B2 notes in `WINDOWS_PROGRESS.md`).
 - Transitions support crossfade on a single track only.
 - Keyframes, markers, and subtitles are not fully wired to the GUI.
-- Thumbnail/waveform result caches are still unbounded.
-- No app icon or bundled FFmpeg in this copy.
+- Thumbnail/waveform pixmap caches are bounded (LRU, Media Bin item);
+  disk cache prunes at 256 dirs / 512 files.
+- No app icon. Bundled FFmpeg ships only when `bin\ffmpeg.exe` /
+  `bin\ffprobe.exe` are present at build time (the current `dist` build
+  includes them; the repo `bin\` folder itself carries just `.gitkeep`).
