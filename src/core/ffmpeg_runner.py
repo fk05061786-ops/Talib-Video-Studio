@@ -25,6 +25,11 @@ _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 STDERR_LIMIT = 200
 _ERROR_LINES = 40
 
+#: Upper bound for any single subprocess wait. Shutdown must never hang on
+#: a stuck FFmpeg child: every wait is capped at this many seconds and a
+#: process that ignores termination is killed instead of blocking forever.
+PROCESS_WAIT_TIMEOUT_SEC = 3.0
+
 
 def no_window_creationflags() -> int:
     """Creation flags that stop a child console window on Windows.
@@ -152,20 +157,36 @@ def _remove(path: Path) -> None:
         pass
 
 
+def wait_bounded(
+    process: subprocess.Popen, timeout: float = PROCESS_WAIT_TIMEOUT_SEC
+) -> Optional[int]:
+    """Wait for *process* with a hard time bound, killing it on expiry.
+
+    Each individual ``wait`` call lasts at most *timeout* seconds. A
+    process that does not exit in time is killed and waited on once more
+    (again bounded); if it still has not exited, ``None`` is returned so
+    callers move on instead of blocking forever (e.g. during app close).
+    """
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+
 def _terminate(process: subprocess.Popen) -> None:
     """Stop FFmpeg, escalating to a kill when it ignores the terminate."""
     try:
         process.terminate()
     except OSError:
         return
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        try:
-            process.kill()
-        except OSError:
-            pass
-        process.wait()
+    wait_bounded(process)
 
 
 def _close_output(process: subprocess.Popen, reader: threading.Thread) -> None:
@@ -288,8 +309,16 @@ def run_ffmpeg(
             False, "Export cancelled by user.", elapsed, tail, cancelled=True
         )
 
-    returncode = process.wait()
+    returncode = wait_bounded(process)
     _close_output(process, reader)
+    if returncode is None:
+        _remove(temp)
+        return FFmpegResult(
+            False,
+            "FFmpeg did not exit after finishing; it was killed.",
+            elapsed,
+            tail,
+        )
     if returncode != 0:
         _remove(temp)
         details = "\n".join(tail[-_ERROR_LINES:]).strip()

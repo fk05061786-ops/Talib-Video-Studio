@@ -1102,7 +1102,11 @@ class TimelinePanel(BasePanel):
         self._thumbnail_pixmaps.clear()
 
     def shutdown(self) -> None:
-        """Stop background asset workers before the panel is destroyed."""
+        """Stop background asset workers before the panel is destroyed.
+
+        The pool wait is bounded at 2 s so window close never hangs on a
+        stuck thumbnail/waveform worker.
+        """
         self._asset_epoch += 1
         self._asset_pool.clear()
         self._asset_pending.clear()

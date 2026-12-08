@@ -29,13 +29,18 @@ from src.core.preview_command import (
     normalize_mode,
     preview_dimensions,
 )
-from src.core.ffmpeg_runner import no_window_creationflags
+from src.core.ffmpeg_runner import no_window_creationflags, wait_bounded
 from src.core.preview_pacing import FramePacer
 from src.core.preview_timeline import map_frame, timeline_revision
 from src.core.timeline_ops import ms_from_frame
 from src.core.undo import TimelineState
 
 SEEK_THROTTLE_MS = 12
+
+# Bounded QThread waits on the shutdown path: no single wait exceeds 3 s,
+# so closing the app never hangs on a stuck preview worker.
+WORKER_WAIT_MS = 2000
+WORKER_TERMINATE_WAIT_MS = 1000
 
 
 class FrameDisplayWidget(QWidget):
@@ -156,11 +161,7 @@ class PreviewDecodeWorker(QThread):
                 emitted += 1
             if process.poll() is None:
                 process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            wait_bounded(process)
             stderr = b""
             if process.stderr is not None:
                 stderr = process.stderr.read()
@@ -171,8 +172,11 @@ class PreviewDecodeWorker(QThread):
             success = False
             message = str(exc)
             if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                wait_bounded(process)
         finally:
             if process is not None:
                 if process.stdout is not None:
@@ -257,15 +261,14 @@ class PreviewAudioWorker(QThread):
                     break
             if process.poll() is None:
                 process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            wait_bounded(process)
         except Exception:
             if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                wait_bounded(process)
         finally:
             if process is not None and process.stdout is not None:
                 process.stdout.close()
@@ -404,9 +407,9 @@ class PreviewEngine(QObject):
             stream.close()
         if worker is not None:
             worker.cancel()
-            if wait and not worker.wait(2000):
+            if wait and not worker.wait(WORKER_WAIT_MS):
                 worker.terminate()
-                worker.wait(1000)
+                worker.wait(WORKER_TERMINATE_WAIT_MS)
         sink = self._audio_sink
         self._audio_sink = None
         self._audio_io = None
@@ -749,9 +752,9 @@ class PreviewEngine(QObject):
         self._playing = False
         worker = self._worker
         self._cancel_worker()
-        if worker is not None and not worker.wait(2000):
+        if worker is not None and not worker.wait(WORKER_WAIT_MS):
             worker.terminate()
-            worker.wait(1000)
+            worker.wait(WORKER_TERMINATE_WAIT_MS)
         self._stop_audio(wait=True)
         self._seek_token += 1
         self._state_provider = None

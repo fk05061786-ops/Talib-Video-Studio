@@ -1246,3 +1246,48 @@ us run ka exact delay cause (cleanup waits load ke neeche stack hona
 vs click timing) reproduce nahi hua; bo7/bo8 measured runs dono 2.1s
 hain. Export Failed modal dialog ke saath X behavior intentionally
 modal rakha hai (quit se pehle OK chahiye) — note hai.
+
+## Cleanup 1 — Bounded shutdown waits (post-export exit delay) — DONE
+
+Upar wale 30s+ delay ka fix: closeEvent path ke saare waits ab bounded
+hain — har single wait <= 3s, timeout par kill/terminate karke aage.
+
+- `src/core/ffmpeg_runner.py`: naya `wait_bounded()` +
+  `PROCESS_WAIT_TIMEOUT_SEC = 3.0`. Timeout par `kill()` + ek aur bounded
+  wait; phir bhi na mare to `None` dekar aage badhta hai. `_terminate()`
+  isi helper par chalta hai (pehle 5s + unbounded `wait()` tha).
+  `run_ffmpeg` ka final `process.wait()` bhi bounded — hang ho to kill
+  karke failure result.
+- `src/ui/preview_engine.py`: decode/audio workers ke cleanup blocks
+  (terminate -> `wait(timeout=5)` -> unbounded `wait()`) `wait_bounded()`
+  par aaye; exception-path `kill()` ke baad bhi bounded wait.
+  `WORKER_WAIT_MS=2000` / `WORKER_TERMINATE_WAIT_MS=1000` constants
+  `_stop_audio` aur `shutdown` dono mein.
+- `src/ui/panels/export_panel.py`: `shutdown()` ka `thread.wait(10000)`
+  -> `wait(3000)`, na ruke to `terminate()` + `wait(1000)`.
+- `src/ui/panels/timeline.py`: pool `waitForDone(2000)` pehle se bounded
+  tha; comment add kiya.
+
+Tests: naye `tests/test_core/test_bounded_waits.py` (7: stubborn fake
+process jo kabhi exit nahi hota — kill + bounded return, never-exiting
+par `None`; `_terminate` stubborn case; AST scan ki src mein koi
+unbounded/>3s wait nahi) + `tests/test_ui/test_bounded_shutdown.py`
+(3: fake stuck QThread par ExportPanel/PreviewEngine shutdown, fake
+pool par TimelinePanel shutdown — sab <=3000ms waits ke saath turant
+return). **Full suite: unittest Ran 656 OK (skipped=16); pytest 640
+passed/16 skipped** (646/630 + 10 naye).
+
+**Asli EXE par verify kiya:** rebuilt EXE (08-12 13:12, bundled FFmpeg
+9.1) par 4K slice (10.07s) full export ke baad X/WM_CLOSE, exit time
+0.1s poll granularity se naapa: **attempt 2 = 0.92s rc=0, attempt 3 =
+0.73s rc=0** (coordinate X click), **attempt 4 = 0.70s rc=0**
+(WM_CLOSE message). Teenon valid runs <1s mein clean exit.
+
+**Unverified / notes:** pehle do extra attempts automation flakes the
+— PC par baar-baar aane wala system "Email Scan activation" popup
+(EMAILSCN.EXE) keyboard focus chura raha tha, isliye project-open
+clicks miss hue (app ka bug nahi; driver ko window-messages par
+switch karke last attempt saaf chalaya). Bounded waits ka matlab hai
+stuck worker par close aage badh jayega — worker thread ko zabardasti
+killed nahi kiya jata (export mein `terminate()` sirf last resort
+hai, preview mein pehle se tha).

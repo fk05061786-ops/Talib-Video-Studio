@@ -770,14 +770,20 @@ class ExportPanel(BasePanel):
             self._export_thread.cancel()
 
     def shutdown(self) -> None:
-        """Cancel a running export and wait for the worker to stop."""
+        """Cancel a running export and wait for the worker to stop.
+
+        Every wait is bounded (at most 3 s) so closing the window never
+        hangs on a stuck worker: the FFmpeg runner kills its child with
+        bounded waits, so a cancelled worker normally notices at once;
+        ``terminate()`` is only a last resort before giving up.
+        """
         thread = self._export_thread
         if thread is None:
             return
         thread.cancel()
-        # The runner stops FFmpeg within five seconds; waiting longer keeps
-        # the process from being orphaned by a forced thread kill.
-        thread.wait(10000)
+        if not thread.wait(3000):
+            thread.terminate()
+            thread.wait(1000)
 
     def _clear_export_thread(self) -> None:
         """Drop the worker reference once the thread has really finished."""
