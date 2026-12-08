@@ -1582,3 +1582,32 @@ clean exit (poll 0) — `main.py` ka window-icon path crash nahi kiya.
 is item mein nahi liya (extracted icon + VersionInfo hi saboot
 hain); source-run (`python src/main.py`) par window icon Item 5
 mein dikhega to wahan note hoga.
+
+## Verify 5 — Fresh venv: pip install + src\main.py launch — DONE
+
+Scratch mein naya venv (`scratch\talib_qa\freshvenv`, system
+Python 3.12.10 se): `pip install -r requirements.txt` **exit 0** —
+PySide6 6.12.1 (+ Essentials/Addons/Pdf/WebEngine, shiboken6)
+install hua, `pip check` clean ("No broken requirements found").
+Requirements mein sirf `PySide6>=6.6,<7` hai aur wahi kaafi nikla.
+
+**Launch test:** fresh venv ke python se `src\main.py` (cwd repo
+root, stripped PATH — isliye bundled/system ffmpeg nahi milta):
+window **3.2s** mein aa gaya, title `Talib Video Studio`, poori UI
+render hui (timeline empty, status bar mein laal
+"FFmpeg: missing | ffprobe: missing" — stripped PATH par expected
+behavior, app phir bhi khula). WM_CLOSE par exit **0.21s, rc=0**;
+koi stray process nahi bacha, error log mein kuch nahi likha gaya.
+Screenshot `shots\verify5_fresh_launch.png` (OpenCode terminal
+kuch hissa dhakta hai; app title/status dikhte hain).
+
+Pehle driver run mein window nahi mila tha kyunke venv
+`python.exe` trampoline hai — window child interpreter process ki
+hoti hai, PID match fail hua. Qt-class matching par fix karke
+doosra run upar wala hai (pehla run bhi asal mein launch hua tha,
+screenshot mein app dikha tha).
+
+**Unverified:** fresh venv mein poora test suite nahi chalaya
+(pytest requirements-dev mein hai; is item ka scope install +
+launch tha); ffmpeg ke saath source-run export bhi nahi (stripped
+PATH par ffmpeg missing hona design hai).
