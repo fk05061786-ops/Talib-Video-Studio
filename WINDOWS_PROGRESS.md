@@ -1769,3 +1769,37 @@ Evidence: `scratch\talib_audio_fix\af5_analysis.json`,
 playback audio ka ear-test is session mein nahi hua (fix bas
 sequence-render graph ka hai); lambe real-world clips par yahi
 fixture-class volumedetect chalaya gaya (8s tones).
+
+## Real-test Bugfix 2 — Export FPS (panel wins)
+
+Root cause: `export_helpers.sequence_render_geometry()` fps priority
+preset > sequence > panel thi. Sequence fps project settings se aata
+hai jo clips se detect hota hai (real test mein 100fps sources par
+100), isiliye Export panel ka FPS (spin, default 30) timeline export
+mein hamesha override ho jata tha.
+
+Fix (minimal): sirf fps chain reorder — `settings.fps` (panel) >
+preset fps > sequence fps > 30. Resolution priority unchanged
+(preset > sequence > panel). Panel par preset select karne se spin
+preset fps le leta hai (export_panel) aur dialog preset
+`merge_export_settings` mein panel settings overwrite karta hai,
+isliye preset fps ab bhi panel value ke through respect hota hai.
+Sequence fps ab sirf bina-panel-fps wale programmatic callers ka
+fallback hai (existing fractional/invalid tests waise hi pass).
+
+Tests: 3 naye `test_export_helpers` mein (panel 30 vs sequence 100
+real repro, panel preset se upar, fractional 29.97 preserved).
+Suite: pytest 661 passed/16 skipped; unittest Ran 677 OK (16 skipped).
+
+Asli EXE verify (fix2 build, alternate distpath `dist_fix2`):
+`talib_realtest\realtest_rebuild.tvs` khola (13 clips, 100fps
+sources, panel FPS=30 screenshot `shots\f2_export_tab.png` mein) �?"
+Export Video se poora export (wall ~120s to completion dialog) �?"
+ffprobe output `avg_frame_rate=30/1`, `r_frame_rate=30/1`,
+`nb_frames=834`, duration 27.81s. Volumedetect mean �^'14.7 dB /
+max �^'1.9 dB �?" Bugfix 1 ka audio fix is real 27.8s project par bhi
+confirm (pehle yahi project silent tha).
+
+Known remaining (is fix mein nahi): resolution priority ab bhi
+preset > sequence > panel hai; panel spin range 15�?"60 hai isliye
+100fps output panel se set nahi ho sakta (intended: panel hi control).
