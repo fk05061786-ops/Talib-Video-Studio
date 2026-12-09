@@ -490,6 +490,19 @@ class ExportPanel(BasePanel):
             self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
         if "lut_path" in settings:
             self._lut_path = settings.get("lut_path") or None
+        # The encoder choice round-trips as settings["codec"] (see
+        # current_settings). Guarded like lut_path above: partial dicts
+        # (e.g. the import path) that omit it must not reset the combo.
+        # Project load normalizes a missing codec to None first, so a
+        # saved Auto still resets a previously used encoder.
+        if "codec" in settings:
+            codec = str(settings.get("codec") or "")
+            if codec and codec != "Auto (render preset)":
+                if self._encoder_combo.findText(codec) < 0:
+                    self._encoder_combo.addItem(codec)
+                self._encoder_combo.setCurrentText(codec)
+            else:
+                self._encoder_combo.setCurrentText("Auto (render preset)")
         if "proxy" in settings:
             proxy = normalize_proxy(settings.get("proxy"))
             self._proxy_enabled.setChecked(proxy.enabled)
@@ -517,6 +530,10 @@ class ExportPanel(BasePanel):
         encoder = self._encoder_combo.currentText()
         if encoder and encoder != "Auto (render preset)":
             settings["codec"] = encoder
+        else:
+            # _current_settings may still hold a codec restored earlier;
+            # Auto must not leak it into the next save/export.
+            settings.pop("codec", None)
         return settings
 
     def _apply_render_preset(self, label: str) -> None:

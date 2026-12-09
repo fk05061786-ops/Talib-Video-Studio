@@ -1596,9 +1596,19 @@ class MainWindow(QMainWindow):
         if self._export_panel is not None:
             settings = dict(document.export_settings)
             settings["proxy"] = proxy.to_dict()
+            # A saved Auto encoder omits "codec" (and old projects omit
+            # "lut_path" entirely); normalize both so loading such a
+            # project resets the combo and clears the export LUT instead
+            # of leaking the previous project's values in this session.
+            settings.setdefault("codec", None)
+            settings.setdefault("lut_path", None)
             if document.text_style is not None:
                 settings["text_style"] = document.text_style
             self._export_panel.set_export_settings(settings)
+            # The Color panel only syncs the LUT once at startup; mirror
+            # the loaded project's LUT into it (no signal emission).
+            if self._color_panel is not None:
+                self._color_panel.set_lut_path(settings.get("lut_path"))
         self._proxy_manager.set_settings(proxy.to_dict())
         self._use_proxies_action.setChecked(proxy.enabled)
         # Restore the saved Set In/Set Out export range into the
