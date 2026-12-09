@@ -71,8 +71,10 @@ class TestColorExpansion(unittest.TestCase):
 
     def test_inline_hex_swept_to_palette(self):
         # THEME_PLAN.md phase 3: inline hex in panels/main window now
-        # comes from PALETTE tokens (two semantic literals remain:
-        # ffmpeg-ok green #2ecc71 and marker amber #f0c674).
+        # comes from PALETTE tokens. Premiere Phase 1: monitor and
+        # main_window no longer carry inline stylesheets at all (QSS
+        # objectNames / dynamic properties instead); timeline and
+        # workspace still read PALETTE for QGraphics painting.
         files = (
             "src/ui/main_window.py",
             "src/ui/panels/monitor.py",
@@ -84,7 +86,14 @@ class TestColorExpansion(unittest.TestCase):
             source = (ROOT / rel).read_text(encoding="utf-8")
             for token in old_hexes:
                 self.assertNotIn(token, source, f"{rel} still has {token}")
+        for rel in ("src/ui/panels/timeline.py", "src/ui/panels/workspace.py"):
+            source = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("PALETTE", source, rel)
+        monitor = (ROOT / "src/ui/panels/monitor.py").read_text(encoding="utf-8")
+        self.assertNotIn("setStyleSheet", monitor)
+        main_window = (ROOT / "src/ui/main_window.py").read_text(encoding="utf-8")
+        self.assertNotIn("#2ecc71", main_window)
+        self.assertIn('setProperty(\n            "ffmpegState"', main_window)
 
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:

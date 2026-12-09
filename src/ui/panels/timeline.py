@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
-from src.ui.colors import PALETTE, expand
+from src.ui.colors import PALETTE
 from src.ui.panels.base_panel import BasePanel
 from src.core.timeline import TimelineItem as CoreItem, TimelineTrack as CoreTrack
 from src.core.timecode import format_timecode
@@ -594,20 +594,15 @@ class TrackHeader(QFrame):
         self.track_type = track_type
         self.setFixedWidth(TRACK_HEADER_WIDTH)
         self.setFixedHeight(TRACK_HEIGHT)
-        self.setObjectName("panel-container")
-        header_bg = PALETTE["bg-light"] if track_type == "video" else PALETTE["bg-mid"]
-        self.setStyleSheet(
-            f"background-color: {header_bg}; "
-            f"border: 1px solid {PALETTE['border-dark']};"
+        self.setObjectName(
+            "track-header-video" if track_type == "video" else "track-header-audio"
         )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
 
         self.name_label = QLabel(name)
-        self.name_label.setStyleSheet(
-            f"font-weight: bold; font-size: 10px; color: {PALETTE['text-secondary']};"
-        )
+        self.name_label.setObjectName("track-header-name")
         layout.addWidget(self.name_label)
 
         btns = QHBoxLayout()
@@ -718,7 +713,7 @@ class TimelinePanel(BasePanel):
 
         ctrl_bar = QFrame()
         ctrl_bar.setFixedHeight(40)
-        ctrl_bar.setStyleSheet(expand("background-color: var(--bg-mid); border-bottom: 1px solid var(--border-dark);"))
+        ctrl_bar.setObjectName("timeline-control-bar")
         ctrl_layout = QHBoxLayout(ctrl_bar)
 
         self.timecode_lbl = QLabel("00:00:00:00")
@@ -818,14 +813,12 @@ class TimelinePanel(BasePanel):
         ctrl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         ctrl_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         ctrl_scroll.setWidget(ctrl_bar)
-        ctrl_scroll.setStyleSheet(
-            expand("background-color: var(--bg-mid); border-bottom: 1px solid var(--border-dark);")
-        )
+        ctrl_scroll.setObjectName("timeline-control-scroll")
         self.layout.addWidget(ctrl_scroll)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet(expand("background-color: var(--bg-dark); border: none;"))
+        scroll.setObjectName("timeline-scroll")
 
         container = QWidget()
         container_layout = QHBoxLayout(container)

@@ -1,9 +1,8 @@
 /* Talib Video Studio - Premiere-like dark NLE theme.
    Colors reference palette tokens from src/ui/colors.py,
    expanded to literals by expand() at load time (src/main.py).
-   A few semantic literals stay hardcoded: separators #101010,
-   scrollbar thumb #4a4a4a, hover #3a3a3a, disabled #666666,
-   checked tint #2f5f8f, status colours #f0c674/#9fb3c8/#7fa6c9. */
+   Phase 1 (PREMIERE_PRO_UI_PLAN): every color is a palette token;
+   no literal colors remain in this sheet. */
 
 QMainWindow, QWidget {
     background-color: var(--bg-dark);
@@ -12,7 +11,7 @@ QMainWindow, QWidget {
     font-size: 12px;
 }
 
-QMainWindow::separator { width: 4px; height: 4px; background: #101010; }
+QMainWindow::separator { width: 4px; height: 4px; background: var(--separator-bg); }
 
 QToolBar {
     background-color: var(--bg-mid);
@@ -27,43 +26,60 @@ QToolBar QToolButton {
     padding: 5px 9px;
     color: var(--text-primary);
 }
-QToolBar QToolButton:hover { background-color: #3a3a3a; border-color: var(--accent-blue); }
-QToolBar QToolButton:checked { background-color: #2f5f8f; border-color: var(--accent-blue); color: var(--panel-header-fg); }
-QToolBar QToolButton:disabled { color: #666666; background-color: var(--bg-mid); }
+QToolBar QToolButton:hover { background-color: var(--hover-bg); border-color: var(--accent-blue); }
+QToolBar QToolButton:checked { background-color: var(--checked-bg); border-color: var(--accent-blue); color: var(--panel-header-fg); }
+QToolBar QToolButton:disabled { color: var(--disabled-fg); background-color: var(--bg-mid); }
 
 QDockWidget {
     background-color: var(--bg-dark);
     border: 1px solid var(--border-dark);
 }
 QDockWidget::title {
-    background-color: var(--bg-light);
-    border-bottom: 1px solid var(--border-mid);
+    background-color: var(--panel-tab-bg);
+    border-bottom: 2px solid var(--accent-blue);
     padding: 5px 8px;
     text-align: left;
-    color: var(--panel-header-fg);
+    color: var(--panel-tab-active-fg);
     font-weight: bold;
 }
-QDockWidget::close-button, QDockWidget::float-button { background: var(--bg-light); }
+QDockWidget::close-button, QDockWidget::float-button { background: var(--panel-header-bg); }
 
 QFrame[objectName="panel-container"] {
     background-color: var(--bg-mid);
     border: 1px solid var(--border-dark);
     border-radius: 3px;
 }
-QFrame[objectName="panel-header"] { background-color: var(--bg-light); border-bottom: 1px solid var(--border-dark); }
+QFrame[objectName="panel-header"] { background-color: var(--panel-header-bg); border-bottom: 1px solid var(--border-dark); }
+QFrame#track-header-video { background-color: var(--bg-light); border: 1px solid var(--border-dark); }
+QFrame#track-header-audio { background-color: var(--bg-mid); border: 1px solid var(--border-dark); }
+QFrame#timeline-control-bar { background-color: var(--bg-mid); border-bottom: 1px solid var(--border-dark); }
+QFrame#monitor-display-frame { background-color: var(--bg-dark); border: 2px solid var(--border-dark); }
+QFrame#monitor-display-frame[monitorActive="true"] { border-color: var(--accent-blue); }
 
-QLabel[objectName="panel-title"] { font-weight: bold; font-size: 13px; color: var(--panel-header-fg); }
+QLabel[objectName="panel-title"] { font-weight: bold; font-size: 14px; color: var(--panel-header-fg); }
+QLabel[objectName="monitor-label"] { color: var(--text-secondary); font-size: 12px; }
+QLabel[objectName="in-out-display"] { color: var(--text-secondary); font-size: 11px; }
+QLabel[objectName="monitor-overlay"] {
+    color: var(--text-primary);
+    background-color: rgba(0, 0, 0, 140);
+    font-family: "Courier New", monospace;
+    font-size: 10px;
+    padding: 2px;
+}
+QLabel#track-header-name { font-weight: bold; font-size: 10px; color: var(--text-secondary); }
 QLabel[objectName="timecode-display"], QLabel#timecode-display {
     background-color: var(--timecode-bg);
     border: 1px solid var(--border-dark);
     color: var(--timecode-fg);
-    font-family: "Courier New", monospace;
+    font-family: "Courier New", "Consolas", monospace;
     font-size: 15px;
     font-weight: bold;
     padding: 3px 8px;
     border-radius: 3px;
 }
-QLabel[objectName="ffmpeg-status"] { font-size: 11px; }
+QLabel#ffmpeg-status { color: var(--status-ffmpeg); font-size: 11px; }
+QLabel#ffmpeg-status[ffmpegState="ok"] { color: var(--status-ok); }
+QLabel#ffmpeg-status[ffmpegState="missing"] { color: var(--danger); }
 
 QPushButton {
     background-color: var(--bg-light);
@@ -72,9 +88,9 @@ QPushButton {
     padding: 5px 10px;
     color: var(--text-primary);
 }
-QPushButton:hover { background-color: #3a3a3a; border-color: var(--accent-blue); }
+QPushButton:hover { background-color: var(--hover-bg); border-color: var(--accent-blue); }
 QPushButton:pressed { background-color: var(--selected); }
-QPushButton:disabled { color: #666666; background-color: var(--bg-mid); border-color: var(--border-dark); }
+QPushButton:disabled { color: var(--disabled-fg); background-color: var(--bg-mid); border-color: var(--border-dark); }
 QPushButton[objectName="primary-action"], QPushButton#primary-action,
 QPushButton#export_btn { background-color: var(--selected); border-color: var(--accent-blue); color: var(--panel-header-fg); }
 QPushButton[objectName="primary-action"]:hover,
@@ -107,6 +123,9 @@ QSlider::groove:horizontal { height: 5px; background: var(--bg-light); border: 1
 QSlider::handle:horizontal { width: 14px; height: 14px; margin: -6px 0; border-radius: 7px; background: var(--accent-blue); border: 1px solid var(--bg-dark); }
 QSlider::groove:vertical { width: 5px; background: var(--bg-light); border: 1px solid var(--border-mid); border-radius: 2px; }
 QSlider::handle:vertical { height: 14px; width: 14px; margin: 0 -6px; border-radius: 7px; background: var(--accent-blue); border: 1px solid var(--bg-dark); }
+QSlider#monitor-scrubber::groove:horizontal { height: 6px; background-color: var(--bg-light); border: 1px solid var(--border-mid); margin: 8px 0; }
+QSlider#monitor-scrubber::handle:horizontal { width: 16px; height: 16px; background-color: var(--accent-blue); border: 2px solid var(--bg-mid); margin: -6px 0; border-radius: 8px; }
+QSlider#monitor-scrubber::handle:horizontal:hover { background-color: var(--accent-blue); }
 
 QProgressBar { background: var(--bg-mid); border: 1px solid var(--border-mid); border-radius: 3px; text-align: center; height: 18px; }
 QProgressBar::chunk { background-color: var(--selected); }
@@ -123,19 +142,24 @@ QListWidget::item:selected, QTreeWidget::item:selected { background-color: var(-
 
 QGraphicsView { background-color: var(--bg-dark); border: 1px solid var(--border-dark); }
 QScrollArea { background-color: var(--bg-dark); border: none; }
+QScrollArea#timeline-control-scroll { background-color: var(--bg-mid); border-bottom: 1px solid var(--border-dark); }
+QScrollArea#timeline-scroll { background-color: var(--bg-dark); border: none; }
 QScrollBar:vertical { width: 11px; background: var(--bg-light); }
-QScrollBar::handle:vertical { background: #4a4a4a; border-radius: 5px; min-height: 20px; }
+QScrollBar::handle:vertical { background: var(--scrollbar-thumb); border-radius: 5px; min-height: 20px; }
+QScrollBar::handle:vertical:hover { background: var(--accent-blue); }
 QScrollBar:horizontal { height: 11px; background: var(--bg-light); }
-QScrollBar::handle:horizontal { background: #4a4a4a; border-radius: 5px; min-width: 20px; }
+QScrollBar::handle:horizontal { background: var(--scrollbar-thumb); border-radius: 5px; min-width: 20px; }
+QScrollBar::handle:horizontal:hover { background: var(--accent-blue); }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 
-QSplitter::handle { background-color: #101010; border: 1px solid var(--bg-light); }
-QSplitter::handle:hover { background-color: var(--accent-blue); }
+QSplitter::handle { background-color: var(--splitter-bg); border: 1px solid var(--border-dark); }
+QSplitter::handle:hover { background-color: var(--splitter-hover); }
 
 QTabWidget::pane { border: 1px solid var(--border-dark); background: var(--bg-dark); }
-QTabBar::tab { background: var(--bg-light); border: 1px solid var(--border-mid); padding: 5px 12px; color: var(--text-secondary); }
-QTabBar::tab:selected { background: var(--bg-light); color: var(--accent-blue); border-bottom-color: var(--accent-blue); }
-QTabBar::tab:hover { color: var(--panel-header-fg); }
+QTabBar::tab { background: var(--panel-tab-bg); border: 1px solid var(--border-dark); padding: 5px 12px; color: var(--text-secondary); }
+QTabBar::tab:hover { background: var(--hover-bg); color: var(--panel-tab-active-fg); }
+QTabBar::tab:selected { background: var(--panel-header-bg); color: var(--panel-tab-active-fg); border-bottom: 2px solid var(--accent-blue); }
+QTabBar::tab:selected:hover { background: var(--panel-header-bg); color: var(--panel-tab-active-fg); }
 
 QStatusBar { background-color: var(--bg-dark); border-top: 1px solid var(--border-dark); color: var(--text-secondary); }
 QStatusBar QLabel { padding: 2px 4px; }
@@ -146,20 +170,20 @@ QMenuBar::item:selected { background-color: var(--selected); }
 QMenu { background-color: var(--bg-light); border: 1px solid var(--border-mid); padding: 4px; }
 QMenu::item { padding: 6px 24px; }
 QMenu::item:selected { background-color: var(--selected); }
-QMenu::separator { height: 1px; background: #3a3a3a; margin: 4px 8px; }
+QMenu::separator { height: 1px; background: var(--border-dark); margin: 4px 8px; }
 
 QToolTip { background-color: var(--bg-light); color: var(--text-primary); border: 1px solid var(--border-mid); padding: 4px; }
 
-QLabel#dirty-status { color: #f0c674; font-weight: bold; }
-QLabel#timeline-status { color: #9fb3c8; }
-QLabel#ffmpeg-status { color: #7fa6c9; }
+QLabel#dirty-status { color: var(--status-dirty); font-weight: bold; }
+QLabel#timeline-status { color: var(--status-timeline); }
+QLabel#ffmpeg-status { color: var(--status-ffmpeg); }
 
 QPushButton#prev_frame_btn, QPushButton#next_frame_btn,
 QPushButton#play_btn, QPushButton#pause_btn, QPushButton#stop_btn {
     min-width: 34px;
     padding: 5px 8px;
 }
-QPushButton#fullscreen_btn { color: #9fb3c8; }
+QPushButton#fullscreen_btn { color: var(--status-timeline); }
 
 QDockWidget::close-button, QDockWidget::float-button {
     border-radius: 2px;

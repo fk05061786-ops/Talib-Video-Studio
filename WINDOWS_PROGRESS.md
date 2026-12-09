@@ -2422,3 +2422,89 @@ Files touched: `src/ui/dialogs.py`, `src/ui/panels/media_bin.py`,
 `FINAL_REPORT.md`.
 `src/app/project.py` / `src/core/project_file.py` / timeline.py
 UNTOUCHED.
+
+## Premiere Pro UI Phase 1 — theme tokens + QSS polish (DONE)
+
+Scope (PREMIERE_PRO_UI_PLAN Phase 1 only, no layout/logic change):
+light timecode tokens (G1/D3), panel-tab/dock-title look (G2),
+tokenized splitter/scrollbar/status literals (G10/G15), inline
+stylesheet removal on monitors/track headers/status label.
+
+### VERIFIED
+
+- `src/ui/colors.py`: `timecode-fg` green -> light (#e6e6e6 family),
+  `timecode-bg` -> near-black; new tokens `panel-tab-bg`,
+  `panel-tab-active-fg`, `panel-header-bg`, `splitter-bg`,
+  `splitter-hover`, `scrollbar-thumb`, `disabled-fg`, `checked-bg`,
+  `hover-bg`, `separator-bg`, `status-dirty`, `status-timeline`,
+  `status-ffmpeg`, `status-ok` — values equal to the former literals.
+- `src/ui/theme.qss`: zero literal hex colors left (all tokens);
+  `QDockWidget::title` dark tab strip + 2px accent underline + light
+  text; `QTabBar::tab:selected` accent underline, `:hover` state;
+  splitter handle token colors + hover accent; scrollbar thumb token
+  + hover; timecode rule keeps Courier New with Consolas fallback;
+  spin/combo arrow placeholders unchanged.
+- `src/ui/panels/monitor.py`: all inline stylesheets removed —
+  timecode/in-out/monitor labels, overlays (objectName
+  `monitor-overlay`), scrubber (`monitor-scrubber`), and monitor
+  frames now QSS `monitor-display-frame` with the `monitorActive`
+  dynamic property (polish on switch); playback logic untouched.
+- `src/ui/panels/timeline.py`: TrackHeader inline bg removed ->
+  `track-header-video`/`track-header-audio` + `track-header-name`
+  QSS; timeline control bar/scrolls also QSS objectNames.
+  QGraphics `PALETTE` painting untouched.
+- `src/ui/main_window.py`: FFmpeg status inline color (incl. the old
+  green literal) replaced by `ffmpegState` dynamic property
+  (`ok`/`missing`) styled in QSS; behaviour/text unchanged.
+- `src/ui/player.py`: already QSS-driven (`timecode-display`), no
+  change needed — token change alone fixes its digits.
+- Tests: updated `test_inline_hex_swept_to_palette`; new
+  `tests/test_ui/test_premiere_phase1_theme.py` (token values, no-hex
+  QSS, expanded sheet clean, panel-tab rules, no inline stylesheets
+  on monitor/player/timeline, offscreen widget/QSS-parse test).
+  Targeted run: 14 passed (theme + media-bin QSS harness).
+  Timeline/player-wiring targeted: 30 passed.
+  Full suite: **746 passed / 16 skipped / 8 warnings** (baseline
+  740 + 6 new; zero regressions, same warning count).
+- EXE rebuilt (`scripts/build_exe.py --copy-ffmpeg-from` winget
+  ffmpeg-9.1 bin); `bin\` clean after build (only `.gitkeep`).
+- Real EXE GUI session (scratch
+  `C:\Users\asus\MasterWorkspace\scratch\talib_premiere_p1\`,
+  CWD=scratch, empty project, clean X exit rc 0 twice;
+  screenshots `p1_02_main.png`, `p1_03_clean.png` in scratch):
+  toolbar + program-monitor + timeline timecodes all light/white
+  digits on dark (no green anywhere); dock titles (Project /
+  Media Bin, Color) show dark strip + blue accent underline;
+  bottom tab bars show selected accent underline; track headers
+  V lighter than A; status bar `Saved` amber, `Timeline: empty`
+  blue-grey, `FFmpeg: 9.1 | ffprobe: 9.1` green — all via QSS /
+  dynamic property; no layout shift vs baseline.
+- Zero QSS parse warnings: scratch CWD produced **no**
+  `talib_video_studio_error.log` at all (handler only writes on
+  warning); faulthandler log has only enable-lines. Offscreen
+  harness test also asserts zero "Could not parse stylesheet".
+
+### UNVERIFIED (honest)
+
+- Pure-QSS limitation: every dock title gets the same accent
+  underline (Qt QSS cannot distinguish the raised dock in a
+  tabified group from the others there; tabified docks display
+  via `QTabBar`, where `:selected` underline is exact). A
+  per-dock active/inactive title distinction would need a
+  dynamic property on raise — deferred, not in Phase 1 scope.
+- Remaining inline stylesheets outside Phase 1 scope were left
+  as-is (workspace/media_bin/export/dialogs static token styles
+  from THEME P3); they use `PALETTE`/`expand()` correctly and do
+  not affect monitors, timecode, or panel tabs.
+- Light theme remains deferred (plan decision); Phase 1 is
+  dark-theme tokens/QSS only.
+- GUI verify used an empty project (no media loaded): monitor
+  active-frame border switching and scrubber look verified
+  offscreen in tests, not by clicking Source/Program in the EXE
+  screenshot (frames verified via property assertions).
+
+Files touched: `src/ui/colors.py`, `src/ui/theme.qss`,
+`src/ui/panels/monitor.py`, `src/ui/panels/timeline.py`,
+`src/ui/main_window.py`, `tests/test_ui/test_colors.py`, naya
+`tests/test_ui/test_premiere_phase1_theme.py`, `WINDOWS_PROGRESS.md`.
+Project Panel Steps 1-6 code untouched.

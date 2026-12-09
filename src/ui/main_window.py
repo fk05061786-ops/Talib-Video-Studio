@@ -80,7 +80,6 @@ from src.app.startup import init_effect_registry
 from src.utils.ffmpeg import export_kwargs
 from src.utils.ffmpeg_manager import FFmpegManager
 from src.app.session import Session
-from src.ui.colors import PALETTE
 from src.ui.preview_engine import PreviewEngine
 
 logger = logging.getLogger(__name__)
@@ -592,9 +591,13 @@ class MainWindow(QMainWindow):
             f"  |  ffprobe: {status.ffprobe.version or 'missing'}"
         )
         self._ffmpeg_status_label.setText(text)
-        self._ffmpeg_status_label.setStyleSheet(
-            "color: #2ecc71;" if status.ok else f"color: {PALETTE['danger']};"
+        self._ffmpeg_status_label.setProperty(
+            "ffmpegState", "ok" if status.ok else "missing"
         )
+        style = self._ffmpeg_status_label.style()
+        style.unpolish(self._ffmpeg_status_label)
+        style.polish(self._ffmpeg_status_label)
+        self._ffmpeg_status_label.update()
 
     def configure_ffmpeg(self) -> None:
         """Open the FFmpeg settings dialog and refresh dependent components."""

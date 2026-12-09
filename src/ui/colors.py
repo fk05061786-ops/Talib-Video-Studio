@@ -16,13 +16,32 @@ PALETTE = {
     "text-primary": "#e6e6e6",
     "text-secondary": "#9a9a9a",
     "panel-header-fg": "#ffffff",
-    "timecode-bg": "#101810",
-    "timecode-fg": "#5ce65c",
+    # Phase 1 (PREMIERE_PRO_UI_PLAN D3/G1): Premiere timecode digits are
+    # light/white on a near-black readout, not green.
+    "timecode-bg": "#101010",
+    "timecode-fg": "#e6e6e6",
     "accent-blue": "#2680eb",
     "danger": "#e05a4e",
     "track-video": "#2d4a68",
     "track-audio": "#20503c",
     "selected": "#2680eb",
+    # Phase 1 panel-tab / dock title tokens (G2).
+    "panel-tab-bg": "#232323",
+    "panel-tab-active-fg": "#e6e6e6",
+    "panel-header-bg": "#2a2a2a",
+    # Phase 1 control-state tokens (G10/G15): former literals in theme.qss.
+    "splitter-bg": "#101010",
+    "splitter-hover": "#2680eb",
+    "scrollbar-thumb": "#4a4a4a",
+    "disabled-fg": "#666666",
+    "checked-bg": "#2f5f8f",
+    "hover-bg": "#3a3a3a",
+    "separator-bg": "#101010",
+    # Phase 1 status/semantic tokens (Step 1.2): behaviour unchanged.
+    "status-dirty": "#f0c674",
+    "status-timeline": "#9fb3c8",
+    "status-ffmpeg": "#7fa6c9",
+    "status-ok": "#2ecc71",
 }
 
 
