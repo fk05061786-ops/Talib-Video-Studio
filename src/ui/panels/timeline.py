@@ -55,6 +55,9 @@ from PySide6.QtWidgets import (
 from src.ui.colors import PALETTE
 from src.ui.panels.base_panel import BasePanel
 from src.core.audio_meter import compute_meter_level
+from src.core.chroma import normalize_chroma
+from src.core.grading import normalize_grade
+from src.core.text_styles import style_from_dict
 from src.ui.widgets.audio_meter import MasterAudioMeter
 from src.core.timeline import TimelineItem as CoreItem, TimelineTrack as CoreTrack
 from src.core.timecode import format_timecode
@@ -1898,14 +1901,42 @@ class TimelinePanel(BasePanel):
         out_point = max(in_point, out_point)
         speed = max(0.25, min(4.0, speed))
         duration = max(1, int((out_point - in_point) / speed))
-        item.clip_data.update(
-            {
-                "in_point_ms": in_point,
-                "out_point_ms": out_point,
-                "speed": speed,
-                "duration": duration,
-            }
-        )
+        merged = {
+            "in_point_ms": in_point,
+            "out_point_ms": out_point,
+            "speed": speed,
+            "duration": duration,
+        }
+        # Phase 4 Effect Controls keys: replaced wholesale with fresh
+        # normalized copies (never mutated in place), which keeps
+        # shallow snapshot copies safe for undo.
+        if "opacity" in updates:
+            merged["opacity"] = max(
+                0.0, min(1.0, float(updates["opacity"]))
+            )
+        if "fade_in_ms" in updates:
+            merged["fade_in_ms"] = max(0, int(updates["fade_in_ms"]))
+        if "fade_out_ms" in updates:
+            merged["fade_out_ms"] = max(0, int(updates["fade_out_ms"]))
+        if "chroma" in updates:
+            merged["chroma"] = normalize_chroma(updates["chroma"]).to_dict()
+        if "text_style" in updates:
+            value = updates["text_style"]
+            merged["text_style"] = (
+                style_from_dict(value).to_dict()
+                if isinstance(value, dict)
+                else None
+            )
+        if "grade" in updates:
+            value = updates["grade"]
+            merged["grade"] = (
+                normalize_grade(value).to_dict()
+                if isinstance(value, dict)
+                else None
+            )
+        if "volume" in updates:
+            merged["volume"] = max(0.0, float(updates["volume"]))
+        item.clip_data.update(merged)
         item._update_geometry()
         item.update()
         self.clip_trimmed.emit(item.clip_data, in_point, out_point)

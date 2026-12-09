@@ -5,7 +5,7 @@ from .media_bin import MediaBinPanel
 from .monitor import MonitorPanel
 from .timeline import TimelinePanel
 from .export_panel import ExportPanel
-from .workspace import ColorPanel, EffectsPanel, PropertiesPanel
+from .workspace import ColorPanel, EffectControlsPanel, EffectsPanel, PropertiesPanel
 
 __all__ = [
     "BasePanel",
@@ -14,6 +14,7 @@ __all__ = [
     "TimelinePanel",
     "ExportPanel",
     "EffectsPanel",
+    "EffectControlsPanel",
     "PropertiesPanel",
     "ColorPanel",
 ]

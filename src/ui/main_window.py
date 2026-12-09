@@ -48,8 +48,8 @@ from .panels import (
     EffectsPanel,
     ExportPanel,
     MediaBinPanel,
+    EffectControlsPanel,
     MonitorPanel,
-    PropertiesPanel,
     TimelinePanel,
 )
 from src.core.media import get_media_info
@@ -325,9 +325,9 @@ class MainWindow(QMainWindow):
         self.splitDockWidget(
             self._source_monitor_dock, self._media_bin_dock, Qt.Vertical
         )
-        self._properties_panel = PropertiesPanel(self)
+        self._properties_panel = EffectControlsPanel(self)
         self._properties_dock = dock(
-            "Properties", "properties_dock", self._properties_panel,
+            "Effect Controls", "properties_dock", self._properties_panel,
             Qt.LeftDockWidgetArea,
         )
         self.tabifyDockWidget(self._source_monitor_dock, self._properties_dock)
@@ -439,7 +439,7 @@ class MainWindow(QMainWindow):
             ("Project / Media Bin", self._media_bin_dock),
             ("Source Monitor", self._source_monitor_dock),
             ("Effects", self._effects_dock),
-            ("Properties", self._properties_dock),
+            ("Effect Controls", self._properties_dock),
             ("Color", self._color_dock),
             ("Export", self._export_dock),
         )

@@ -2723,3 +2723,113 @@ Files touched: `src/core/timecode.py`, `src/core/timeline.py`,
 `tests/test_ui/test_premiere_phase3.py` (new), `WINDOWS_PROGRESS.md`.
 Project Panel Steps 1-6 (a4b231d), Phase 1 (940ff06) and Phase 2
 (3f6b405) behaviour preserved. Phase 4 deliberately untouched.
+
+## Premiere Pro UI Phase 4 - Lumetri sections + Effect Controls + final E2E (DONE)
+
+Implemented the final phase of `PREMIERE_PRO_UI_PLAN.md`, preserving
+Project Panel Steps 1-6 (a4b231d), Phase 1 theme/QSS (940ff06),
+Phase 2 workspace (3f6b405) and Phase 3 (2300a22). Full pytest suite:
+**794 passed, 16 skipped, 8 warnings** (780 baseline + 14 new
+Phase-4 tests), zero regressions, zero QSS parse warnings. EXE
+rebuilt via `scripts/build_exe.py --copy-ffmpeg-from` (winget
+ffmpeg-9.1 bin); `bin\` clean after build (`.gitkeep` only).
+
+Note: `PREMIERE_PRO_UI_PLAN.md` on disk is itself truncated mid-Step
+4.2 (ends at 'Premiere pattern: selecte...', 4054 chars missing, same
+in the committed blob). Step 4.1 was complete; 4.2 was implemented
+from the surviving fragment + gap G13 + the task text (real Effect
+Controls in the TL dock, every control wired to genuine clip/render
+state per D2, no decorative controls).
+
+### VERIFIED
+
+- **Lumetri-style ColorPanel (4.1):** collapsible 'Basic Correction'
+  and 'LUT' section headers (checkable `QToolButton`, theme tokens,
+  chevron flips, bodies hide/show); the existing 6 grade sliders live
+  in Basic Correction with numeric readouts; double-click a slider
+  resets it to its default; Reset Color kept. No 'Creative' section -
+  the grade engine has exactly 6 fields (locked by a test), so a
+  Creative section would have been decorative (D2).
+- **Lumetri header bug found by the GUI probe and fixed:** the
+  section headers rendered as bare chevrons - QToolButton defaults to
+  ToolButtonIconOnly, so the text never painted. Fix:
+  `setToolButtonStyle(TextBesideIcon)` + expanding size policy, with
+  regression asserts (header text + sizeHint). EXE rebuilt after the
+  fix; headers now show 'Basic Correction' / 'LUT' on screen, and
+  clicking the header collapses/expands the section in the real EXE.
+- **Real Effect Controls panel (4.2):** replaces the temporary
+  Properties stand-in in the same TL dock (tabified beside Source
+  Monitor; dock objectName `properties_dock` and all Phase 2 preset
+  wiring unchanged). Five groups, each with an enable checkbox that
+  gates its parameters, all writing genuine per-clip state through
+  `TimelinePanel.update_clip` (normalized with the same core helpers
+  the renderer uses, fresh dicts so undo snapshots stay safe):
+  Text Overlay (`text_style` via `style_from_dict`, size + POSITIONS
+  combo), Chroma Key (`normalize_chroma`), Color Grade (6 sliders,
+  same specs as ColorPanel), Fades & Opacity (`opacity` +
+  `fade_in_ms`/`fade_out_ms`), Audio Levels (flat `volume`).
+  Toggle-off writes neutral/None values, never decorative state.
+  'Apply to Clip' commits one undo entry per apply; the old
+  speed/In/Out controls are kept in a Source group.
+- **Renderer proof (unit):** a clip with text+chroma+grade+volume+
+  fades builds a sequence command containing `chromakey=`, `drawtext=`,
+  `eq=`, `volume=` and `afade=` (real lavfi-generated media).
+- **Real-GUI final sweep** (scratch only, copied sample clip;
+  original media untouched):
+  - Effect Controls tab beside Source Monitor in the TL dock;
+    clicking the timeline clip populates it (speed/In/Out shown).
+  - Text Overlay typed 'P4' + Chroma Key enabled + Apply to Clip ->
+    status 'Clip properties updated', Program Monitor renders the
+    P4 text, clip label becomes 'alpha_beach.mp4 - P4'; saved `.tvs`
+    contains chroma `enabled:true` and `text_style.text 'P4'`;
+    reopening restores both.
+  - Lumetri: Basic Correction collapse/expand on screen; Brightness
+    slider drag moves the readout 0.00 -> 0.66.
+  - Workspace switcher: Color / Effects / Audio / Export presets all
+    applied in the EXE (Export preset raises the Export Panel).
+  - Steps 1-6 smoke: Import Media -> bin row (3.00s 30fps) ->
+    timeline V1+A1 clips (Phase 3 targets) -> save -> reopen.
+  - **Export render in the GUI:** Export Panel 'Export Video' opens
+    the export dialog (output prefilled
+    `alpha_beach_exported.mp4`); render completes ('Export Complete',
+    elapsed 0:01 in the app dialog). Bundled ffprobe of the output:
+    h264 1920x1080 30fps + aac, **duration 3.000000s**, size 58459 B.
+    Bundled ffmpeg volumedetect: **mean_volume -21.1 dB,
+    max_volume -17.7 dB** (real audio in the export).
+  - Zero QSS parse warnings: no `talib_video_studio_error.log`
+    created in the scratch CWD across all Phase 4 launches;
+    offscreen harness asserts zero 'Could not parse stylesheet' with
+    the full expanded sheet. `bin\` contains only `.gitkeep`.
+
+### UNVERIFIED (honest)
+
+- The plan file's Step 4.2 body is missing on disk (truncated, see
+  note above); the Effect Controls design follows the surviving
+  fragment, G13 and decision D2, not a complete spec text.
+- Fade In/Out spins write `fade_in_ms`/`fade_out_ms`, which the
+  sequence renderer consumes as **audio** fades; per-clip video fade
+  is transition-driven in core and has no clip parameter to wire.
+- Apply-button model, not live Premiere-style editing: parameter
+  tweaks take effect on Apply (one undo entry per apply).
+- Audio Levels row is flat `volume` only; the nested audio
+  mute/solo settings are not consumed by the sequence render path,
+  so a mute checkbox would have been decorative and was omitted.
+- Grade/Fades/Audio group toggles were exercised offscreen (unit
+  tests); on screen, Text + Chroma + Apply and the lower groups
+  (via scroll) were screenshot-proven.
+- Final export launch exit: the automation did not click the
+  'Export Complete' modal OK, so that launch ended by driver kill
+  (rc1) after the render finished - the exported file, the success
+  dialog and the probe numbers above are the proof; earlier Phase 4
+  launches exited rc0 clean. Ctrl+O/Ctrl+S dialog typing also flaked
+  in automation (slow-typing needed); app-side paths are test-covered.
+
+Files touched: `src/ui/panels/workspace.py`,
+`src/ui/panels/timeline.py`, `src/ui/panels/__init__.py`,
+`src/ui/main_window.py`, `src/ui/theme.qss`,
+`tests/test_ui/test_premiere_phase4.py` (new),
+`tests/test_ui/test_workspace_ui.py`, `tests/test_ui/test_colors.py`,
+`WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.
+Project Panel Steps 1-6 (a4b231d), Phase 1 (940ff06), Phase 2
+(3f6b405) and Phase 3 (2300a22) behaviour preserved. This completes
+the Premiere Pro UI plan (Phases 1-4); no further phase follows.

@@ -73,8 +73,10 @@ class TestColorExpansion(unittest.TestCase):
         # THEME_PLAN.md phase 3: inline hex in panels/main window now
         # comes from PALETTE tokens. Premiere Phase 1: monitor and
         # main_window no longer carry inline stylesheets at all (QSS
-        # objectNames / dynamic properties instead); timeline and
-        # workspace still read PALETTE for QGraphics painting.
+        # objectNames / dynamic properties instead); timeline still
+        # reads PALETTE for QGraphics painting. Premiere Phase 4:
+        # workspace panels are tokenized to QSS objectNames too (no
+        # PALETTE import, no inline stylesheets).
         files = (
             "src/ui/main_window.py",
             "src/ui/panels/monitor.py",
@@ -86,9 +88,10 @@ class TestColorExpansion(unittest.TestCase):
             source = (ROOT / rel).read_text(encoding="utf-8")
             for token in old_hexes:
                 self.assertNotIn(token, source, f"{rel} still has {token}")
-        for rel in ("src/ui/panels/timeline.py", "src/ui/panels/workspace.py"):
-            source = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("PALETTE", source, rel)
+        timeline = (ROOT / "src/ui/panels/timeline.py").read_text(encoding="utf-8")
+        self.assertIn("PALETTE", timeline)
+        workspace = (ROOT / "src/ui/panels/workspace.py").read_text(encoding="utf-8")
+        self.assertNotIn("setStyleSheet", workspace)
         monitor = (ROOT / "src/ui/panels/monitor.py").read_text(encoding="utf-8")
         self.assertNotIn("setStyleSheet", monitor)
         main_window = (ROOT / "src/ui/main_window.py").read_text(encoding="utf-8")

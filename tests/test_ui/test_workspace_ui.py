@@ -54,7 +54,7 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
             "Project / Media Bin",
             "Source Monitor",
             "Effects",
-            "Properties",
+            "Effect Controls",
             "Color",
             "Export",
         ):

@@ -1,4 +1,4 @@
-"""Workspace panels for the NLE layout: Effects, Properties and Color.
+"""Workspace panels for the NLE layout: Effects, Effect Controls and Color.
 
 These panels edit real export settings or real timeline clip data. Effects
 that are not implemented are not advertised as available.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -21,13 +21,19 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QSlider,
     QFrame,
+    QScrollArea,
+    QCheckBox,
+    QComboBox,
+    QToolButton,
+    QSizePolicy,
     QFileDialog,
     QMessageBox,
 )
 
+from src.core.chroma import normalize_chroma
 from src.core.grading import is_valid_cube_lut, normalize_grade
+from src.core.text_styles import POSITIONS, TextStyle, style_from_dict
 from src.ui.panels.base_panel import BasePanel
-from src.ui.colors import PALETTE
 
 
 EFFECT_TARGETS: Dict[str, str] = {
@@ -76,8 +82,8 @@ class EffectsPanel(BasePanel):
             "Effects map to working export controls. Third-party plug-ins "
             "are not rendered."
         )
+        note.setObjectName("muted-label")
         note.setWordWrap(True)
-        note.setStyleSheet(f"color: {PALETTE['text-secondary']}; font-size: 11px;")
         layout.addWidget(note)
 
     def connect_signals(self) -> None:
@@ -103,20 +109,83 @@ class EffectsPanel(BasePanel):
             self.effect_requested.emit(self._targets.get(item.text(), "export"))
 
 
-class PropertiesPanel(BasePanel):
-    """Inspect and edit the selected timeline clip."""
+_GRADE_SPECS = (
+    ("brightness", -100, 100, 0),
+    ("contrast", 0, 200, 100),
+    ("saturation", 0, 200, 100),
+    ("vibrance", -100, 100, 0),
+    ("warmth", -100, 100, 0),
+    ("tint", -100, 100, 0),
+)
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+class EffectControlsPanel(BasePanel):
+    """Per-clip effect controls wired to real render/clip state.
+
+    Each group edits the same clip-dict keys the sequence renderer
+    and preview consume (``text_style``, ``chroma``, ``grade``,
+    ``opacity``, ``fade_in_ms``/``fade_out_ms``, flat ``volume``),
+    so every control here changes actual output. Edits are emitted
+    on Apply as one ``properties_changed`` dict; the timeline
+    persists them through a single undoable commit. A group that
+    is toggled off emits its neutral value (no text, no grade,
+    chroma disabled, full opacity, unity volume).
+    """
 
     properties_changed = Signal(dict)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         self._clip_id: Optional[str] = None
+        self._text_drafts: Dict[str, str] = {}
+        self._base_text: Dict[str, Any] = TextStyle().to_dict()
         super().__init__(parent)
+
+    def _group(self, form: QVBoxLayout, key: str, title: str):
+        frame = QFrame()
+        frame.setObjectName("effect-group")
+        box = QVBoxLayout(frame)
+        box.setContentsMargins(6, 6, 6, 6)
+        box.setSpacing(4)
+        toggle = QCheckBox(title)
+        toggle.setObjectName(f"fx-{key}")
+        toggle.setProperty("fxToggle", True)
+        box.addWidget(toggle)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(3)
+        box.addWidget(body)
+        toggle.toggled.connect(body.setEnabled)
+        body.setEnabled(False)
+        form.addWidget(frame)
+        return toggle, body_layout
+
+    @staticmethod
+    def _slider_row(parent_layout, label, low, high, value=0):
+        row = QHBoxLayout()
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(low, high)
+        slider.setValue(value)
+        readout = QLabel(str(value))
+        readout.setFixedWidth(42)
+        row.addWidget(QLabel(label), 1)
+        row.addWidget(slider, 2)
+        row.addWidget(readout)
+        parent_layout.addLayout(row)
+        return slider, readout
 
     def setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
-        title = QLabel("Properties")
+        title = QLabel("Effect Controls")
         title.setObjectName("panel-title")
         layout.addWidget(title)
 
@@ -124,23 +193,31 @@ class PropertiesPanel(BasePanel):
         self._name.setWordWrap(True)
         layout.addWidget(self._name)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        form = QVBoxLayout(body)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(6)
+
         frame = QFrame()
         frame.setObjectName("panel-container")
-        form = QVBoxLayout(frame)
+        form_layout = QVBoxLayout(frame)
         self._path = QLabel("")
+        self._path.setObjectName("muted-label")
         self._path.setWordWrap(True)
-        self._path.setStyleSheet(f"color: {PALETTE['text-secondary']}; font-size: 11px;")
-        form.addWidget(self._path)
+        form_layout.addWidget(self._path)
         self._info = QLabel("")
         self._info.setWordWrap(True)
-        form.addWidget(self._info)
+        form_layout.addWidget(self._info)
 
         self._speed = QDoubleSpinBox()
         self._speed.setRange(0.25, 4.0)
         self._speed.setSingleStep(0.05)
         self._speed.setValue(1.0)
-        form.addWidget(QLabel("Playback speed"))
-        form.addWidget(self._speed)
+        form_layout.addWidget(QLabel("Playback speed"))
+        form_layout.addWidget(self._speed)
 
         edge_row = QHBoxLayout()
         self._in_point = QSpinBox()
@@ -152,14 +229,105 @@ class PropertiesPanel(BasePanel):
         edge_row.addWidget(self._in_point, 1)
         edge_row.addWidget(QLabel("Out"))
         edge_row.addWidget(self._out_point, 1)
-        form.addLayout(edge_row)
-        layout.addWidget(frame)
+        form_layout.addLayout(edge_row)
+        form.addWidget(frame)
+
+        # Text overlay (core/text_styles TextStyle via drawtext).
+        self._text_toggle, text_box = self._group(form, "text", "Text Overlay")
+        self._text_field = QLineEdit()
+        self._text_field.setPlaceholderText("Overlay text")
+        text_box.addWidget(self._text_field)
+        text_row = QHBoxLayout()
+        self._text_size = QSpinBox()
+        self._text_size.setRange(8, 200)
+        self._text_size.setValue(48)
+        self._text_pos = QComboBox()
+        self._text_pos.addItems([p.title() for p in POSITIONS])
+        text_row.addWidget(QLabel("Size"))
+        text_row.addWidget(self._text_size)
+        text_row.addWidget(QLabel("Position"))
+        text_row.addWidget(self._text_pos, 1)
+        text_box.addLayout(text_row)
+
+        # Chroma key (core/chroma chromakey filter).
+        self._chroma_toggle, chroma_box = self._group(
+            form, "chroma", "Chroma Key"
+        )
+        self._chroma_color = QComboBox()
+        self._chroma_color.addItems(["green", "blue", "white", "black"])
+        chroma_box.addWidget(self._chroma_color)
+        self._chroma_sim, self._chroma_sim_out = self._slider_row(
+            chroma_box, "Similarity", 0, 100, 20
+        )
+        self._chroma_sim.valueChanged.connect(
+            lambda v: self._chroma_sim_out.setText(f"{v / 100.0:.2f}")
+        )
+        self._chroma_blend, self._chroma_blend_out = self._slider_row(
+            chroma_box, "Blend", 0, 100, 5
+        )
+        self._chroma_blend.valueChanged.connect(
+            lambda v: self._chroma_blend_out.setText(f"{v / 100.0:.2f}")
+        )
+
+        # Color grade (same six fields as the Color panel).
+        self._grade_toggle, grade_box = self._group(
+            form, "grade", "Color Grade"
+        )
+        self._grade_sliders: Dict[str, QSlider] = {}
+        self._grade_readouts: Dict[str, QLabel] = {}
+        for name, low, high, value in _GRADE_SPECS:
+            slider, readout = self._slider_row(
+                grade_box, name.title(), low, high, value
+            )
+            readout.setText(f"{value / 100.0:.2f}")
+            slider.valueChanged.connect(
+                lambda _v, n=name: self._grade_readouts[n].setText(
+                    f"{self._grade_sliders[n].value() / 100.0:.2f}"
+                )
+            )
+            self._grade_sliders[name] = slider
+            self._grade_readouts[name] = readout
+
+        # Fades & opacity (consumed by renderer fade filters).
+        self._fade_toggle, fade_box = self._group(
+            form, "fades", "Fades & Opacity"
+        )
+        self._opacity, self._opacity_out = self._slider_row(
+            fade_box, "Opacity", 0, 100, 100
+        )
+        self._opacity.valueChanged.connect(
+            lambda v: self._opacity_out.setText(f"{v / 100.0:.2f}")
+        )
+        fade_row = QHBoxLayout()
+        self._fade_in = QSpinBox()
+        self._fade_out = QSpinBox()
+        for spin in (self._fade_in, self._fade_out):
+            spin.setRange(0, 60000)
+            spin.setSuffix(" ms")
+        fade_row.addWidget(QLabel("Fade in"))
+        fade_row.addWidget(self._fade_in, 1)
+        fade_row.addWidget(QLabel("Fade out"))
+        fade_row.addWidget(self._fade_out, 1)
+        fade_box.addLayout(fade_row)
+
+        # Audio levels (flat volume consumed by the render chain).
+        self._audio_toggle, audio_box = self._group(
+            form, "audio", "Audio Levels"
+        )
+        self._volume, self._volume_out = self._slider_row(
+            audio_box, "Volume", 0, 200, 100
+        )
+        self._volume.valueChanged.connect(
+            lambda v: self._volume_out.setText(f"{v}%")
+        )
+
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
 
         apply_btn = QPushButton("Apply to Clip")
         apply_btn.setObjectName("primary-action")
         apply_btn.clicked.connect(self._apply)
         layout.addWidget(apply_btn)
-        layout.addStretch(1)
 
     def connect_signals(self) -> None:
         pass
@@ -186,17 +354,135 @@ class PropertiesPanel(BasePanel):
             f"Duration {duration} ms"
         )
 
+        # Text overlay: text_style wins; legacy text_overlay is honoured.
+        ts_data = data.get("text_style")
+        if isinstance(ts_data, dict):
+            style = style_from_dict(ts_data)
+        elif data.get("text_overlay"):
+            style = style_from_dict({"text": str(data["text_overlay"])})
+        else:
+            style = TextStyle()
+        self._base_text = style.to_dict()
+        draft = self._text_drafts.get(self._clip_id, "")
+        self._text_field.setText(str(style.text) or draft)
+        self._text_size.setValue(int(style.size))
+        position = str(style.position).title()
+        if self._text_pos.findText(position) < 0:
+            self._text_pos.addItem(position)
+        self._text_pos.setCurrentText(position)
+        self._text_toggle.setChecked(bool(style.text))
+
+        # Chroma key.
+        chroma = normalize_chroma(data.get("chroma"))
+        color = str(chroma.color)
+        if self._chroma_color.findText(color) < 0:
+            self._chroma_color.addItem(color)
+        self._chroma_color.setCurrentText(color)
+        self._chroma_sim.setValue(int(round(chroma.similarity * 100)))
+        self._chroma_sim_out.setText(f"{chroma.similarity:.2f}")
+        self._chroma_blend.setValue(int(round(chroma.blend * 100)))
+        self._chroma_blend_out.setText(f"{chroma.blend:.2f}")
+        self._chroma_toggle.setChecked(bool(chroma.enabled))
+
+        # Color grade: enabled when the clip carries a grade dict.
+        grade_data = data.get("grade")
+        grade = normalize_grade(grade_data)
+        for name, slider in self._grade_sliders.items():
+            value = getattr(grade, name)
+            slider.setValue(int(round(value * 100)))
+            self._grade_readouts[name].setText(f"{value:.2f}")
+        self._grade_toggle.setChecked(isinstance(grade_data, dict))
+
+        # Fades & opacity.
+        opacity = max(0.0, min(1.0, _as_float(data.get("opacity"), 1.0)))
+        fade_in = max(0, int(_as_float(data.get("fade_in_ms"), 0.0)))
+        fade_out = max(0, int(_as_float(data.get("fade_out_ms"), 0.0)))
+        self._opacity.setValue(int(round(opacity * 100)))
+        self._opacity_out.setText(f"{opacity:.2f}")
+        self._fade_in.setValue(fade_in)
+        self._fade_out.setValue(fade_out)
+        self._fade_toggle.setChecked(
+            opacity < 1.0 or fade_in > 0 or fade_out > 0
+        )
+
+        # Audio levels.
+        volume = max(0.0, _as_float(data.get("volume"), 1.0))
+        percent = max(0, min(200, int(round(volume * 100))))
+        self._volume.setValue(percent)
+        self._volume_out.setText(f"{percent}%")
+        self._audio_toggle.setChecked(abs(volume - 1.0) > 1e-9)
+
     def _apply(self) -> None:
         if self._clip_id is None:
             return
+        self._text_drafts[self._clip_id] = self._text_field.text()
+
+        if self._text_toggle.isChecked() and self._text_field.text().strip():
+            text_data = dict(self._base_text)
+            text_data.update(
+                {
+                    "text": self._text_field.text(),
+                    "size": int(self._text_size.value()),
+                    "position": self._text_pos.currentText().lower(),
+                }
+            )
+            text_style: Optional[Dict[str, Any]] = style_from_dict(
+                text_data
+            ).to_dict()
+        else:
+            text_style = None
+
+        chroma = normalize_chroma(
+            {
+                "enabled": self._chroma_toggle.isChecked(),
+                "color": self._chroma_color.currentText(),
+                "similarity": self._chroma_sim.value() / 100.0,
+                "blend": self._chroma_blend.value() / 100.0,
+            }
+        ).to_dict()
+
+        if self._grade_toggle.isChecked():
+            grade: Optional[Dict[str, Any]] = normalize_grade(
+                {
+                    name: slider.value() / 100.0
+                    for name, slider in self._grade_sliders.items()
+                }
+            ).to_dict()
+        else:
+            grade = None
+
+        if self._fade_toggle.isChecked():
+            opacity = self._opacity.value() / 100.0
+            fade_in = int(self._fade_in.value())
+            fade_out = int(self._fade_out.value())
+        else:
+            opacity, fade_in, fade_out = 1.0, 0, 0
+
+        volume = (
+            self._volume.value() / 100.0
+            if self._audio_toggle.isChecked()
+            else 1.0
+        )
+
         self.properties_changed.emit(
             {
                 "id": self._clip_id,
                 "speed": self._speed.value(),
                 "in_point_ms": self._in_point.value(),
                 "out_point_ms": self._out_point.value(),
+                "opacity": opacity,
+                "fade_in_ms": fade_in,
+                "fade_out_ms": fade_out,
+                "chroma": chroma,
+                "text_style": text_style,
+                "grade": grade,
+                "volume": volume,
             }
         )
+
+
+# Backwards-compatible name: the panel was "Properties" before Phase 4.
+PropertiesPanel = EffectControlsPanel
 
 
 class ColorPanel(BasePanel):
@@ -208,6 +494,28 @@ class ColorPanel(BasePanel):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
 
+    def _section_header(self, layout: QVBoxLayout, text: str) -> QToolButton:
+        header = QToolButton()
+        header.setObjectName("lumetri-section")
+        header.setText(text)
+        # Without this the button defaults to IconOnly and the label
+        # is never painted or sized for (Phase-4 GUI probe found the
+        # headers rendering as bare chevron boxes).
+        header.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        header.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed
+        )
+        header.setCheckable(True)
+        header.setChecked(True)
+        header.setArrowType(Qt.DownArrow)
+        header.toggled.connect(
+            lambda on, h=header: h.setArrowType(
+                Qt.DownArrow if on else Qt.RightArrow
+            )
+        )
+        layout.addWidget(header)
+        return header
+
     def setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -218,28 +526,36 @@ class ColorPanel(BasePanel):
 
         self._sliders: Dict[str, Any] = {}
         self._readouts: Dict[str, QLabel] = {}
-        specs = (
-            ("brightness", -100, 100, 0),
-            ("contrast", 0, 200, 100),
-            ("saturation", 0, 200, 100),
-            ("vibrance", -100, 100, 0),
-            ("warmth", -100, 100, 0),
-            ("tint", -100, 100, 0),
-        )
-        for name, low, high, value in specs:
+        self._grade_defaults: Dict[str, int] = {}
+
+        # Lumetri-style collapsible sections (Phase 4). The engine's
+        # grade has exactly the six fields below, so there is no
+        # Creative section to offer (plan decision D2).
+        basic_header = self._section_header(layout, "Basic Correction")
+        basic_body = QWidget()
+        basic = QVBoxLayout(basic_body)
+        basic.setContentsMargins(0, 0, 0, 0)
+        basic.setSpacing(3)
+        for name, low, high, value in _GRADE_SPECS:
             row = QHBoxLayout()
             slider = QSlider(Qt.Horizontal)
             slider.setRange(low, high)
             slider.setValue(value)
             slider.valueChanged.connect(lambda _v, n=name: self._emit_grade())
+            slider.installEventFilter(self)
             readout = QLabel(f"{value / 100.0:.2f}")
             readout.setFixedWidth(42)
             row.addWidget(QLabel(name.title()), 1)
             row.addWidget(slider, 2)
             row.addWidget(readout)
-            layout.addLayout(row)
+            basic.addLayout(row)
             self._sliders[name] = slider
             self._readouts[name] = readout
+            self._grade_defaults[name] = value
+        layout.addWidget(basic_body)
+        basic_header.toggled.connect(basic_body.setVisible)
+        self._basic_header = basic_header
+        self._basic_body = basic_body
 
         reset = QPushButton("Reset Color")
         reset.clicked.connect(self.reset)
@@ -248,9 +564,14 @@ class ColorPanel(BasePanel):
         # LUT import (C3): a .cube file applied via ffmpeg lut3d in
         # both preview and export, after the grade sliders above.
         self._lut_path: Optional[str] = None
-        layout.addWidget(QLabel("LUT (.cube):"))
+        lut_header = self._section_header(layout, "LUT")
+        lut_body = QWidget()
+        lut_box = QVBoxLayout(lut_body)
+        lut_box.setContentsMargins(0, 0, 0, 0)
+        lut_box.setSpacing(3)
+        lut_box.addWidget(QLabel("LUT (.cube):"))
         self._lut_label = QLabel("No LUT")
-        layout.addWidget(self._lut_label)
+        lut_box.addWidget(self._lut_label)
         lut_row = QHBoxLayout()
         import_lut = QPushButton("Import LUT...")
         import_lut.clicked.connect(self._import_lut)
@@ -258,8 +579,22 @@ class ColorPanel(BasePanel):
         clear_lut.clicked.connect(self._clear_lut)
         lut_row.addWidget(import_lut, 1)
         lut_row.addWidget(clear_lut, 1)
-        layout.addLayout(lut_row)
+        lut_box.addLayout(lut_row)
+        layout.addWidget(lut_body)
+        lut_header.toggled.connect(lut_body.setVisible)
+        self._lut_header = lut_header
+        self._lut_body = lut_body
         layout.addStretch(1)
+
+    def eventFilter(self, watched, event) -> bool:
+        # Premiere pattern: double-click a slider to reset it to its
+        # default (valueChanged then re-emits the grade as usual).
+        if event.type() == QEvent.MouseButtonDblClick:
+            for name, slider in self._sliders.items():
+                if watched is slider:
+                    slider.setValue(self._grade_defaults.get(name, 0))
+                    return True
+        return super().eventFilter(watched, event)
 
     def connect_signals(self) -> None:
         pass

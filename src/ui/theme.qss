@@ -218,3 +218,20 @@ QLineEdit#timecode-entry[timecodeInvalid="true"] {
 QToolButton#track-mute-btn:checked { background: var(--danger); color: var(--panel-header-fg); }
 QToolButton#track-target-btn:checked { background: var(--selected); color: var(--panel-header-fg); }
 QToolButton#track-visibility-btn:!checked { color: var(--disabled-fg); }
+QLabel[objectName="muted-label"] { color: var(--text-secondary); font-size: 11px; }
+QToolButton#lumetri-section {
+    background: var(--bg-light);
+    border: 1px solid var(--border-dark);
+    color: var(--panel-header-fg);
+    font-weight: bold;
+    text-align: left;
+    padding: 4px 8px;
+}
+QToolButton#lumetri-section:hover { background: var(--hover-bg); }
+QToolButton#lumetri-section:checked { background: var(--bg-mid); }
+QFrame[objectName="effect-group"] {
+    background: var(--bg-mid);
+    border: 1px solid var(--border-dark);
+    border-radius: 3px;
+}
+QCheckBox[fxToggle="true"] { color: var(--text-primary); font-weight: bold; }
