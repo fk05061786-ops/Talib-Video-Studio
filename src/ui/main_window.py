@@ -18,7 +18,7 @@ from typing import List, Optional
 
 from typing import Any
 from PySide6.QtCore import Qt, Signal, QObject, QEvent, QByteArray
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -117,6 +117,8 @@ class MainWindow(QMainWindow):
         self._session = Session()
         self._dirty = False
         self._saved_workspace: dict = {}
+        self._applying_workspace = False
+        self._active_workspace: Optional[str] = "editing"
         self._ffmpeg_manager = FFmpegManager(config=self._config)
         self._proxy_manager = ProxyManager(
             ffmpeg_bin=self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
@@ -242,6 +244,30 @@ class MainWindow(QMainWindow):
         preview_action = QWidgetAction(self)
         preview_action.setDefaultWidget(self._preview_mode_combo)
         toolbar.addAction(preview_action)
+
+        # Phase 2 (Step 2.2 / D6): exclusive workspace switcher.
+        toolbar.addSeparator()
+        self._workspace_group = QActionGroup(self)
+        self._workspace_group.setExclusive(True)
+        self._workspace_actions = {}
+        for ws_name, ws_label in (
+            ("editing", "Editing"),
+            ("color", "Color"),
+            ("effects", "Effects"),
+            ("audio", "Audio"),
+            ("export", "Export"),
+        ):
+            ws_action = QAction(ws_label, self)
+            ws_action.setObjectName(f"workspace-{ws_name}")
+            ws_action.setCheckable(True)
+            ws_action.setToolTip(f"{ws_label} workspace")
+            ws_action.triggered.connect(
+                lambda _checked=False, n=ws_name: self.apply_workspace_preset(n)
+            )
+            self._workspace_group.addAction(ws_action)
+            self._workspace_actions[ws_name] = ws_action
+            toolbar.addAction(ws_action)
+        self._workspace_actions["editing"].setChecked(True)
         self.addToolBar(toolbar)
 
         # ------------------------------------------------------------------
@@ -281,29 +307,37 @@ class MainWindow(QMainWindow):
             self.addDockWidget(area, widget_dock)
             return widget_dock
 
-        self._media_bin_panel = MediaBinPanel(self)
-        self._media_bin_dock = dock(
-            "Project / Media Bin", "media_bin_dock", self._media_bin_panel,
-            Qt.LeftDockWidgetArea,
-        )
+        self._applying_workspace = True
+        # Phase 2 (Step 2.1 / D1): Premiere 4-quadrant arrangement.
+        # Top-left = Source Monitor (+ Properties tab, temporary home
+        # of Effect Controls until Phase 4); bottom-left = Project /
+        # Media Bin (+ Effects tab); right = Color + Export tab group.
         self._monitor_panel = MonitorPanel(self, mode="source")
         self._source_monitor_dock = dock(
             "Source Monitor", "source_monitor_dock", self._monitor_panel,
             Qt.LeftDockWidgetArea,
         )
+        self._media_bin_panel = MediaBinPanel(self)
+        self._media_bin_dock = dock(
+            "Project / Media Bin", "media_bin_dock", self._media_bin_panel,
+            Qt.LeftDockWidgetArea,
+        )
+        self.splitDockWidget(
+            self._source_monitor_dock, self._media_bin_dock, Qt.Vertical
+        )
+        self._properties_panel = PropertiesPanel(self)
+        self._properties_dock = dock(
+            "Properties", "properties_dock", self._properties_panel,
+            Qt.LeftDockWidgetArea,
+        )
+        self.tabifyDockWidget(self._source_monitor_dock, self._properties_dock)
         self._effects_panel = EffectsPanel(self)
         self._effects_dock = dock(
             "Effects", "effects_dock", self._effects_panel,
             Qt.LeftDockWidgetArea,
         )
-        self.tabifyDockWidget(self._media_bin_dock, self._source_monitor_dock)
         self.tabifyDockWidget(self._media_bin_dock, self._effects_dock)
 
-        self._properties_panel = PropertiesPanel(self)
-        self._properties_dock = dock(
-            "Properties", "properties_dock", self._properties_panel,
-            Qt.RightDockWidgetArea,
-        )
         self._color_panel = ColorPanel(self)
         self._color_dock = dock(
             "Color", "color_dock", self._color_panel, Qt.RightDockWidgetArea,
@@ -312,19 +346,36 @@ class MainWindow(QMainWindow):
         self._export_dock = dock(
             "Export", "export_dock", self._export_panel, Qt.RightDockWidgetArea,
         )
-        self.tabifyDockWidget(self._properties_dock, self._color_dock)
-        self.tabifyDockWidget(self._properties_dock, self._export_dock)
+        self.tabifyDockWidget(self._color_dock, self._export_dock)
+        self._source_monitor_dock.raise_()
         self._media_bin_dock.raise_()
-        self._properties_dock.raise_()
         # Keep Color reachable on-screen by default (Windows dock tabs can hide it).
         self._color_dock.raise_()
 
         if hasattr(self, "resizeDocks"):
             self.resizeDocks(
-                [self._media_bin_dock, self._properties_dock],
-                [280, 320],
+                [self._source_monitor_dock, self._color_dock],
+                [320, 300],
                 Qt.Horizontal,
             )
+            self.resizeDocks(
+                [self._source_monitor_dock, self._media_bin_dock],
+                [300, 260],
+                Qt.Vertical,
+            )
+        # D6: any manual dock change drops the named-workspace state.
+        for _dock in (
+            self._media_bin_dock,
+            self._source_monitor_dock,
+            self._effects_dock,
+            self._properties_dock,
+            self._color_dock,
+            self._export_dock,
+        ):
+            _dock.visibilityChanged.connect(self._on_dock_visibility_changed)
+            _dock.dockLocationChanged.connect(self._on_dock_location_changed)
+        self._applying_workspace = False
+        self._set_active_workspace("editing")
 
         self._build_menu_bar()
 
@@ -438,6 +489,148 @@ class MainWindow(QMainWindow):
         raw = decode_dock_state(value)
         return None if raw is None else QByteArray(raw)
 
+    # Phase 2 (Step 2.2 / D6): named workspace presets. ``visible`` is
+    # the set of dock objectNames shown, ``raise`` lists docks to raise
+    # in order (last raise wins per tab group), ``splitter_frac`` is the
+    # Program/Timeline share of the central vertical splitter, and
+    # ``dock_sizes`` optionally resizes the left/right dock columns.
+    WORKSPACE_PRESETS = {
+        "editing": {
+            "visible": {
+                "media_bin_dock", "source_monitor_dock", "effects_dock",
+                "properties_dock", "color_dock", "export_dock",
+            },
+            "raise": ["source_monitor_dock", "media_bin_dock", "color_dock"],
+            "splitter_frac": 0.6,
+            "meter_expanded": False,
+            "dock_sizes": ([320, 300], Qt.Horizontal),
+        },
+        "color": {
+            "visible": {
+                "media_bin_dock", "properties_dock", "color_dock", "export_dock",
+            },
+            "raise": ["color_dock"],
+            "splitter_frac": 0.55,
+            "meter_expanded": False,
+            "dock_sizes": ([260, 420], Qt.Horizontal),
+        },
+        "effects": {
+            "visible": {
+                "media_bin_dock", "source_monitor_dock", "effects_dock",
+                "properties_dock", "color_dock", "export_dock",
+            },
+            "raise": ["properties_dock", "effects_dock", "color_dock"],
+            "splitter_frac": 0.58,
+            "meter_expanded": False,
+            "dock_sizes": ([340, 280], Qt.Horizontal),
+        },
+        "audio": {
+            "visible": {
+                "media_bin_dock", "source_monitor_dock", "effects_dock",
+                "properties_dock", "color_dock", "export_dock",
+            },
+            "raise": ["source_monitor_dock", "media_bin_dock"],
+            "splitter_frac": 0.42,
+            "meter_expanded": True,
+            "dock_sizes": ([320, 300], Qt.Horizontal),
+        },
+        "export": {
+            "visible": {
+                "media_bin_dock", "source_monitor_dock", "color_dock", "export_dock",
+            },
+            "raise": ["export_dock"],
+            "splitter_frac": 0.57,
+            "meter_expanded": False,
+            "dock_sizes": ([280, 400], Qt.Horizontal),
+        },
+    }
+
+    def _all_docks(self):
+        return (
+            self._media_bin_dock,
+            self._source_monitor_dock,
+            self._effects_dock,
+            self._properties_dock,
+            self._color_dock,
+            self._export_dock,
+        )
+
+    def _set_active_workspace(self, name: Optional[str]) -> None:
+        """Record the active named workspace and sync switcher checks."""
+        self._active_workspace = name
+        for ws_name, action in getattr(self, "_workspace_actions", {}).items():
+            action.blockSignals(True)
+            action.setChecked(ws_name == name)
+            action.blockSignals(False)
+
+    def _on_dock_visibility_changed(self, _visible: bool = True) -> None:
+        """Hide/show diverging from the active preset makes it custom (D6).
+
+        Comparing against the preset map (rather than clearing on any
+        event) keeps the name through Qt-internal visibility flips such
+        as the first window show, while a genuine manual hide/show —
+        diverging from the preset — still drops to custom.
+        """
+        if getattr(self, "_applying_workspace", False):
+            return
+        active = self._active_workspace
+        if active is None:
+            return
+        preset = self.WORKSPACE_PRESETS.get(active)
+        if preset is None:
+            self._set_active_workspace(None)
+            return
+        expected = preset["visible"]
+        for dock in self._all_docks():
+            if (dock.objectName() in expected) == dock.isHidden():
+                self._set_active_workspace(None)
+                return
+
+    def _on_dock_location_changed(self, *_args) -> None:
+        """Dragging a dock to another area makes the layout custom (D6)."""
+        if getattr(self, "_applying_workspace", False):
+            return
+        if self._active_workspace is not None:
+            self._set_active_workspace(None)
+
+    def apply_workspace_preset(self, name: str) -> bool:
+        """Apply a named workspace preset (Step 2.2); unknown names fail."""
+        preset = self.WORKSPACE_PRESETS.get(str(name))
+        if preset is None:
+            return False
+        self._applying_workspace = True
+        try:
+            visible = preset["visible"]
+            for dock in self._all_docks():
+                dock.setVisible(dock.objectName() in visible)
+            for dock_name in preset["raise"]:
+                dock = self.findChild(QDockWidget, dock_name)
+                if dock is not None:
+                    dock.raise_()
+            dock_sizes = preset.get("dock_sizes")
+            if dock_sizes:
+                names, orientation = dock_sizes
+                # Horizontal sizes address the left/right columns.
+                columns = [self._source_monitor_dock, self._color_dock]
+                self.resizeDocks(columns, list(names), orientation)
+            total = self._main_splitter.height()
+            if total > 0:
+                frac = float(preset.get("splitter_frac", 0.6))
+                top = max(1, int(round(total * frac)))
+                self._main_splitter.setSizes([top, max(1, total - top)])
+            if self._timeline_panel is not None:
+                self._timeline_panel.set_audio_meter_expanded(
+                    bool(preset.get("meter_expanded", False))
+                )
+            self._set_active_workspace(str(name))
+        finally:
+            self._applying_workspace = False
+        self._sync_panel_actions()
+        self.status_bar.showMessage(
+            f"Workspace: {str(name).capitalize()}", 2000
+        )
+        return True
+
     def workspace_state(self) -> dict:
         """Return the current dock/window layout for project persistence."""
         return {
@@ -445,15 +638,9 @@ class MainWindow(QMainWindow):
             "splitter": list(self._main_splitter.sizes()),
             "panels": {
                 dock.objectName(): not dock.isHidden()
-                for dock in (
-                    self._media_bin_dock,
-                    self._source_monitor_dock,
-                    self._effects_dock,
-                    self._properties_dock,
-                    self._color_dock,
-                    self._export_dock,
-                )
+                for dock in self._all_docks()
             },
+            "workspace": self._active_workspace,
         }
 
     def apply_workspace_state(self, state: dict) -> bool:
@@ -461,19 +648,38 @@ class MainWindow(QMainWindow):
         payload = normalize_workspace(state)
         if not payload:
             return False
-        docks = self._decode_state(payload.get("docks", ""))
-        if docks is not None:
-            self.restoreState(docks)
-        splitter = payload.get("splitter")
-        if splitter is not None:
-            try:
-                self._main_splitter.setSizes([int(value) for value in splitter])
-            except (TypeError, ValueError):
-                pass
-        for name, visible in payload.get("panels", {}).items():
-            dock = self.findChild(QDockWidget, str(name))
-            if dock is not None:
-                dock.setVisible(bool(visible))
+        self._applying_workspace = True
+        try:
+            docks = self._decode_state(payload.get("docks", ""))
+            if docks is not None:
+                self.restoreState(docks)
+            splitter = payload.get("splitter")
+            if splitter is not None:
+                try:
+                    self._main_splitter.setSizes([int(value) for value in splitter])
+                except (TypeError, ValueError):
+                    pass
+            for name, visible in payload.get("panels", {}).items():
+                dock = self.findChild(QDockWidget, str(name))
+                if dock is not None:
+                    dock.setVisible(bool(visible))
+            # The saved dock state is authoritative; only the active
+            # preset NAME is carried over (tolerant read, D6).
+            saved_workspace = payload.get("workspace")
+            if isinstance(saved_workspace, str) and saved_workspace in self.WORKSPACE_PRESETS:
+                self._set_active_workspace(saved_workspace)
+                if self._timeline_panel is not None:
+                    self._timeline_panel.set_audio_meter_expanded(
+                        bool(
+                            self.WORKSPACE_PRESETS[saved_workspace].get(
+                                "meter_expanded", False
+                            )
+                        )
+                    )
+            else:
+                self._set_active_workspace(None)
+        finally:
+            self._applying_workspace = False
         self._sync_panel_actions()
         return True
 
@@ -521,24 +727,11 @@ class MainWindow(QMainWindow):
         return True
 
     def reset_workspace(self) -> bool:
-        """Return docks to the default editing arrangement."""
-        self._media_bin_dock.show()
-        self._source_monitor_dock.hide()
-        self._effects_dock.show()
-        self._properties_dock.show()
-        self._color_dock.hide()
-        self._export_dock.show()
-        self._media_bin_dock.raise_()
-        self._export_dock.raise_()
-        self._main_splitter.setSizes([600, 400])
-        self.resizeDocks(
-            [self._media_bin_dock, self._properties_dock],
-            [280, 320],
-            Qt.Horizontal,
-        )
-        self._sync_panel_actions()
-        self.status_bar.showMessage("Workspace reset", 2000)
-        return True
+        """Return docks to the default editing arrangement (Step 2.1)."""
+        applied = self.apply_workspace_preset("editing")
+        if applied:
+            self.status_bar.showMessage("Workspace reset", 2000)
+        return applied
 
     def show_keyboard_shortcuts(self) -> None:
         lines = [
@@ -661,6 +854,14 @@ class MainWindow(QMainWindow):
                 self._video_player.show_preview_frame
             )
         self._preview_engine.position_changed.connect(self._on_engine_position)
+        # Phase 2 (Step 2.4): live PCM peaks drive the timeline meter
+        # while previewing; the static playhead reading resumes on stop.
+        self._preview_engine.audio_level_changed.connect(
+            self._timeline_panel.audio_meter.set_live_levels
+        )
+        self._preview_engine.playing_changed.connect(
+            self._timeline_panel.set_audio_meter_live
+        )
         self._preview_engine.error.connect(
             lambda message: self.status_bar.showMessage(
                 f"Preview error: {message}", 5000

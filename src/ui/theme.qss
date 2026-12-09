@@ -193,3 +193,7 @@ QDockWidget::close-button:hover, QDockWidget::float-button:hover { background: v
 
 QSplitter::handle:vertical { height: 5px; }
 QSplitter::handle:horizontal { width: 5px; }
+
+QFrame[objectName="tool-palette"] { background: var(--bg-mid); border-right: 1px solid var(--border-dark); }
+QPushButton#tool-select:hover, QPushButton#tool-razor:hover { background: var(--hover-bg); }
+QPushButton#tool-select:checked, QPushButton#tool-razor:checked { background: var(--selected); color: var(--panel-header-fg); }

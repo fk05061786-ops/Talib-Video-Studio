@@ -2508,3 +2508,120 @@ Files touched: `src/ui/colors.py`, `src/ui/theme.qss`,
 `src/ui/main_window.py`, `tests/test_ui/test_colors.py`, naya
 `tests/test_ui/test_premiere_phase1_theme.py`, `WINDOWS_PROGRESS.md`.
 Project Panel Steps 1-6 code untouched.
+
+## Premiere Pro UI Phase 2 — 4-quadrant workspace, switcher, tool palette, master meter (DONE)
+
+Scope per `PREMIERE_PRO_UI_PLAN.md` Phase 2 (Steps 2.1-2.4, decisions
+D1/D2/D6), on top of Phase 1 (`940ff06`). No layout-breaking changes to
+Project Panel Steps 1-6 or the Phase 1 theme/QSS.
+
+What shipped:
+
+- **2.1 Default 4-quadrant dock layout** (`src/ui/main_window.py`):
+  `splitDockWidget` stacks the left area vertically — top-left tab group
+  = Source Monitor + Properties (Properties is the temporary Effect
+  Controls stand-in until Phase 4), bottom-left = Project/Media Bin +
+  Effects. Right area keeps Color + Export tabified; Program Monitor
+  stays central; Timeline stays bottom full-width. Initial raises:
+  Source (TL), Project (BL), Color (right).
+- **2.2 Workspace switcher bar**: exclusive checkable toolbar actions
+  Editing/Color/Effects/Audio/Export (`WORKSPACE_PRESETS` in
+  `main_window.py`; each preset = visible panels + raised tabs +
+  splitter fraction + left/right dock sizes + meter expanded state).
+  Active workspace name persists in the `.tvs` view dict under
+  `workspace` (tolerant read in `src/core/workspace_state.py`
+  `normalize_workspace`; file version stays 1). Manual dock
+  hide/show divergence or dock move clears the active preset (all
+  switcher buttons uncheck = custom workspace, D6).
+  `reset_workspace()` now applies the Editing preset.
+- **2.3 Vertical Tool Palette** (`src/ui/panels/timeline.py`): fixed
+  strip left of the track headers (outside the horizontal scroll),
+  holding the existing Selection (`V`) and Razor (`C`) buttons — same
+  button objects/handlers/`set_tool`, so all existing razor-split and
+  cursor behaviour is preserved. The duplicate horizontal ctrl-bar
+  buttons were removed (no duplicates). QSS in `theme.qss` (checked =
+  selected-token background), no hex literals.
+- **2.4 Master Audio Meter** (D2: real data only, no fake animation):
+  - Live path: `PreviewEngine` now emits `audio_level_changed(l, r)`
+    from the actual decoded PCM it streams to `QAudioSink`
+    (`_channel_peaks`), wired in `main_window` to
+    `TimelinePanel.audio_meter.set_live_levels`; playback end emits
+    zeros.
+  - Static path (paused/no engine): new Qt-free
+    `src/core/audio_meter.py` `compute_meter_level` computes the
+    audible peak at the playhead from real clip waveform peaks × clip
+    gain (`audio` gain settings/`gain_db`/`volume`), respecting track
+    mute/solo exactly like the preview mix. Refreshed on playhead
+    moves, waveform loads, mute/solo changes and state restore.
+  - Widget `src/ui/widgets/audio_meter.py` (`MasterAudioMeter`):
+    custom-painted L/R bars, dB scale 0/-12/-24/-36, green/yellow/red
+    zones via new `meter-green`/`meter-yellow`/`meter-red` palette
+    tokens, honest tooltips (live mix values / playhead peak / silent).
+    Editing shows the narrow strip; the Audio workspace expands it.
+
+### VERIFIED
+
+- Full suite: **762 passed, 16 skipped, 8 warnings** (746 Phase 1
+  baseline + 16 new Phase 2 tests, zero regressions). Targeted Phase 2
+  subset: 48 passed. Warnings are the pre-existing baseline ones.
+- New `tests/test_ui/test_premiere_phase2_workspace.py`: core meter
+  math (silence/overlap, peak-at-playhead × gain, mute/solo rules,
+  embedded-audio video clips, dBFS), tolerant `workspace` key,
+  palette presence + V/C click → `set_tool`, static meter values and
+  tooltips, live-level override, engine `_channel_peaks` on real PCM
+  bytes, zero QSS parse warnings with the full expanded sheet,
+  dock areas/tabify groups, preset visibility maps, switcher
+  exclusivity, manual-change uncheck, workspace-name save/restore
+  round-trip. Updated `test_workspace_ui` reset expectations to the
+  new Editing default. Project Panel Steps 1-6 tests unaffected.
+- EXE rebuilt cleanly (`scripts/build_exe.py --copy-ffmpeg-from`
+  winget Gyan ffmpeg-9.1 bin); `bin\` clean (.gitkeep only) after.
+- Real-GUI session (scratch `talib_premiere_p2`, CWD=scratch, dist
+  EXE, screenshots `p2_01_default.png` … `p2_14_select_pal.png`):
+  - Default Editing layout on screen: TL Source Monitor, BL Project,
+    Program centre, Color right, Timeline bottom; V/C palette strip
+    visible left of track headers (V checked); meter strip at the
+    timeline right end; workspace switcher fully visible in the
+    toolbar (no overflow at maximised width); Phase 1 light timecodes
+    and status colours intact.
+  - All five switcher buttons clicked in the real EXE: Color
+    (Properties raised TL, source hidden, Color wider), Effects
+    (Properties + Effects raised), Audio (timeline taller, meter
+    strip widened), Export (Export panel raised full height),
+    Editing restored. Program Monitor and Timeline never disappear.
+  - Palette clicks in the real EXE: clicking `C` checks Razor and
+    unchecks V; clicking `V` restores Selection (screenshots
+    `p2_13_razor_pal.png`, `p2_14_select_pal.png`).
+  - Zero QSS parse warnings: no `talib_video_studio_error.log`
+    created in the scratch CWD across all launches; clean exits (rc 0).
+
+### UNVERIFIED (honest)
+
+- Razor **split on an actual clip** was not exercised on screen
+  (verify timeline was empty); palette → `set_tool('razor')` verified
+  in the EXE, and split logic is covered by pre-existing tests.
+- Meter **non-zero/live bounce** not seen on screen (empty timeline →
+  honest silence); values proven offscreen from real waveform peaks
+  and real decoded PCM by the new unit tests.
+- Live metering only exists on the PreviewEngine timeline-playback
+  path; the direct `QMediaPlayer`/Source Monitor path has no level
+  API in Qt, so there the meter shows the static playhead peak.
+- Static peaks use per-clip-normalised waveform data (relative to
+  each clip's loudest sample) × clip gain — a playhead-level
+  indication, not a true mix-bus measurement; the live PCM path is
+  the absolute one.
+- Preset definitions adapt the plan text where Steps 2.1/2.2
+  conflicted (Properties stays the TL tab and is raised by Effects;
+  Editing raises Color on the right, preserving the prior default).
+- Properties is only a temporary TL stand-in for Effect Controls
+  until Phase 4; Phase 3 items (track targets, J/K/L, timecode
+  entry, shortcuts dialog) deliberately untouched.
+
+Files touched: `src/ui/colors.py`, `src/ui/theme.qss`,
+`src/ui/main_window.py`, `src/ui/panels/timeline.py`,
+`src/ui/preview_engine.py`, `src/ui/widgets/__init__.py` (new),
+`src/ui/widgets/audio_meter.py` (new), `src/core/workspace_state.py`,
+`src/core/audio_meter.py` (new),
+`tests/test_ui/test_premiere_phase2_workspace.py` (new),
+`tests/test_ui/test_workspace_ui.py`, `WINDOWS_PROGRESS.md`.
+Project Panel Steps 1-6 (a4b231d) and Phase 1 (940ff06) behaviour preserved.

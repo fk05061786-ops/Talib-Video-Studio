@@ -52,6 +52,8 @@ from PySide6.QtWidgets import (
 
 from src.ui.colors import PALETTE
 from src.ui.panels.base_panel import BasePanel
+from src.core.audio_meter import compute_meter_level
+from src.ui.widgets.audio_meter import MasterAudioMeter
 from src.core.timeline import TimelineItem as CoreItem, TimelineTrack as CoreTrack
 from src.core.timecode import format_timecode
 from src.core.audio import peaks_to_bars, resample_peaks
@@ -683,6 +685,7 @@ class TimelinePanel(BasePanel):
         self._solo_tracks: set[int] = set()
         self._locked_tracks: set[int] = set()
         self._playhead_ms = 0
+        self._meter_live = False
         self.current_tool = "select"
         self._snap_enabled = True
         self._ripple_enabled = False
@@ -730,12 +733,20 @@ class TimelinePanel(BasePanel):
         ctrl_layout.addWidget(self._undo_btn)
         ctrl_layout.addWidget(self._redo_btn)
 
-        self._select_tool_btn = QPushButton("Select")
+        # Phase 2 (Step 2.3): tools live on the vertical palette strip
+        # left of the tracks (Premiere-style), not in the control bar.
+        self._select_tool_btn = QPushButton("V")
+        self._select_tool_btn.setObjectName("tool-select")
+        self._select_tool_btn.setToolTip("Selection Tool (V)")
+        self._select_tool_btn.setFixedSize(32, 32)
         self._select_tool_btn.setCheckable(True)
         self._select_tool_btn.setChecked(True)
         self._select_tool_btn.setAutoExclusive(True)
         self._select_tool_btn.clicked.connect(lambda: self.set_tool("select"))
-        self._razor_tool_btn = QPushButton("Razor")
+        self._razor_tool_btn = QPushButton("C")
+        self._razor_tool_btn.setObjectName("tool-razor")
+        self._razor_tool_btn.setToolTip("Razor Tool (C)")
+        self._razor_tool_btn.setFixedSize(32, 32)
         self._razor_tool_btn.setCheckable(True)
         self._razor_tool_btn.setAutoExclusive(True)
         self._razor_tool_btn.clicked.connect(lambda: self.set_tool("razor"))
@@ -781,8 +792,6 @@ class TimelinePanel(BasePanel):
         self._track_height_spin.setFixedWidth(64)
         self._track_height_spin.valueChanged.connect(self.set_track_height)
         for button in (
-            self._select_tool_btn,
-            self._razor_tool_btn,
             self._snap_btn,
             self._ripple_btn,
             self._xfade_btn,
@@ -853,7 +862,33 @@ class TimelinePanel(BasePanel):
 
         container_layout.addWidget(self.view)
         scroll.setWidget(container)
-        self.layout.addWidget(scroll)
+
+        # Phase 2 (Steps 2.3/2.4): fixed vertical tool palette at the
+        # left of the tracks and the master audio meter strip at the
+        # right end. Both sit outside the horizontal scroll area so
+        # they never scroll away with the timeline content.
+        palette = QFrame()
+        palette.setObjectName("tool-palette")
+        palette.setFixedWidth(40)
+        palette_layout = QVBoxLayout(palette)
+        palette_layout.setContentsMargins(4, 0, 4, 4)
+        palette_layout.setSpacing(4)
+        palette_layout.addSpacing(RULER_HEIGHT)
+        palette_layout.addWidget(self._select_tool_btn)
+        palette_layout.addWidget(self._razor_tool_btn)
+        palette_layout.addStretch()
+        self._tool_palette = palette
+
+        self.audio_meter = MasterAudioMeter(self)
+
+        bottom_row = QWidget()
+        bottom_layout = QHBoxLayout(bottom_row)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(0)
+        bottom_layout.addWidget(palette)
+        bottom_layout.addWidget(scroll, 1)
+        bottom_layout.addWidget(self.audio_meter)
+        self.layout.addWidget(bottom_row)
 
     def connect_signals(self) -> None:
         pass
@@ -870,6 +905,43 @@ class TimelinePanel(BasePanel):
         self._select_tool_btn.setChecked(tool == "select")
         self._razor_tool_btn.setChecked(tool == "razor")
         self.view.setCursor(Qt.ArrowCursor if tool == "select" else Qt.SplitHCursor)
+
+    # ------------------------------------------------------------------
+    # Master audio meter (Phase 2, Step 2.4)
+    # ------------------------------------------------------------------
+
+    def refresh_audio_meter(self) -> None:
+        """Recompute the paused-state meter level at the playhead.
+
+        While live preview playback runs, the engine drives the meter
+        with decoded PCM peaks instead; this static reading resumes
+        when playback stops or the playhead is scrubbed while paused.
+        """
+        meter = getattr(self, "audio_meter", None)
+        if meter is None or getattr(self, "_meter_live", False):
+            return
+        clips = []
+        for item in self._clips:
+            data = dict(item.clip_data)
+            data["waveform"] = list(getattr(item, "waveform", []) or [])
+            clips.append(data)
+        level = compute_meter_level(
+            clips,
+            muted_tracks=self._muted_tracks,
+            solo_tracks=self._solo_tracks,
+            position_ms=self._playhead_ms,
+        )
+        meter.set_static_peak(level.peak_linear)
+
+    def set_audio_meter_live(self, live: bool) -> None:
+        self._meter_live = bool(live)
+        if not self._meter_live:
+            self.refresh_audio_meter()
+
+    def set_audio_meter_expanded(self, expanded: bool) -> None:
+        meter = getattr(self, "audio_meter", None)
+        if meter is not None:
+            meter.set_expanded(expanded)
 
     def _toggle_snap(self) -> None:
         self._snap_enabled = self._snap_btn.isChecked()
@@ -1253,6 +1325,7 @@ class TimelinePanel(BasePanel):
             self._muted_tracks.discard(track_index)
         self.track_mute_changed.emit(track_index, muted)
         self._commit("Mute track" if muted else "Unmute track", before)
+        self.refresh_audio_meter()
 
     def set_track_solo(self, track_index: int, soloed: bool):
         """Update track solo state (other audio tracks go silent)."""
@@ -1263,6 +1336,7 @@ class TimelinePanel(BasePanel):
             self._solo_tracks.discard(track_index)
         self.track_solo_changed.emit(track_index, soloed)
         self._commit("Solo track" if soloed else "Unsolo track", before)
+        self.refresh_audio_meter()
 
     def set_track_lock(self, track_index: int, locked: bool):
         """Update track lock state (locked tracks reject clip changes)."""
@@ -1306,6 +1380,7 @@ class TimelinePanel(BasePanel):
             return
         item.waveform = list(peaks)
         item.update()
+        self.refresh_audio_meter()
 
     # ------------------------------------------------------------------
     # Undo / Redo
@@ -1364,6 +1439,7 @@ class TimelinePanel(BasePanel):
             self.set_playhead(playhead_ms)
         if reset_history:
             self.clear_history()
+        self.refresh_audio_meter()
 
     def _emit_history_state(self) -> None:
         can_undo, can_redo = self._undo_stack.can_undo, self._undo_stack.can_redo
@@ -1795,6 +1871,7 @@ class TimelinePanel(BasePanel):
         self.timecode_lbl.setText(format_timecode(self._playhead_ms, self._fps))
         if not self.view._scrubbing:
             self.scroll_to_ms(self._playhead_ms)
+        self.refresh_audio_meter()
         if emit:
             self.playhead_moved.emit(self._playhead_ms)
 

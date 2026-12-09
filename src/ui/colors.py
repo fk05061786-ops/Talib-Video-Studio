@@ -42,6 +42,10 @@ PALETTE = {
     "status-timeline": "#9fb3c8",
     "status-ffmpeg": "#7fa6c9",
     "status-ok": "#2ecc71",
+    # Phase 2 master audio meter scale (green is correct here, D3).
+    "meter-green": "#2ecc71",
+    "meter-yellow": "#f0c674",
+    "meter-red": "#e05a4e",
 }
 
 

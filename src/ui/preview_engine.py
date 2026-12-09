@@ -282,6 +282,9 @@ class PreviewEngine(QObject):
     position_changed = Signal(int)
     error = Signal(str)
     playing_changed = Signal(bool)
+    # Phase 2: live per-channel PCM peaks (linear 0..1) tapped from the
+    # exact bytes written to the audio sink; (0.0, 0.0) when audio stops.
+    audio_level_changed = Signal(float, float)
 
     def __init__(
         self,
@@ -396,7 +399,29 @@ class PreviewEngine(QObject):
         # timeline duration above, so this should never engage.)
         self.position_changed.emit(min(position_ms, 2147483647))
 
+    @staticmethod
+    def _channel_peaks(data: bytes, channels: int = 2) -> tuple:
+        """Per-channel peaks (linear 0..1) of interleaved Int16 PCM."""
+        from array import array
+
+        usable = len(data) - (len(data) % 2)
+        if usable <= 0:
+            return (0.0, 0.0)
+        samples = array("h")
+        samples.frombytes(bytes(data[:usable]))
+        if channels and channels > 1:
+            peaks = []
+            for channel in range(min(channels, 2)):
+                chunk = samples[channel::channels]
+                peaks.append((max(map(abs, chunk)) / 32768.0) if chunk else 0.0)
+            while len(peaks) < 2:
+                peaks.append(peaks[0] if peaks else 0.0)
+            return (peaks[0], peaks[1])
+        peak = (max(map(abs, samples)) / 32768.0) if samples else 0.0
+        return (peak, peak)
+
     def _stop_audio(self, wait: bool = False) -> None:
+        self.audio_level_changed.emit(0.0, 0.0)
         self._audio_timer.stop()
         self._audio_generation += 1
         worker = self._audio_worker
@@ -512,6 +537,8 @@ class PreviewEngine(QObject):
             return
         data = stream.read(free)
         if data:
+            left, right = self._channel_peaks(bytes(data), DEFAULT_CHANNELS)
+            self.audio_level_changed.emit(left, right)
             io.write(data)
         if stream.closed and stream.buffered_bytes == 0:
             self._audio_timer.stop()

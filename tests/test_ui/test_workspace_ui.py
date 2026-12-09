@@ -89,13 +89,18 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
         )
 
     def test_reset_workspace_restores_default_panels(self):
+        # Phase 2 Step 2.1: the default Editing arrangement shows all
+        # panels (Source top-left quadrant, Project bottom-left).
         self._menu("View")[4].setChecked(False)
         self.app.processEvents()
         self.assertTrue(self.window.reset_workspace())
         dock = self.window.findChild(QDockWidget, "color_dock")
-        self.assertTrue(dock.isHidden())
+        self.assertFalse(dock.isHidden())
+        source = self.window.findChild(QDockWidget, "source_monitor_dock")
+        self.assertFalse(source.isHidden())
         media_bin = self.window.findChild(QDockWidget, "media_bin_dock")
         self.assertFalse(media_bin.isHidden())
+        self.assertEqual(self.window._active_workspace, "editing")
 
     def test_save_and_restore_workspace_session(self):
         self.assertTrue(self.window.save_workspace())
