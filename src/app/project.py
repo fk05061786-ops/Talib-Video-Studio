@@ -185,6 +185,25 @@ class Project:
                 return True
         return False
 
+    def move_clips(self, clip_ids, bin_id: Optional[str]) -> int:
+        """Move clips into a bin (``bin_id=None`` = Unsorted).
+
+        Master clip order is never changed — only ``bin_id`` is.
+        Returns how many clips actually changed bin; an unknown bin id
+        moves nothing.
+        """
+        if bin_id is not None and self.get_bin(bin_id) is None:
+            return 0
+        wanted = set(clip_ids or [])
+        moved = 0
+        for clip in self.media_clips:
+            if clip.id in wanted and clip.bin_id != bin_id:
+                clip.bin_id = bin_id
+                moved += 1
+        if moved:
+            self.modified_at = datetime.now()
+        return moved
+
     def create_sequence(self, name: str, settings: Optional[Dict[str, Any]] = None) -> Sequence:
         """Create a new timeline sequence."""
         sequence_id = f"seq_{len(self.sequences) + 1}"

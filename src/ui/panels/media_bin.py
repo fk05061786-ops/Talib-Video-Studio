@@ -19,11 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
     QButtonGroup,
     QComboBox,
+    QInputDialog,
     QLineEdit,
     QListView,
     QListWidget,
     QListWidgetItem,
     QLabel,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QScrollArea,
@@ -34,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.panels.base_panel import BasePanel
-from src.app.project import MediaClip
+from src.app.project import Bin, MediaClip
 from src.core.media_cache import MediaAssetCache
 from src.ui.colors import expand
 
@@ -192,6 +195,67 @@ class _ClipListWidget(QListWidget):
         return mime
 
 
+def _mime_is_clip_drag(mime) -> bool:
+    return mime is not None and (
+        mime.hasUrls() or mime.hasFormat("application/x-talib-clip")
+    )
+
+
+class _BinButton(QPushButton):
+    """Bin filter row that also accepts media-bin clip drags (Step 3).
+
+    Uses the widget drag handlers (``dragEnterEvent``/``dropEvent``) —
+    the delivery path Qt's drag manager uses — rather than an event
+    filter on the panel. ``_bin_id`` is None for the Unsorted row; real
+    bin rows pass their bin id to the drop callback.
+    """
+
+    def __init__(self, text, bin_id, parent: Optional[QWidget] = None):
+        super().__init__(text, parent)
+        self._bin_id = bin_id
+        self._on_bin_drop = None
+        self._on_bin_rename = None
+        self.setAcceptDrops(True)
+
+    def _set_hover(self, hovered: bool) -> None:
+        self.setProperty("dropHover", hovered)
+        style = self.style()
+        style.unpolish(self)
+        style.polish(self)
+        self.update()
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt override name)
+        if _mime_is_clip_drag(event.mimeData()):
+            event.acceptProposedAction()
+            self._set_hover(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 (Qt override name)
+        if _mime_is_clip_drag(event.mimeData()):
+            event.acceptProposedAction()
+            self._set_hover(True)
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802 (Qt override name)
+        self._set_hover(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 (Qt override name)
+        self._set_hover(False)
+        if self._on_bin_drop is not None:
+            self._on_bin_drop(self._bin_id, event.mimeData())
+        event.acceptProposedAction()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 (Qt override name)
+        if self._bin_id is not None and self._on_bin_rename is not None:
+            self._on_bin_rename(self._bin_id)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class _ThumbnailSignals(QObject):
     """Signals emitted by a background Media Bin thumbnail worker."""
 
@@ -232,10 +296,18 @@ class MediaBinPanel(BasePanel):
 
     clip_selected = Signal(dict)
     clip_dropped = Signal(dict, int)
+    # Step 3 bin intent: the panel owns only view state; MainWindow mutates
+    # the Project (add_bin/rename_bin/remove_bin/move_clips) on these.
+    bin_created = Signal(str)
+    rename_bin_requested = Signal(str, str)
+    delete_bin_requested = Signal(str)
+    move_clips_requested = Signal(list, object)
 
     def __init__(self, parent: Optional[QWidget] = None):
         # View state must exist before super().__init__ runs setup_ui().
         self._clips: List[MediaClip] = []
+        self._bins: List[Bin] = []
+        self._bin_buttons: dict = {}
         self._selected_clip: Optional[MediaClip] = None
         self._view_mode = _VIEW_LIST
         self._sort_mode = "name"
@@ -334,30 +406,44 @@ class MediaBinPanel(BasePanel):
         toolbar_layout.addLayout(icon_row)
         main_layout.addWidget(toolbar)
 
-        # Bins strip (read-only in Step 2; bin CRUD arrives in Step 3).
+        # Bins strip (Step 3): All/Unsorted pseudo-bins plus one row per real
+        # bin (added by set_bins) and a "+ Bin" button. Rows are checkable,
+        # mutually exclusive filters; real-bin and Unsorted rows also accept
+        # clip drags via their own dropEvent handlers (_BinButton), All Clips
+        # is filter-only.
         bins_frame = QFrame()
         bins_frame.setStyleSheet(
             expand("QFrame { background-color: var(--bg-mid); border: 1px solid var(--border-dark); }")
             + " "
             + _TOGGLE_CHECKED_CSS
             + expand(" QPushButton { text-align: left; padding: 4px 8px; }")
+            + expand(' QPushButton[dropHover="true"] { border: 1px solid var(--accent-blue); background-color: var(--bg-light); }')
         )
         bins_layout = QVBoxLayout(bins_frame)
         bins_layout.setContentsMargins(6, 6, 6, 6)
         bins_layout.setSpacing(3)
+        self._bins_layout = bins_layout
         self._all_bin_btn = QPushButton("All Clips (0)")
         self._all_bin_btn.setCheckable(True)
         self._all_bin_btn.setChecked(True)
         self._all_bin_btn.setToolTip("Show every clip in the project.")
-        self._unsorted_bin_btn = QPushButton("Unsorted (0)")
+        self._unsorted_bin_btn = _BinButton("Unsorted (0)", None)
         self._unsorted_bin_btn.setCheckable(True)
-        self._unsorted_bin_btn.setToolTip("Show clips that are not in any bin.")
+        self._unsorted_bin_btn.setToolTip(
+            "Show clips that are not in any bin. Drop clips here to unsort them."
+        )
+        self._unsorted_bin_btn._on_bin_drop = self._handle_bin_drop
         self._bin_group = QButtonGroup(self)
         self._bin_group.setExclusive(True)
         self._bin_group.addButton(self._all_bin_btn)
         self._bin_group.addButton(self._unsorted_bin_btn)
         bins_layout.addWidget(self._all_bin_btn)
         bins_layout.addWidget(self._unsorted_bin_btn)
+        self._new_bin_btn = QPushButton("+ Bin")
+        self._new_bin_btn.setObjectName("media_bin_new_bin")
+        self._new_bin_btn.setToolTip("Create a new bin.")
+        self._new_bin_btn.clicked.connect(self._on_new_bin_clicked)
+        bins_layout.addWidget(self._new_bin_btn)
         main_layout.addWidget(bins_frame)
         self._update_bin_counts()
 
@@ -436,6 +522,12 @@ class MediaBinPanel(BasePanel):
         if self._bin_filter == _BIN_UNSORTED:
             clips = [
                 clip for clip in clips if getattr(clip, "bin_id", None) is None
+            ]
+        elif self._bin_filter != _BIN_ALL:
+            clips = [
+                clip
+                for clip in clips
+                if getattr(clip, "bin_id", None) == self._bin_filter
             ]
         needle = self._search_text.strip().casefold()
         if needle:
@@ -546,6 +638,166 @@ class MediaBinPanel(BasePanel):
         )
         self._all_bin_btn.setText(f"All Clips ({total})")
         self._unsorted_bin_btn.setText(f"Unsorted ({unsorted})")
+        for current_bin in self._bins:
+            button = self._bin_buttons.get(current_bin.id)
+            if button is not None:
+                count = sum(
+                    1
+                    for clip in self._clips
+                    if getattr(clip, "bin_id", None) == current_bin.id
+                )
+                button.setText(f"{current_bin.name} ({count})")
+
+    # -- Bins (Step 3): rows, CRUD intent, drag-to-bin --------------------
+
+    def set_bins(self, bins) -> None:
+        """Set the known bins; rebuild their filter rows (view preserved).
+
+        If the active filter named a bin that no longer exists, the filter
+        falls back to All Clips.
+        """
+        self._bins = list(bins or [])
+        known_ids = {current.id for current in self._bins}
+        if self._bin_filter not in (_BIN_ALL, _BIN_UNSORTED) and (
+            self._bin_filter not in known_ids
+        ):
+            self._bin_filter = _BIN_ALL
+        self._rebuild_bin_rows()
+        self._update_bin_counts()
+        self._rebuild_view()
+
+    def _rebuild_bin_rows(self) -> None:
+        """(Re)create one checkable row button per real bin, before '+ Bin'."""
+        for button in self._bin_buttons.values():
+            self._bin_group.removeButton(button)
+            button.setParent(None)
+            button.deleteLater()
+        self._bin_buttons = {}
+        insert_at = self._bins_layout.count() - 1  # just before the "+ Bin" row
+        for current_bin in self._bins:
+            button = _BinButton(f"{current_bin.name} (0)", current_bin.id)
+            button.setObjectName(f"media_bin_bin_{current_bin.id}")
+            button.setCheckable(True)
+            button.setToolTip(
+                f"Show clips in bin '{current_bin.name}'. "
+                "Drop clips here to move them in; right-click to rename or delete."
+            )
+            button._on_bin_drop = self._handle_bin_drop
+            button._on_bin_rename = self._prompt_rename_bin
+            button.setContextMenuPolicy(Qt.CustomContextMenu)
+            self._bin_group.addButton(button)
+            button.toggled.connect(
+                lambda checked, bid=current_bin.id: self._on_bin_toggled(checked, bid)
+            )
+            button.customContextMenuRequested.connect(
+                lambda pos, bid=current_bin.id: self._show_bin_context_menu(bid, pos)
+            )
+            self._bins_layout.insertWidget(insert_at, button)
+            insert_at += 1
+            self._bin_buttons[current_bin.id] = button
+        # Restore the checked row for the active filter, without emitting.
+        targets = [self._all_bin_btn, self._unsorted_bin_btn] + list(
+            self._bin_buttons.values()
+        )
+        for control in targets:
+            control.blockSignals(True)
+        try:
+            self._all_bin_btn.setChecked(self._bin_filter == _BIN_ALL)
+            self._unsorted_bin_btn.setChecked(self._bin_filter == _BIN_UNSORTED)
+            active = self._bin_buttons.get(self._bin_filter)
+            if active is not None:
+                active.setChecked(True)
+        finally:
+            for control in targets:
+                control.blockSignals(False)
+
+    def _bin_name(self, bin_id) -> str:
+        for current_bin in self._bins:
+            if current_bin.id == bin_id:
+                return current_bin.name
+        return ""
+
+    def _on_new_bin_clicked(self) -> None:
+        name, accepted = QInputDialog.getText(self, "New Bin", "Bin name:")
+        if not accepted:
+            return
+        name = name.strip()
+        if name:
+            self.bin_created.emit(name)
+
+    def _prompt_rename_bin(self, bin_id: str) -> None:
+        name, accepted = QInputDialog.getText(
+            self, "Rename Bin", "Bin name:", text=self._bin_name(bin_id)
+        )
+        if not accepted:
+            return
+        name = name.strip()
+        if name:
+            self.rename_bin_requested.emit(bin_id, name)
+
+    def _prompt_delete_bin(self, bin_id: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Delete Bin",
+            f"Delete bin '{self._bin_name(bin_id)}'?\n\n"
+            "Its clips will move to Unsorted. "
+            "The clips themselves will NOT be deleted.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            self.delete_bin_requested.emit(bin_id)
+
+    def _show_bin_context_menu(self, bin_id: str, pos) -> None:
+        button = self._bin_buttons.get(bin_id)
+        if button is None:
+            return
+        menu = QMenu(button)
+        rename_action = menu.addAction("Rename Bin…")
+        rename_action.triggered.connect(lambda: self._prompt_rename_bin(bin_id))
+        delete_action = menu.addAction("Delete Bin…")
+        delete_action.triggered.connect(lambda: self._prompt_delete_bin(bin_id))
+        menu.exec(button.mapToGlobal(pos))
+
+    def _resolve_mime_clip_ids(self, mime) -> List[str]:
+        """Map a clip-drag mime to known clip ids (urls first, then x-talib-clip)."""
+        paths: List[str] = []
+        if mime is not None:
+            for url in mime.urls():
+                local = url.toLocalFile()
+                if local:
+                    paths.append(local)
+            if not paths and mime.hasFormat("application/x-talib-clip"):
+                try:
+                    first = bytes(mime.data("application/x-talib-clip")).decode("utf-8")
+                except Exception:
+                    first = ""
+                if first:
+                    paths.append(first)
+        by_path = {}
+        for clip in self._clips:
+            try:
+                by_path[str(Path(clip.path).resolve())] = clip.id
+            except Exception:
+                continue
+        resolved: List[str] = []
+        seen = set()
+        for path in paths:
+            try:
+                key = str(Path(path).resolve())
+            except Exception:
+                continue
+            clip_id = by_path.get(key)
+            if clip_id is not None and clip_id not in seen:
+                seen.add(clip_id)
+                resolved.append(clip_id)
+        return resolved
+
+    def _handle_bin_drop(self, bin_id, mime) -> None:
+        """Emit move intent for a drop onto a bin row (None bin = Unsorted)."""
+        clip_ids = self._resolve_mime_clip_ids(mime)
+        if clip_ids:
+            self.move_clips_requested.emit(clip_ids, bin_id)
 
     def _apply_view_controls(self) -> None:
         """Sync toggle buttons, list view mode and slider from state."""
@@ -607,7 +859,7 @@ class MediaBinPanel(BasePanel):
             "sort": self._sort_mode,
             "icon_size": int(self._icon_size),
             "selected_bin_id": (
-                None if self._bin_filter == _BIN_ALL else _BIN_UNSORTED
+                None if self._bin_filter == _BIN_ALL else self._bin_filter
             ),
         }
 
@@ -627,9 +879,13 @@ class MediaBinPanel(BasePanel):
             icon_size = self._icon_size
         self._icon_size = max(_ICON_SIZE_MIN, min(_ICON_SIZE_MAX, icon_size))
         selected_bin = state.get("selected_bin_id")
-        self._bin_filter = (
-            _BIN_UNSORTED if selected_bin == _BIN_UNSORTED else _BIN_ALL
-        )
+        known_bin_ids = {current.id for current in self._bins}
+        if selected_bin == _BIN_UNSORTED:
+            self._bin_filter = _BIN_UNSORTED
+        elif isinstance(selected_bin, str) and selected_bin in known_bin_ids:
+            self._bin_filter = selected_bin
+        else:
+            self._bin_filter = _BIN_ALL
 
         controls = [
             self._sort_combo,
@@ -638,7 +894,7 @@ class MediaBinPanel(BasePanel):
             self._icon_view_btn,
             self._all_bin_btn,
             self._unsorted_bin_btn,
-        ]
+        ] + list(self._bin_buttons.values())
         for control in controls:
             control.blockSignals(True)
         try:
@@ -648,6 +904,9 @@ class MediaBinPanel(BasePanel):
             self._icon_size_slider.setValue(self._icon_size)
             self._all_bin_btn.setChecked(self._bin_filter == _BIN_ALL)
             self._unsorted_bin_btn.setChecked(self._bin_filter == _BIN_UNSORTED)
+            active = self._bin_buttons.get(self._bin_filter)
+            if active is not None:
+                active.setChecked(True)
         finally:
             for control in controls:
                 control.blockSignals(False)
@@ -727,7 +986,8 @@ class MediaBinPanel(BasePanel):
             f"Duration: {clip.duration:.2f}s\n"
             f"Resolution: {clip.resolution}\n"
             f"Format: {clip.format}\n"
-            f"Size: {clip.size / (1024*1024):.2f} MB"
+            f"Size: {clip.size / (1024*1024):.2f} MB\n"
+            f"Bin: {self._bin_name(getattr(clip, 'bin_id', None)) or 'Unsorted'}"
         )
 
         # Thumbnail: reused from cache, or generated off the GUI thread

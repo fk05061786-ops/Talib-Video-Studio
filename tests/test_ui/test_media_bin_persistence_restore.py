@@ -186,5 +186,83 @@ class TestMediaBinPersistenceRestore(unittest.TestCase):
             self._close(window)
 
 
+    def test_bins_crud_move_and_delete_survive_reopen(self):
+        from src.app.project import MediaClip
+
+        first = self._window()
+        try:
+            first._project.media_clips = [
+                MediaClip(
+                    id="m1", name="exists.mp4", path=self.tmp / "exists.mp4",
+                    duration=4.5, resolution="1920x1080", fps=30.0,
+                    format="mp4", size=10,
+                    imported_at=datetime(2026, 12, 1, 9, 0, 0),
+                ),
+                MediaClip(
+                    id="m2", name="also.mp4", path=self.tmp / "also.mp4",
+                    duration=2.0, resolution="1920x1080", fps=30.0,
+                    format="mp4", size=12,
+                    imported_at=datetime(2026, 12, 1, 9, 5, 0),
+                ),
+            ]
+            panel = first._media_bin_panel
+            panel.set_clips(first._project.media_clips)
+
+            # Create + move via the panel signals MainWindow handles.
+            panel.bin_created.emit("Wedding")
+            self.app.processEvents()
+            self.assertEqual([b.name for b in first._project.bins], ["Wedding"])
+            wedding_id = first._project.bins[0].id
+            self.assertEqual(
+                panel._bin_buttons[wedding_id].text(), "Wedding (0)"
+            )
+
+            panel.move_clips_requested.emit(["m1"], wedding_id)
+            self.app.processEvents()
+            self.assertEqual(first._project.media_clips[0].bin_id, wedding_id)
+            self.assertEqual(
+                panel._bin_buttons[wedding_id].text(), "Wedding (1)"
+            )
+            self.assertEqual(panel._unsorted_bin_btn.text(), "Unsorted (1)")
+
+            panel.rename_bin_requested.emit(wedding_id, "Vows")
+            self.app.processEvents()
+            self.assertEqual(first._project.bins[0].name, "Vows")
+            self.assertEqual(panel._bin_buttons[wedding_id].text(), "Vows (1)")
+
+            target = self._save(first, "bins.tvs")
+        finally:
+            self._close(first)
+
+        second = self._window()
+        try:
+            self._restore(second, target)
+            panel = second._media_bin_panel
+            self.assertEqual([b.name for b in second._project.bins], ["Vows"])
+            self.assertEqual(second._project.media_clips[0].bin_id, wedding_id)
+            self.assertIsNone(second._project.media_clips[1].bin_id)
+            self.assertEqual(
+                panel._bin_buttons[wedding_id].text(), "Vows (1)"
+            )
+            # Filter by the reopened bin shows only its clip.
+            panel._bin_buttons[wedding_id].click()
+            self.app.processEvents()
+            self.assertEqual(panel._clip_list.count(), 1)
+
+            # Delete: clips fall back to Unsorted, nothing is lost, and the
+            # active-bin filter falls back to All Clips.
+            panel.delete_bin_requested.emit(wedding_id)
+            self.app.processEvents()
+            self.assertEqual(second._project.bins, [])
+            self.assertEqual(len(second._project.media_clips), 2)
+            self.assertTrue(
+                all(c.bin_id is None for c in second._project.media_clips)
+            )
+            self.assertEqual(panel._unsorted_bin_btn.text(), "Unsorted (2)")
+            self.assertEqual(panel._clip_list.count(), 2)
+        finally:
+            self._close(second)
+
+
 if __name__ == "__main__":
     unittest.main()

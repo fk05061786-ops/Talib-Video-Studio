@@ -730,6 +730,17 @@ class MainWindow(QMainWindow):
                 self._on_export_completed
             )
         self._media_bin_panel.clip_selected.connect(self._on_media_selected)
+        # Step 3 bins: panel emits intent, MainWindow mutates the Project.
+        self._media_bin_panel.bin_created.connect(self._on_bin_created)
+        self._media_bin_panel.rename_bin_requested.connect(
+            self._on_bin_rename_requested
+        )
+        self._media_bin_panel.delete_bin_requested.connect(
+            self._on_bin_delete_requested
+        )
+        self._media_bin_panel.move_clips_requested.connect(
+            self._on_move_clips_to_bin
+        )
         self._effects_panel.effect_requested.connect(self._focus_panel)
         self._properties_panel.properties_changed.connect(
             self._apply_clip_properties
@@ -922,6 +933,48 @@ class MainWindow(QMainWindow):
             return
         self._monitor_panel.set_source_media(str(path))
         self.status_bar.showMessage(f"Source: {Path(str(path)).name}", 3000)
+
+    # -- Project-panel bins (Step 3): panel intent -> Project mutation -----
+
+    def _on_bin_created(self, name: str) -> None:
+        name = str(name or "").strip()
+        if not name:
+            return
+        created = self._project.add_bin(name)
+        self._media_bin_panel.set_bins(self._project.bins)
+        self.mark_dirty()
+        self.status_bar.showMessage(f"Bin created: {created.name}", 3000)
+
+    def _on_bin_rename_requested(self, bin_id: str, name: str) -> None:
+        name = str(name or "").strip()
+        if not name:
+            return
+        if self._project.rename_bin(bin_id, name):
+            self._media_bin_panel.set_bins(self._project.bins)
+            self.mark_dirty()
+            self.status_bar.showMessage(f"Bin renamed: {name}", 3000)
+
+    def _on_bin_delete_requested(self, bin_id: str) -> None:
+        if self._project.remove_bin(bin_id):
+            # Clips fell back to Unsorted inside remove_bin (never deleted).
+            self._media_bin_panel.set_bins(self._project.bins)
+            self._media_bin_panel.set_clips(self._project.media_clips)
+            self.mark_dirty()
+            self.status_bar.showMessage("Bin deleted; clips moved to Unsorted", 3000)
+
+    def _on_move_clips_to_bin(self, clip_ids, bin_id) -> None:
+        moved = self._project.move_clips(clip_ids, bin_id)
+        if not moved:
+            return
+        self._media_bin_panel.set_clips(self._project.media_clips)
+        self.mark_dirty()
+        target = "Unsorted"
+        if bin_id is not None:
+            created = self._project.get_bin(bin_id)
+            target = created.name if created is not None else "Unsorted"
+        self.status_bar.showMessage(
+            f"Moved {moved} clip(s) to {target}", 3000
+        )
 
     def _focus_panel(self, target: str) -> None:
         """Raise the dock that owns the requested effect control."""
@@ -1683,6 +1736,9 @@ class MainWindow(QMainWindow):
                 )
         self._project.media_clips = restored
         self._media_bin_panel.set_clips(restored)
+        # Step 3: give the panel its bins before applying the saved view
+        # state (which may name a real bin in selected_bin_id).
+        self._media_bin_panel.set_bins(self._project.bins)
         # Apply the saved Project-panel view state (Step 2) if present.
         mb_view = document.view.get("media_bin") if isinstance(document.view, dict) else None
         if isinstance(mb_view, dict):

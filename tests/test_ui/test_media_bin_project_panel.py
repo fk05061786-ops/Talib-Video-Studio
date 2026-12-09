@@ -372,6 +372,239 @@ class TestMediaBinProjectPanel(unittest.TestCase):
         )
         self.assertTrue(lst.dragEnabled())
 
+    # -- Step 3 bins: rows, CRUD intent, drag-to-bin -------------------------
+
+    def _set_panel_bins(self, panel=None):
+        from src.app.project import Bin
+
+        panel = panel or self.panel
+        panel.set_bins(
+            [Bin(id="bin1", name="Wedding"), Bin(id="b2", name="Travel")]
+        )
+        return panel
+
+    def test_set_bins_rows_counts_and_named_filter(self):
+        self._set_panel_bins()
+        self.assertEqual(
+            self.panel._bin_buttons["bin1"].text(), "Wedding (1)"
+        )
+        self.assertEqual(self.panel._bin_buttons["b2"].text(), "Travel (0)")
+        self.assertEqual(self.panel._all_bin_btn.text(), "All Clips (4)")
+        self.assertEqual(self.panel._unsorted_bin_btn.text(), "Unsorted (3)")
+
+        self.panel._bin_buttons["bin1"].click()
+        self.app.processEvents()
+        self.assertEqual(self._visible_ids(), ["b"])
+
+        self.panel._bin_buttons["b2"].click()
+        self.app.processEvents()
+        self.assertEqual(self._visible_ids(), [])
+
+        self.panel._all_bin_btn.click()
+        self.app.processEvents()
+        self.assertEqual(len(self._visible_ids()), 4)
+
+    def test_new_bin_dialog_emits_name_and_guards(self):
+        from unittest.mock import patch
+
+        import src.ui.panels.media_bin as mb_module
+
+        created = []
+        self.panel.bin_created.connect(created.append)
+
+        with patch.object(
+            mb_module.QInputDialog, "getText", return_value=("Alpha", True)
+        ):
+            self.panel._on_new_bin_clicked()
+        self.assertEqual(created, ["Alpha"])
+
+        with patch.object(
+            mb_module.QInputDialog, "getText", return_value=("", False)
+        ):
+            self.panel._on_new_bin_clicked()
+        with patch.object(
+            mb_module.QInputDialog, "getText", return_value=("   ", True)
+        ):
+            self.panel._on_new_bin_clicked()
+        self.assertEqual(created, ["Alpha"], "cancel/blank must not emit")
+
+    def test_rename_bin_dialog_emits_current_name_prefilled(self):
+        from unittest.mock import patch
+
+        import src.ui.panels.media_bin as mb_module
+
+        self._set_panel_bins()
+        renamed = []
+        self.panel.rename_bin_requested.connect(
+            lambda bid, name: renamed.append((bid, name))
+        )
+        calls = []
+
+        def fake_get_text(*args, **kwargs):
+            calls.append((args, kwargs))
+            return ("Vows", True)
+
+        with patch.object(mb_module.QInputDialog, "getText", fake_get_text):
+            self.panel._prompt_rename_bin("bin1")
+        self.assertEqual(renamed, [("bin1", "Vows")])
+        self.assertEqual(calls[0][1].get("text"), "Wedding")
+
+    def test_delete_bin_confirm_wording_and_emit(self):
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QMessageBox
+
+        import src.ui.panels.media_bin as mb_module
+
+        self._set_panel_bins()
+        deleted = []
+        self.panel.delete_bin_requested.connect(deleted.append)
+        seen = {}
+
+        def fake_question(parent, title, text, buttons, default):
+            seen["title"] = title
+            seen["text"] = text
+            return QMessageBox.Yes
+
+        with patch.object(mb_module.QMessageBox, "question", fake_question):
+            self.panel._prompt_delete_bin("bin1")
+        self.assertEqual(deleted, ["bin1"])
+        self.assertIn("Wedding", seen["text"])
+        self.assertIn("Unsorted", seen["text"])
+        self.assertIn("NOT be deleted", seen["text"])
+
+        with patch.object(
+            mb_module.QMessageBox, "question", return_value=QMessageBox.No
+        ):
+            self.panel._prompt_delete_bin("bin1")
+        self.assertEqual(deleted, ["bin1"], "declined confirm must not emit")
+
+    def test_bin_row_context_menu_policy_and_double_click_rename(self):
+        from unittest.mock import patch
+
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+
+        import src.ui.panels.media_bin as mb_module
+
+        self._set_panel_bins()
+        button = self.panel._bin_buttons["bin1"]
+        self.assertEqual(button.contextMenuPolicy(), Qt.CustomContextMenu)
+
+        renamed = []
+        self.panel.rename_bin_requested.connect(
+            lambda bid, name: renamed.append((bid, name))
+        )
+        event = QMouseEvent(
+            QEvent.MouseButtonDblClick,
+            QPointF(5, 5),
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        with patch.object(
+            mb_module.QInputDialog, "getText", return_value=("Double", True)
+        ):
+            self.assertTrue(self.app.sendEvent(button, event))
+        self.app.processEvents()
+        self.assertEqual(renamed, [("bin1", "Double")])
+
+    def test_drop_mime_on_bin_and_unsorted_emits_move_ids(self):
+        from PySide6.QtCore import QPointF, Qt, QUrl
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+        self._set_panel_bins()
+        moves = []
+        self.panel.move_clips_requested.connect(
+            lambda ids, bid: moves.append((list(ids), bid))
+        )
+
+        def drop_on(widget, names):
+            mime = QMimeData()
+            mime.setUrls(
+                [
+                    QUrl.fromLocalFile(str((self.tmp / name).resolve()))
+                    for name in names
+                ]
+            )
+            # Qt only dispatches dropEvent to the current drop widget, which is
+            # set by an accepted DragEnter (the real drag manager sends both).
+            enter = QDragEnterEvent(
+                QPointF(5, 5), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier
+            )
+            self.app.sendEvent(widget, enter)
+            event = QDropEvent(
+                QPointF(5, 5), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier
+            )
+            self.app.sendEvent(widget, event)
+            self.app.processEvents()
+
+        # Unknown paths are skipped; known ones keep mime order.
+        drop_on(
+            self.panel._bin_buttons["bin1"],
+            ["beach.mp4", "nope.mp4", "forest.mp4"],
+        )
+        self.assertEqual(moves, [(["a", "c"], "bin1")])
+
+        drop_on(self.panel._unsorted_bin_btn, ["desert.mp4"])
+        self.assertEqual(moves[-1], (["d"], None))
+
+        # All Clips is filter-only: drops there are a no-op.
+        drop_on(self.panel._all_bin_btn, ["beach.mp4"])
+        self.assertEqual(len(moves), 2)
+
+    def test_view_state_named_bin_round_trip_and_fallback(self):
+        from src.ui.panels.media_bin import MediaBinPanel
+
+        self._set_panel_bins()
+        self.panel._bin_buttons["bin1"].click()
+        self.app.processEvents()
+        state = self.panel.view_state()
+        self.assertEqual(state["selected_bin_id"], "bin1")
+
+        other = MediaBinPanel()
+        self.addCleanup(other.deleteLater)
+        other.set_clips(list(self.clips))
+        self._set_panel_bins(other)
+        other.apply_view_state(state)
+        self.app.processEvents()
+        self.assertEqual(other._bin_filter, "bin1")
+        self.assertEqual(self._visible_ids(other), ["b"])
+        self.assertTrue(other._bin_buttons["bin1"].isChecked())
+
+        # Removing the active bin falls back to All Clips.
+        self.panel.set_bins([])
+        self.assertEqual(self.panel._bin_filter, "all")
+        self.assertEqual(len(self._visible_ids()), 4)
+        self.assertTrue(self.panel._all_bin_btn.isChecked())
+
+    def test_panel_creation_has_no_qss_parse_warnings(self):
+        from PySide6.QtCore import qInstallMessageHandler
+
+        from src.ui.panels.media_bin import MediaBinPanel
+
+        messages = []
+
+        def handler(mode, context, message):
+            messages.append(message)
+
+        previous = qInstallMessageHandler(handler)
+        try:
+            probe = MediaBinPanel()
+            probe.set_bins([])
+            probe.show()
+            self.app.processEvents()
+        finally:
+            qInstallMessageHandler(previous)
+            probe.close()
+            probe.deleteLater()
+            self.app.processEvents()
+        parse_warnings = [
+            m for m in messages if "Could not parse stylesheet" in m
+        ]
+        self.assertEqual(parse_warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

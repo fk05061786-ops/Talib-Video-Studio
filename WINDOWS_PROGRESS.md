@@ -1993,3 +1993,87 @@ Sort + slider ka final build par dobara EXE re-shot nahi
 persistence EXE par test nahi hua - tests mein round-trip
 covered hai. Bins strip sirf All/Unsorted read-only hai;
 CRUD Step 3 ka kaam hai.
+
+---
+
+## Project Panel Step 3 - Bins CRUD (DONE)
+
+Plan: PROJECT_PANEL_PLAN.md Step 3. Bins CRUD + clip assignment;
+search/sort/list-icon views, MultiSelection drag-to-timeline aur
+save/reopen persistence intact rakhe. Step 1/2 ka model, mimeData
+contract aur view_state pattern untouched.
+
+Kya bana:
+- `Project.move_clips(ids, bin_id)` (src/app/project.py): sirf
+  bin_id badalta hai, master order untouched, unknown bin par
+  0 no-op, changed count return.
+- Panel (media_bin.py): `+ Bin` button -> QInputDialog ->
+  `bin_created`; bin row right-click menu Rename/Delete ->
+  `rename_bin_requested` / `delete_bin_requested` (delete par
+  confirm dialog: clips Unsorted honge, clips DELETE nahi honge);
+  bin row double-click = rename shortcut; clip rows bin row par
+  drag -> `move_clips_requested(ids, bin_id)` (Unsorted row par
+  drop = bin_id None; All Clips drop = no-op); har bin row par
+  count `(n)`; bin row click = usi bin ka filter. Nayi
+  `set_bins()` API; panel view-state mein ab real bin_id bhi
+  save hota hai (deleted bin par restore "all" fallback).
+- MainWindow: 4 signal connects + handlers (add/rename/delete
+  bin, move clips) -> Project mutate + set_bins/set_clips +
+  mark_dirty + status message. Restore order:
+  set_clips -> set_bins -> apply_view_state.
+
+Do Qt quirks mile (dono Step 3 ka hissa):
+1. Panel-level `eventFilter` ko PySide6 mein QDropEvent
+   sendEvent se deliver hi nahi hota (trampoline quirk).
+   Fix: drop handling `_BinButton(QPushButton)` subclass ke
+   apne `dragEnterEvent`/`dropEvent`/`mouseDoubleClickEvent`
+   handlers mein gaya.
+2. Qt dropEvent sirf us widget ko milta hai jise pehle
+   DragEnter accept hua ho - real drag manager dono bhejta
+   hai; test helper bhi DragEnter + Drop bhejta hai.
+
+Tests: targeted (panel+drag+thumbnail+persistence+model+wiring+
+colors) **66 passed**; poora suite **720 passed, 16 skipped,
+8 warnings (94.07s)** - Step 2 baseline 710/16 se +10 naye tests,
+ZERO regressions. Test output mein "Could not parse stylesheet"
+**0**; naye QSS-warning test mein bhi zero.
+
+### VERIFIED (asli EXE, real mouse, bundled FFmpeg)
+
+Build: `.venv\Scripts\python.exe scripts/build_exe.py
+--copy-ffmpeg-from <winget ffmpeg-9.1 bin>` (bin\ cleaned).
+Screenshots `MasterWorkspace\scratch\talib_panel_step3\` (01-26):
+
+- 4 clips import; `+ Bin` -> dialog -> bin bana (synthetic
+  typing par Caps Lock ON tha, isliye naam "wEDDING" pada -
+  verify artifact, app bug nahi).
+- Clip rows par Ctrl+click se 2 select karke ek ko bin row par
+  drag: **LANDED** - status "Moved 2 clip(s) to wEDDING",
+  counts wEDDING (2) / Unsorted (2).
+- Bin row click: filter sirf members dikhaya, selection
+  preserved (`09_bin_filter.png`).
+- Right-click menu se Rename: "Bin renamed: Wedding" (`16`).
+- Save `bins_test.tvs`; right-click Delete -> confirm dialog
+  ("clips will NOT be deleted") -> Yes: bin gaya, Unsorted (4),
+  filter auto-fallback All par, status confirm (`18`).
+- Reopen `bins_test.tvs`: saved state wapas - bin "wEDDING" (2)
+  alpha+bravo members, Unsorted (2), saved view_state filter
+  (bin active) restore (`20_reopened.png`) - save/reopen
+  persistence EXE par proven.
+- Drag-to-timeline sanity: V1 occupied drop fail (Stage G) ke
+  baad V2 empty lane par delta drop LANDED, Timeline 8 -> 9
+  (`25_after_drop2.png`; exit par 11 clips - single-track drops).
+- Clean X exit: Discard dialog -> PID gone. Scratch error log
+  ABSENT = final EXE par **zero QSS parse warnings**;
+  faulthandler sirf enable-line.
+
+### UNVERIFIED (honest)
+
+- Double-click-to-rename: synthetic OS double-click ne Qt
+  DblClick produce nahi kiya isliye EXE par fail hua; unit test
+  mein sendEvent DblClick se covered hai. Real-human
+  double-click untested - rename/delete ka EXE-verified raasta
+  context menu hai.
+- Unsorted row par drop EXE par exercise nahi hua (unit-tested).
+- Search/sort/icon/slider is build par re-shot nahi (code
+  untouched; Step 2 EXE evidence + tests par hain).

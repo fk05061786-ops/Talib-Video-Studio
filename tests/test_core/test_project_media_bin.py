@@ -81,6 +81,31 @@ class TestBinHelpers(unittest.TestCase):
         self.assertEqual(project.media_clips, [clip])
         self.assertFalse(project.remove_bin(first.id))
 
+    def test_move_clips_sets_bin_id_only_and_validates(self):
+        project = Project()
+        wedding = project.add_bin("Wedding")
+        clips = [_clip(id="m1"), _clip(id="m2"), _clip(id="m3")]
+        project.media_clips = list(clips)
+
+        # Unknown bin: nothing moves.
+        self.assertEqual(project.move_clips(["m1"], "nope"), 0)
+        self.assertIsNone(clips[0].bin_id)
+
+        # Known bin: only bin_id changes; master order untouched.
+        self.assertEqual(project.move_clips(["m1", "m3"], wedding.id), 2)
+        self.assertEqual(
+            [c.bin_id for c in project.media_clips],
+            [wedding.id, None, wedding.id],
+        )
+        self.assertEqual(
+            [c.id for c in project.media_clips], ["m1", "m2", "m3"]
+        )
+        # Already there: no-op count.
+        self.assertEqual(project.move_clips(["m1"], wedding.id), 0)
+        # Back to Unsorted with bin_id=None.
+        self.assertEqual(project.move_clips(["m3"], None), 1)
+        self.assertIsNone(clips[2].bin_id)
+
 
 def _document():
     return ProjectDocument(
