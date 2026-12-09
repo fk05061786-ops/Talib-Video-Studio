@@ -143,3 +143,43 @@ Automation se jo verify nahi ho sakta — ye aap khud dekhein:
 8. Reopened project ki **encoder/LUT UI state** (bugs #9) — dobara export karne se pehle settings dobara set karni padengi, ye dhyan dein.
 
 **Failures above are listed only — no code was changed in this session, per instructions.**
+
+---
+
+## FOLLOW-UP 2026-12-09 — Bugs 1–5 FIXED + final export measured numbers
+
+Commits (no push):
+
+| Bug | Commit | Fix |
+|---|---|---|
+| 1 — Export audio silent on FFmpeg 9.1 (adelay+amix, §3) | `7a23707` | Rebase adelay lanes (`asetpts=N/SR/TB`) + `apad` to total length before `amix` |
+| 2 — Export FPS ignores panel (100 fps out despite panel 30, §3) | `b7795b5` | `sequence_render_geometry` fps priority settings > preset > sequence, so panel FPS wins |
+| 3 — Media Bin drag-to-timeline broken (§2b) | `0ddba2b` | `_ClipListWidget.mimeData` emits file URLs + `x-talib-clip` (panel `startDrag` was dead code) |
+| 4 — Import places only first clip; proxy only current clip (§2a) | `ea99400` | Batch proxy for all imported clips; import appends after track end (was always position 0, silently rejected after first import) |
+| 5 — Encoder/LUT not restored on project load (§2f/§2h) | `3700285` | Restore encoder and LUT UI on project load |
+
+### Final export — measured (not "pass" by assertion)
+
+- **File:** `C:\Users\asus\MasterWorkspace\scratch\talib_bug5\out\BUG5_FINAL_1080P_H264AMF.MP4`
+- **Size:** 69,766,906 bytes · **Export wall time:** 130.2 s (`b5_result.json: final_export_seconds`)
+- **Tool:** bundled `dist\TalibVideoStudio\_internal\bin\ffprobe.exe` / `ffmpeg.exe` — **FFmpeg/FFprobe 9.1-full_build**
+- **Project/timeline source:** `C:\Users\asus\MasterWorkspace\scratch\talib_bug5\bug5.tvs` (`export_settings`: 1920x1080, fps 30, codec `h264_amf`, volume 0.8, LUT `test_lut16_swap.cube`)
+
+Command: `ffprobe -v error -show_format -show_streams -of json BUG5...MP4` and `ffmpeg -i BUG5...MP4 -af volumedetect -f null NUL`
+
+| Measurement | Value |
+|---|---|
+| Video stream codec | `h264` (profile **Main**, level 42, `avc1`, pix_fmt `yuv420p`, encoder tag `Lavc63.24.100 h264_amf`) |
+| Resolution | **1920×1080** (`coded_width`/`coded_height` 1920×1080, SAR 1:1, DAR 16:9) |
+| FPS | **30/1** (`r_frame_rate` = `avg_frame_rate` = `30/1`; 834 frames — cf. Bug 2: previously 100 fps) |
+| Video duration | **27.800000 s** (`duration_ts` 427008 @ time_base 1/15360; 834 frames / 30 fps = 27.8 s) |
+| Audio stream codec | `aac` LC, 48,000 Hz, stereo, 108,398 bit/s, 1,305 frames |
+| **Audio duration** | **27.810000 s** (`duration_ts` 1,334,880 @ 1/48000) |
+| Format duration / size | 27.810000 s · 69,766,906 bytes · 20,069,588 bit/s |
+| volumedetect `mean_volume` | **−14.7 dB** |
+| volumedetect `max_volume` | **−1.9 dB** |
+| Timeline expected duration | **27.810 s** = 27,810 ms = max(`start`+`duration`) over all clips in `bug5.tvs` (last clips `5.mp4` V+A: 24,990 + 2,820 = 27,810 ms) |
+
+**Audio kitne second tak hai? 27.81 s tak** — audio stream `start_time` 0.000000 se `duration` 27.810000 s, yaani poori timeline ke end tak. Purana Bug-1 symptom (audio stream sirf 0.51 s, mean/max −91.0 dB digital silence, §3) is export mein nahi hai: mean −14.7 dB / max −1.9 dB. Video duration timeline se 0.01 s (ek 30 fps frame) chhoti hai (27.80 vs 27.81 s); audio timeline end se exact match hai (27.81 = 27.81 s).
+
+Bugs 1–5: **FIXED** (`7a23707`, `b7795b5`, `0ddba2b`, `ea99400`, `3700285`).
