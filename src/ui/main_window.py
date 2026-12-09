@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import subprocess
+from src.core.ffmpeg_runner import no_window_creationflags
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -749,6 +751,13 @@ class MainWindow(QMainWindow):
         self._media_bin_panel.proxy_clips_requested.connect(
             self._on_proxy_clips_requested
         )
+        # Step 5 clip menu: rename (display name) / reveal in Explorer.
+        self._media_bin_panel.rename_clip_requested.connect(
+            self._on_rename_clip_requested
+        )
+        self._media_bin_panel.reveal_clip_requested.connect(
+            self._on_reveal_clip_requested
+        )
         self._effects_panel.effect_requested.connect(self._focus_panel)
         self._properties_panel.properties_changed.connect(
             self._apply_clip_properties
@@ -1099,6 +1108,31 @@ class MainWindow(QMainWindow):
 
     def _on_proxy_clips_requested(self, paths) -> None:
         self.generate_proxy(sources=list(paths or []))
+
+    def _on_rename_clip_requested(self, clip_id: str, display_name: str) -> None:
+        clip = self._project.get_clip(clip_id)
+        if clip is None:
+            return
+        clip.display_name = display_name.strip()
+        self._media_bin_panel.set_clips(self._project.media_clips)
+        self.mark_dirty()
+        self.status_bar.showMessage(f"Renamed clip: {clip.label}", 3000)
+
+    def _on_reveal_clip_requested(self, path: str) -> None:
+        target = Path(path)
+        try:
+            if target.is_file():
+                subprocess.Popen(["explorer", f"/select,{target}"], creationflags=no_window_creationflags())
+            elif target.parent.is_dir():
+                subprocess.Popen(["explorer", str(target.parent)], creationflags=no_window_creationflags())
+                self.status_bar.showMessage(
+                    "File not found — opened containing folder", 4000
+                )
+            else:
+                self.status_bar.showMessage(f"File not found: {target}", 4000)
+        except Exception:
+            logger.exception("Reveal in Explorer failed")
+            self.status_bar.showMessage(f"File not found: {target}", 4000)
 
     def _focus_panel(self, target: str) -> None:
         """Raise the dock that owns the requested effect control."""

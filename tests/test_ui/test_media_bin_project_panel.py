@@ -81,6 +81,8 @@ class TestMediaBinProjectPanel(unittest.TestCase):
         return self._MediaClip(**values)
 
     def _make_clips(self):
+        for name in ("beach.mp4", "city.mp4", "forest.mp4", "desert.mp4"):
+            (self.tmp / name).write_bytes(b"x")
         return [
             self._clip(
                 "a", "beach.mp4", duration=12.5, fps=30.0, size=int(4.2 * MB),
@@ -653,6 +655,100 @@ class TestMediaBinProjectPanel(unittest.TestCase):
             (self.tmp / "city.mp4").resolve().as_posix(),
         )
         self.assertNotIn("\n", payload)
+
+
+    # -- Step 5: offline badge, clip context menu, properties ------------
+
+    def test_offline_badge_and_details_status(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor
+
+        from src.ui.colors import PALETTE
+
+        gone = self._clip("gone", "gone.mp4")
+        self.panel.set_clips(self.clips + [gone])
+        self.app.processEvents()
+        item = None
+        for row in range(self.panel._clip_list.count()):
+            candidate = self.panel._clip_list.item(row)
+            if candidate.data(Qt.UserRole) == "gone":
+                item = candidate
+        self.assertIsNotNone(item)
+        self.assertTrue(item.text().startswith("⚠ OFFLINE — gone.mp4"))
+        self.assertEqual(item.foreground().color(), QColor(PALETTE["danger"]))
+
+        self.panel._clip_list.setCurrentItem(item)
+        item.setSelected(True)
+        self.panel._selected_clip = gone
+        self.panel._update_details()
+        info = self.panel._detail_info.text()
+        self.assertIn("Status: Missing — file not found", info)
+        self.assertIn(str(gone.path), info)
+
+    def test_clip_context_menu_actions_and_bulk_labels(self):
+        from unittest.mock import patch
+
+        from src.ui.panels import media_bin as mb
+
+        renamed = []
+        revealed = []
+        proxied = []
+        self.panel.rename_clip_requested.connect(
+            lambda cid, name: renamed.append((cid, name))
+        )
+        self.panel.reveal_clip_requested.connect(revealed.append)
+        self.panel.proxy_clips_requested.connect(proxied.append)
+
+        clip_a = self.clips[0]
+        menu = self.panel._build_clip_menu(clip_a, [clip_a])
+        texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+        self.assertEqual(
+            texts,
+            [
+                "Rename…",
+                "Reveal in Explorer",
+                "Generate Proxy",
+                "Remove from Project…",
+                "Properties…",
+            ],
+        )
+        with patch.object(
+            mb.QInputDialog, "getText", return_value=("Beach Sunset", True)
+        ):
+            menu.actions()[0].trigger()
+        self.assertEqual(renamed, [("a", "Beach Sunset")])
+        self.assertTrue((self.tmp / "beach.mp4").is_file())
+
+        menu.actions()[1].trigger()
+        self.assertEqual(revealed, [str(clip_a.path)])
+
+        self.panel._clip_list.item(0).setSelected(True)
+        self.panel._clip_list.item(1).setSelected(True)
+        targets = self.panel.get_selected_clips()
+        menu2 = self.panel._build_clip_menu(clip_a, targets)
+        texts2 = [a.text() for a in menu2.actions() if not a.isSeparator()]
+        self.assertIn("Generate Proxy (2 clips)", texts2)
+        self.assertIn("Remove from Project… (2 clips)", texts2)
+        proxy_action = [
+            a for a in menu2.actions() if a.text().startswith("Generate Proxy")
+        ][0]
+        proxy_action.trigger()
+        self.assertEqual(len(proxied), 1)
+        self.assertEqual(len(proxied[0]), 2)
+
+    def test_clip_properties_action_opens_dialog(self):
+        from unittest.mock import patch
+
+        from src.ui.panels import media_bin as mb
+
+        clip_a = self.clips[0]
+        with patch.object(
+            mb.ClipPropertiesDialog, "exec", return_value=0
+        ) as mock_exec:
+            menu = self.panel._build_clip_menu(clip_a, [clip_a])
+            props = [a for a in menu.actions() if a.text() == "Properties…"][0]
+            props.trigger()
+        mock_exec.assert_called()
 
 
 if __name__ == "__main__":

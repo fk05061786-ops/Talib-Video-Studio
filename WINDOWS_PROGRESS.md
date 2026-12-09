@@ -2188,3 +2188,103 @@ Files touched: `src/ui/panels/media_bin.py`,
 `tests/test_ui/test_media_bin_persistence_restore.py`.
 `src/app/project.py` / `src/core/project_file.py` UNTOUCHED.
 
+---
+
+## Project Panel Step 5 - right-click menu, Properties, offline badge (DONE)
+
+Kya bana:
+- Clip right-click context menu: **Rename…** (display name
+  QInputDialog se; asal file kabhi nahi badalti - D3),
+  **Reveal in Explorer**, **Generate Proxy**, **Remove from
+  Project…**, **Properties…** - multi-selection par labels mein
+  bulk counts ("(N clips)"). Right-click unselected clip ko
+  pehle select karta hai; multi-selection ke andar right-click
+  selection rakhta hai. Remove/proxy Step 4 ke hi signals/slots
+  reuse karte hain.
+- Signals: `rename_clip_requested(clip_id, display_name)` +
+  `reveal_clip_requested(path)` - MainWindow handle karta hai:
+  rename par display_name set + panel refresh + dirty; reveal
+  par `explorer /select,<path>` (missing ho to containing
+  folder + status message). Reveal spawn house-rule follow
+  karta hai: `creationflags=no_window_creationflags()`.
+- **ClipPropertiesDialog** (dialogs.py): saved MediaClip values
+  only (re-probe nahi) - Name, Display name, Path, Status,
+  Duration, Resolution, FPS, Format, Size, Imported, Proxy
+  path (agar exist; warna "Not generated"). Missing clip par
+  path/status danger-laal mein "Not found" /
+  "Missing — file not found".
+- **Offline badge**: `_rebuild_view` par har clip ka
+  `Path.is_file()` check; missing ho to item text
+  "⚠ OFFLINE — {label}" + danger-laal foreground (theme
+  token), dono views (list + icon) par. Details mein
+  "Status: Found" / "Status: Missing — file not found" + asal
+  `Path:` line. File wapas aate hi next rebuild par badge
+  khud hat jata hai.
+
+Tests: targeted **79 passed** (72 baseline + 7 naye: panel
+offline badge + menu actions/bulk labels + properties trigger,
+dialog found/missing fields, MW rename + reveal with
+module-attr subprocess fake). Poora suite sequential:
+**733 passed, 16 skipped, 8 warnings, 86.70s** (Step 4
+baseline 726/16, +7 naye tests, ZERO regressions). QSS parse
+warnings test output mein 0; final EXE scratch error.log mein
+bhi 0 (ek QtMultimedia "Could not open media" warning
+offline-click par aayi - file us samay missing thi, expected;
+koi traceback nahi, faulthandler sirf enable-lines).
+
+### VERIFIED (asli EXE, real mouse, scratch talib_panel_step5)
+
+- Context menu (`03_context_menu.png`): Rename… / Reveal in
+  Explorer / Generate Proxy / Remove from Project… /
+  Properties… sahi order + separators mein; right-click ne
+  unselected alpha ko select kiya; Details mein
+  "Status: Found".
+- Rename (`04_renamed.png`): "Beach Sunset" type kiya -> list
+  label badla, status "Renamed clip: Beach Sunset"; disk par
+  file name `alpha_beach.mp4` hi raha (dir listing se verify)
+  - D3 proven.
+- Reveal (`05_reveal.png`): Explorer clips folder par khula,
+  alpha_beach selected ("1 item selected").
+- Properties (`06_properties.png`): saare fields sahi - Name
+  alpha_beach.mp4, Display name Beach Sunset, Path, Status
+  Found, Duration 3.00s, 320x180, FPS 30, mp4, 0.03 MB,
+  Imported, Proxy Not generated.
+- Offline (`07_offline.png`): scratch copy rename-away karke
+  rebuild par dono alpha rows laal
+  "⚠ OFFLINE — Beach Sunset…" + Details "Status: Missing —
+  file not found" + asal Path. File wapas (`08_restored.png`):
+  badge gaya, Status: Found.
+- Clean exits: X -> Unsaved Changes -> Discard; session ke
+  dono instances (13560 + 3476) gone.
+
+### Synthetic-verify artefacts (honest notes)
+
+- Import x2 duplicates is session mein bhi (har clip do baar;
+  app-side single add_clip reads se verified - Step 4 jaisa
+  hi synthetic artifact). Isi liye renamed label dono alpha
+  rows par dikha. Verify pehli copies se aage badha; Step 3
+  mein yahi import loop clean tha.
+- Do EXE instances ek saath chal rahe the (launch pattern);
+  dono clean X/Discard se band kiye.
+- Synthetic selection quirks (Details/highlight desync) -
+  targets dialog/Details text se verify karke chune.
+
+### UNVERIFIED (honest)
+
+- Reveal ka missing-file path (folder kholna) EXE par nahi -
+  unit-tested (FakeSubprocess) hai.
+- Icon-mode offline badge EXE par re-shot nahi (badge code
+  dono modes par common hai; unit test list mode par).
+- Properties dialog mein Proxy path present wala case EXE par
+  nahi (unit test covered).
+- Search/sort/icon/slider is build par re-shot nahi (code
+  untouched; Step 2 EXE evidence + tests par hain).
+
+Files touched: `src/ui/panels/media_bin.py`,
+`src/ui/dialogs.py` (ClipPropertiesDialog),
+`src/ui/main_window.py`,
+`tests/test_ui/test_media_bin_project_panel.py`,
+`tests/test_ui/test_media_bin_persistence_restore.py`, naya
+`tests/test_ui/test_clip_properties_dialog.py`.
+`src/app/project.py` / `src/core/project_file.py` /
+timeline.py UNTOUCHED.

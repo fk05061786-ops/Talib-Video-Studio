@@ -404,5 +404,65 @@ class TestMediaBinPersistenceRestore(unittest.TestCase):
             self._close(window)
 
 
+    def test_rename_clip_sets_display_name_only(self):
+        window, clips = self._window_with_clips()
+        try:
+            window._media_bin_panel.rename_clip_requested.emit(
+                "m1", "Opening Sunset"
+            )
+            self.app.processEvents()
+            clip = window._project.get_clip("m1")
+            self.assertEqual(clip.display_name, "Opening Sunset")
+            self.assertEqual(clip.name, "exists.mp4")
+            self.assertTrue((self.tmp / "exists.mp4").is_file())
+            self.assertTrue(window._dirty)
+            texts = [
+                window._media_bin_panel._clip_list.item(row).text()
+                for row in range(window._media_bin_panel._clip_list.count())
+            ]
+            self.assertTrue(any(t.startswith("Opening Sunset") for t in texts))
+
+            # An empty display name clears back to the file name.
+            window._media_bin_panel.rename_clip_requested.emit("m1", "")
+            self.app.processEvents()
+            self.assertEqual(window._project.get_clip("m1").label, "exists.mp4")
+        finally:
+            self._close(window)
+
+    def test_reveal_clip_requested_opens_explorer(self):
+        from unittest.mock import patch
+
+        import src.ui.main_window as mw_module
+
+        window, clips = self._window_with_clips()
+        calls = []
+
+        class FakeSubprocess:
+            @staticmethod
+            def Popen(args, **kwargs):
+                calls.append(list(args))
+
+        try:
+            with patch.object(mw_module, "subprocess", FakeSubprocess):
+                window._media_bin_panel.reveal_clip_requested.emit(
+                    str(clips[0].path)
+                )
+                self.app.processEvents()
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], "explorer")
+                self.assertTrue(calls[0][1].startswith("/select,"))
+                self.assertIn("exists.mp4", calls[0][1])
+
+                window._media_bin_panel.reveal_clip_requested.emit(
+                    str(self.tmp / "gone.mp4")
+                )
+                self.app.processEvents()
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[1][0], "explorer")
+                self.assertEqual(calls[1][1], str(self.tmp))
+        finally:
+            self._close(window)
+
+
 if __name__ == "__main__":
     unittest.main()

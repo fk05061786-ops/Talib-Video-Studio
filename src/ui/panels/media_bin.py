@@ -14,7 +14,7 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal, QUrl, QObject, QRunnable, QThreadPool, QSize
 from PySide6.QtCore import QMimeData
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QWidget,
     QButtonGroup,
@@ -39,7 +39,8 @@ from PySide6.QtWidgets import (
 from src.ui.panels.base_panel import BasePanel
 from src.app.project import Bin, MediaClip
 from src.core.media_cache import MediaAssetCache
-from src.ui.colors import expand
+from src.ui.colors import PALETTE, expand
+from src.ui.dialogs import ClipPropertiesDialog
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +309,9 @@ class MediaBinPanel(BasePanel):
     # Step 4 bulk intent: MainWindow confirms (remove) / generates (proxy).
     remove_clips_requested = Signal(list)
     proxy_clips_requested = Signal(list)
+    # Step 5 clip intent: rename (display name only) / reveal in Explorer.
+    rename_clip_requested = Signal(str, str)
+    reveal_clip_requested = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None):
         # View state must exist before super().__init__ runs setup_ui().
@@ -484,6 +488,10 @@ class MediaBinPanel(BasePanel):
         self._clip_list.setSelectionMode(QListWidget.MultiSelection)
         self._clip_list.setViewMode(QListView.ListMode)
         self._clip_list.setDragEnabled(True)
+        self._clip_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._clip_list.customContextMenuRequested.connect(
+            self._on_clip_context_menu
+        )
         self._clip_list.itemClicked.connect(self._on_clip_clicked)
         self._clip_list.itemSelectionChanged.connect(self._on_selection_changed)
         self._clip_list.setMinimumHeight(200)
@@ -611,9 +619,18 @@ class MediaBinPanel(BasePanel):
             by_id = {}
             for clip in self._visible_clips():
                 if icon_mode:
-                    item = QListWidgetItem(_clip_label(clip))
+                    text = _clip_label(clip)
                 else:
-                    item = QListWidgetItem(_list_item_text(clip))
+                    text = _list_item_text(clip)
+                try:
+                    exists = Path(clip.path).is_file()
+                except Exception:
+                    exists = False
+                if not exists:
+                    text = f"⚠ OFFLINE — {text}"
+                item = QListWidgetItem(text)
+                if not exists:
+                    item.setForeground(QColor(PALETTE["danger"]))
                 item.setData(Qt.UserRole, clip.id)
                 item.setFlags(item.flags() | Qt.ItemIsDragEnabled)
                 item.setToolTip(f"{_clip_label(clip)}\n{clip.path}")
@@ -997,6 +1014,84 @@ class MediaBinPanel(BasePanel):
         if paths:
             self.proxy_clips_requested.emit(paths)
 
+    def _on_clip_context_menu(self, pos) -> None:
+        """Right-click menu for a clip item (Step 5).
+
+        Right-clicking an unselected clip selects it first (a
+        multi-selection is kept when right-clicking inside it),
+        like native file managers.
+        """
+        item = self._clip_list.itemAt(pos)
+        if item is None:
+            return
+        clip = self._clip_by_id(item.data(Qt.UserRole))
+        if clip is None:
+            return
+        if clip not in self.get_selected_clips():
+            self._clip_list.clearSelection()
+            item.setSelected(True)
+            self._clip_list.setCurrentItem(item)
+        targets = self.get_selected_clips() or [clip]
+        menu = self._build_clip_menu(clip, targets)
+        menu.exec(self._clip_list.viewport().mapToGlobal(pos))
+
+    def _build_clip_menu(self, right_clip, targets) -> QMenu:
+        """Build the clip context menu (split out so tests need no exec)."""
+        menu = QMenu(self)
+        rename_action = menu.addAction("Rename…")
+        rename_action.triggered.connect(
+            lambda _checked=False: self._prompt_rename_clip(right_clip)
+        )
+        reveal_action = menu.addAction("Reveal in Explorer")
+        reveal_action.triggered.connect(
+            lambda _checked=False: self.reveal_clip_requested.emit(
+                str(right_clip.path)
+            )
+        )
+        menu.addSeparator()
+        count = len(targets)
+        proxy_text = (
+            f"Generate Proxy ({count} clips)" if count > 1 else "Generate Proxy"
+        )
+        proxy_action = menu.addAction(proxy_text)
+        proxy_action.triggered.connect(self._on_proxy_clicked)
+        remove_text = (
+            f"Remove from Project… ({count} clips)"
+            if count > 1
+            else "Remove from Project…"
+        )
+        remove_action = menu.addAction(remove_text)
+        remove_action.triggered.connect(self._on_remove_clicked)
+        menu.addSeparator()
+        props_action = menu.addAction("Properties…")
+        props_action.triggered.connect(
+            lambda _checked=False: self._show_clip_properties(right_clip)
+        )
+        return menu
+
+    def _prompt_rename_clip(self, clip) -> None:
+        text, ok = QInputDialog.getText(
+            self,
+            "Rename Clip",
+            "Display name:",
+            text=getattr(clip, "display_name", "") or clip.name,
+        )
+        if ok:
+            self.rename_clip_requested.emit(clip.id, text.strip())
+
+    def _show_clip_properties(self, clip) -> None:
+        proxy_path = (
+            Path(clip.path).parent
+            / "proxies"
+            / f"{Path(clip.path).stem}_proxy.mp4"
+        )
+        dialog = ClipPropertiesDialog(
+            clip.to_dict(),
+            proxy_path if proxy_path.is_file() else None,
+            self,
+        )
+        dialog.exec()
+
     def _on_clip_clicked(self, item: QListWidgetItem) -> None:
         """Handle clip selection.
 
@@ -1034,12 +1129,21 @@ class MediaBinPanel(BasePanel):
             return
 
         self._detail_name.setText(_clip_label(clip))
+        try:
+            exists = Path(clip.path).is_file()
+        except Exception:
+            exists = False
+        if exists:
+            status = "Status: Found"
+        else:
+            status = f"Status: Missing — file not found\nPath: {clip.path}"
         self._detail_info.setText(
             f"Duration: {clip.duration:.2f}s\n"
             f"Resolution: {clip.resolution}\n"
             f"Format: {clip.format}\n"
             f"Size: {clip.size / (1024*1024):.2f} MB\n"
-            f"Bin: {self._bin_name(getattr(clip, 'bin_id', None)) or 'Unsorted'}"
+            f"Bin: {self._bin_name(getattr(clip, 'bin_id', None)) or 'Unsorted'}\n"
+            f"{status}"
         )
 
         # Thumbnail: reused from cache, or generated off the GUI thread

@@ -28,6 +28,7 @@ from PySide6.QtCore import Qt, QRegularExpression
 from PySide6.QtGui import QRegularExpressionValidator
 
 from src.core.render_presets import preset_choices, preset_to_export_settings
+from src.ui.colors import expand
 
 
 SUPPORTED_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm"})
@@ -430,6 +431,71 @@ def show_ffmpeg_settings(manager, parent=None) -> bool:
     """Show the FFmpeg settings dialog; return True when settings were saved."""
     dialog = FFmpegSettingsDialog(manager, parent)
     return bool(dialog.exec())
+
+
+class ClipPropertiesDialog(QDialog):
+    """Read-only properties for one media-bin clip (Step 5).
+
+    Values come from the saved MediaClip dict only — no re-probing.
+    Missing files are shown in danger red so offline clips stand out.
+    """
+
+    def __init__(self, clip: dict, proxy_path=None, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Clip Properties")
+        self.setObjectName("clip_properties_dialog")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        danger = expand("color: var(--danger); font-weight: bold;")
+
+        def row(label):
+            value = QLabel()
+            value.setWordWrap(True)
+            form.addRow(label, value)
+            return value
+
+        self._name_label = row("Name")
+        self._display_label = row("Display name")
+        self.path_label = row("Path")
+        self.status_label = row("Status")
+        self._duration_label = row("Duration")
+        self._resolution_label = row("Resolution")
+        self._fps_label = row("FPS")
+        self._format_label = row("Format")
+        self._size_label = row("Size")
+        self._imported_label = row("Imported")
+        self._proxy_label = row("Proxy")
+
+        path = str(clip.get("path", ""))
+        exists = bool(path) and Path(path).is_file()
+        self._name_label.setText(str(clip.get("name", "")))
+        self._display_label.setText(str(clip.get("display_name", "") or "—"))
+        self.path_label.setText(path or "—")
+        if exists:
+            self.status_label.setText("Found")
+        else:
+            self.path_label.setText(
+                f"{path} (Not found)" if path else "Not found"
+            )
+            self.path_label.setStyleSheet(danger)
+            self.status_label.setText("Missing — file not found")
+            self.status_label.setStyleSheet(danger)
+        duration = float(clip.get("duration", 0) or 0)
+        self._duration_label.setText(f"{duration:.2f}s")
+        self._resolution_label.setText(str(clip.get("resolution", "") or "—"))
+        fps = float(clip.get("fps", 0) or 0)
+        self._fps_label.setText(str(int(fps)) if fps == int(fps) else f"{fps:g}")
+        self._format_label.setText(str(clip.get("format", "") or "—"))
+        size = float(clip.get("size", 0) or 0)
+        self._size_label.setText(f"{size / (1024 * 1024):.2f} MB")
+        imported = clip.get("imported_at")
+        self._imported_label.setText(str(imported) if imported else "—")
+        self._proxy_label.setText(str(proxy_path) if proxy_path else "Not generated")
+
+        layout.addLayout(form)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn)
 
 
 # ------------------------------------------------------------------
