@@ -898,6 +898,14 @@ class MediaBinPanel(BasePanel):
                 QSize(self._icon_size + 12, self._icon_size + 42)
             )
 
+    def active_bin_id(self):
+        """Bin id new imports should land in (None for All/Unsorted)."""
+        if self._bin_filter in (_BIN_ALL, _BIN_UNSORTED):
+            return None
+        if any(b.id == self._bin_filter for b in self._bins):
+            return self._bin_filter
+        return None
+
     def view_state(self) -> dict:
         """Persistable panel view state for ``document.view['media_bin']``."""
         return {

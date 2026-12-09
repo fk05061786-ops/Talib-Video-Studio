@@ -503,6 +503,46 @@ class ClipPropertiesDialog(QDialog):
 # ------------------------------------------------------------------
 
 
+def _media_file_filter() -> str:
+    exts = " ".join(sorted(SUPPORTED_EXTENSIONS))
+    return f"Video Files ({exts});;All Files (*)"
+
+
+def show_import_files_dialog(parent=None) -> list[Path]:
+    """Multi-select file picker; returns chosen paths (empty on cancel)."""
+    files, _ = QFileDialog.getOpenFileNames(
+        parent, "Import Media", "", _media_file_filter()
+    )
+    return [Path(f) for f in files]
+
+
+def _collect_folder_media(root: Path) -> list[Path]:
+    """Supported media files under *root* (sorted); hidden/junk skipped."""
+    root = Path(root)
+    found = []
+    for candidate in root.rglob("*"):
+        if not candidate.is_file():
+            continue
+        if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        try:
+            rel = candidate.relative_to(root)
+        except ValueError:
+            continue
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        found.append(candidate)
+    return sorted(found)
+
+
+def show_import_folder_dialog(parent=None) -> list[Path]:
+    """Folder picker -> supported media files inside it (sorted)."""
+    folder = QFileDialog.getExistingDirectory(parent, "Import Folder", "")
+    if not folder:
+        return []
+    return _collect_folder_media(Path(folder))
+
+
 def show_import_dialog(parent=None) -> Optional[Path]:
     """Show ``ImportMediaDialog`` and return the chosen path or ``None``."""
     d = ImportMediaDialog(parent)

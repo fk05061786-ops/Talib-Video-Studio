@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
     QMenuBar,
 )
 
-from .dialogs import show_import_dialog, show_export_dialog, show_ffmpeg_settings
+from .dialogs import show_import_dialog, show_export_dialog, show_ffmpeg_settings, show_import_files_dialog, show_import_folder_dialog
 from .panels import (
     ColorPanel,
     EffectsPanel,
@@ -75,7 +75,7 @@ from src.core.workspace_state import (
     encode_dock_state,
     normalize_workspace,
 )
-from src.app.project import Project
+from src.app.project import MediaClip, Project
 from src.app.startup import init_effect_registry
 from src.utils.ffmpeg import export_kwargs
 from src.utils.ffmpeg_manager import FFmpegManager
@@ -205,7 +205,7 @@ class MainWindow(QMainWindow):
             toolbar.addAction(action)
             return action
 
-        self.import_btn = tool("Import Media", self.handle_import)
+        self.import_btn = tool("Import Media", self.handle_import_files)
         toolbar.addSeparator()
         self.open_btn = self._open_action
         self.save_btn = self._save_action
@@ -357,6 +357,7 @@ class MainWindow(QMainWindow):
 
         file_menu = menu_bar.addMenu("File")
         file_menu.addAction(self.import_btn)
+        item(file_menu, "Import Folder…", self.handle_import_folder)
         file_menu.addAction(self._open_action)
         file_menu.addAction(self._save_action)
         file_menu.addAction(self._save_as_action)
@@ -1977,6 +1978,10 @@ class MainWindow(QMainWindow):
         path = show_import_dialog(self)
         if path is None:
             return
+        self._import_single_file(path)
+
+    def _import_single_file(self, path) -> None:
+        """Single-file import (D5): player side-effects + V+A append."""
         self.file_status.setText(f"File: {path.name}")
         self.export_btn.setEnabled(True)
         # Load the chosen media into the player and the source monitor
@@ -2040,6 +2045,93 @@ class MainWindow(QMainWindow):
             self._sync_program_preview(0)
         except Exception as exc:  # pragma: no cover
             self.status_bar.showMessage(f"Error loading media: {exc}")
+
+    def handle_import_files(self) -> None:
+        """Toolbar Import…: multi-file picker (D5 single/bulk split)."""
+        paths = show_import_files_dialog(self)
+        if not paths:
+            return
+        if len(paths) == 1:
+            self._import_single_file(paths[0])
+            return
+        self.import_files(paths)
+
+    def handle_import_folder(self) -> None:
+        """File menu Import Folder…: bin-only folder import (D5)."""
+        paths = show_import_folder_dialog(self)
+        if paths:
+            self.import_files(paths)
+
+    def import_files(self, paths) -> tuple[int, int, int]:
+        """Bulk-import *paths* into the bin only (Step 6, D5).
+
+        Files already in the project are skipped; probe failures
+        are counted separately. Returns (imported, skipped, failed).
+        Nothing is appended to the timeline.
+        """
+        bin_id = self._media_bin_panel.active_bin_id()
+        existing = {
+            str(Path(clip.path).resolve()) for clip in self._project.media_clips
+        }
+        seen: set = set()
+        imported = skipped = failed = 0
+        paths = list(paths or [])
+        total = len(paths)
+        for index, raw in enumerate(paths, 1):
+            p = Path(raw)
+            try:
+                key = str(p.resolve())
+            except Exception:
+                key = str(p)
+            if key in existing or key in seen:
+                skipped += 1
+                continue
+            seen.add(key)
+            self.status_bar.showMessage(
+                f"Importing {index}/{total} — {p.name}", 3000
+            )
+            QApplication.processEvents()
+            if not p.is_file():
+                failed += 1
+                continue
+            try:
+                info = get_media_info(str(p))
+                duration = float(info.get("duration", 0) or 0)
+            except Exception:
+                failed += 1
+                continue
+            if duration <= 0:
+                failed += 1
+                continue
+            self._import_seq += 1
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            self._project.add_clip(
+                MediaClip(
+                    id=f"m{self._import_seq}",
+                    name=p.name,
+                    path=p,
+                    duration=duration,
+                    resolution=str(info.get("resolution") or ""),
+                    fps=float(info.get("fps", 0) or 0),
+                    format=str(info.get("format") or p.suffix.lstrip(".")),
+                    size=size,
+                    imported_at=datetime.now(),
+                    bin_id=bin_id,
+                )
+            )
+            existing.add(key)
+            imported += 1
+        if imported:
+            self._media_bin_panel.set_clips(self._project.media_clips)
+            self.mark_dirty()
+        self.status_bar.showMessage(
+            f"Imported {imported}, skipped {skipped} (already in project), failed {failed}",
+            8000,
+        )
+        return imported, skipped, failed
 
     def handle_export(self) -> None:
         """Export through the ExportPanel so both entries share one code path.

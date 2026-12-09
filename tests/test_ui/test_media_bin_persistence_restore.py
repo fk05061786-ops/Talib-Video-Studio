@@ -464,5 +464,106 @@ class TestMediaBinPersistenceRestore(unittest.TestCase):
             self._close(window)
 
 
+    def test_import_files_dedupes_and_uses_active_bin(self):
+        from unittest.mock import patch
+
+        import src.ui.main_window as mw_module
+        from src.app.project import Bin
+
+        window, clips = self._window_with_clips()
+        try:
+            window._media_bin_panel.set_bins([Bin(id="bin1", name="Wedding")])
+            window._media_bin_panel._bin_buttons["bin1"].click()
+            self.app.processEvents()
+            self.assertEqual(window._media_bin_panel.active_bin_id(), "bin1")
+
+            new_path = self.tmp / "new.mp4"
+            new_path.write_bytes(b"x")
+            info = {
+                "duration": 2.0,
+                "resolution": "1280x720",
+                "fps": 25.0,
+                "format": "mp4",
+                "size": 5,
+            }
+            before = window._timeline_panel.snapshot().clips
+            with patch.object(
+                mw_module, "get_media_info", return_value=dict(info)
+            ):
+                result = window.import_files(
+                    [str(clips[0].path), str(new_path), str(new_path)]
+                )
+            self.app.processEvents()
+            self.assertEqual(result, (1, 2, 0))
+            imported = window._project.media_clips[-1]
+            self.assertEqual(imported.name, "new.mp4")
+            self.assertEqual(imported.bin_id, "bin1")
+            self.assertEqual(window._timeline_panel.snapshot().clips, before)
+            self.assertIn(
+                "Imported 1, skipped 2 (already in project), failed 0",
+                window.status_bar.currentMessage(),
+            )
+        finally:
+            self._close(window)
+
+    def test_import_files_counts_probe_failures(self):
+        from unittest.mock import patch
+
+        import src.ui.main_window as mw_module
+
+        window, clips = self._window_with_clips()
+        try:
+            bad = self.tmp / "bad.mp4"
+            bad.write_bytes(b"x")
+            before = list(window._project.media_clips)
+            with patch.object(
+                mw_module, "get_media_info", return_value={"duration": 0.0}
+            ):
+                result = window.import_files([str(bad)])
+            self.assertEqual(result, (0, 0, 1))
+            self.assertEqual(window._project.media_clips, before)
+            self.assertIn(
+                "Imported 0, skipped 0 (already in project), failed 1",
+                window.status_bar.currentMessage(),
+            )
+        finally:
+            self._close(window)
+
+    def test_handle_import_files_single_uses_single_flow(self):
+        from unittest.mock import patch
+
+        import src.ui.main_window as mw_module
+
+        window, clips = self._window_with_clips()
+        try:
+            single = self.tmp / "single.mp4"
+            single.write_bytes(b"x")
+            info = {
+                "duration": 2.0,
+                "resolution": "1280x720",
+                "fps": 25.0,
+                "format": "mp4",
+                "size": 5,
+            }
+            before = window._timeline_panel.snapshot().clips
+            with patch.object(
+                mw_module, "show_import_files_dialog", return_value=[single]
+            ), patch.object(
+                mw_module, "get_media_info", return_value=dict(info)
+            ), patch.object(
+                window._video_player, "load_media", return_value=None
+            ):
+                window.handle_import_files()
+            self.app.processEvents()
+            after = window._timeline_panel.snapshot().clips
+            self.assertEqual(len(after), len(before) + 2)
+            self.assertIn(
+                "single.mp4",
+                [c.name for c in window._project.media_clips],
+            )
+        finally:
+            self._close(window)
+
+
 if __name__ == "__main__":
     unittest.main()

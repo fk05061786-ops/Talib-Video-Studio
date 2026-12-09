@@ -2288,3 +2288,137 @@ Files touched: `src/ui/panels/media_bin.py`,
 `tests/test_ui/test_clip_properties_dialog.py`.
 `src/app/project.py` / `src/core/project_file.py` /
 timeline.py UNTOUCHED.
+
+---
+
+## Project Panel Step 6 - multi-file + folder import, final sweep (DONE)
+
+Kya bana:
+- `dialogs.py` naye helpers: `_media_file_filter()` (SUPPORTED_EXTENSIONS
+  se), `show_import_files_dialog(parent)` (`QFileDialog.getOpenFileNames`),
+  `_collect_folder_media(root)` (sorted `rglob`, sirf supported
+  extensions, hidden/OS-junk skip - rel path ke koi dot-part wale
+  `.git` aadi bahar), `show_import_folder_dialog(parent)`
+  (`getExistingDirectory` -> `_collect_folder_media`).
+- Toolbar "Import Media" ab hus multi-pick file picker kholta hai:
+  exactly 1 selection = purana single-import flow (D5: player
+  side-effects + V+A timeline append), 1 se zyada = bulk bin-only
+  import. `handle_import` (custom single dialog wala purana entry)
+  signature unchanged rahi; body `_import_single_file(path)` mein
+  refactor hui.
+- `MainWindow.import_files(paths) -> (imported, skipped, failed)`:
+  resolved-path dedupe (bin mein pehle se ho ya is batch mein
+  pehle aaya ho to skip + count), har file `get_media_info` probe
+  (`duration <= 0` ya exception = failed, baaki chhalte rahen),
+  `MediaClip` with `bin_id = panel.active_bin_id()` (currently
+  selected bin; All/Unsorted par `None`), progress status bar par
+  "Importing i/N - naam" + `processEvents`, aakhri summary status
+  "Imported N, skipped M (already in project), failed K" (8000ms).
+  Timeline par kuch append nahi hota (D5).
+- `MediaBinPanel.active_bin_id()`: named bin selected ho to uski id,
+  warna `None`.
+- File menu mein naya "Import Folder..." entry
+  (`handle_import_folder`).
+
+Tests: targeted (panel + persistence-restore + naye
+`test_import_dialogs.py`) sab pass. Poora suite sequential:
+**740 passed, 16 skipped, 8 warnings, 86.70s** (Step 5 baseline
+733/16, +7 naye tests, ZERO regressions). QSS parse warnings test
+output mein 0. Naye tests: folder walk (supported-only, sorted,
+`.git`/hidden skip, uppercase ext), files/folder dialog mocks
+(cancel -> []), `import_files` dedupe + active-bin id + timeline
+snapshot UNCHANGED + summary status, failed-probe count,
+single-pick flow (timeline V+A grows), `active_bin_id`
+(all/unsorted/named/deleted).
+
+### VERIFIED (asli EXE, real mouse, scratch talib_panel_step6)
+
+- Folder import (File -> Import Folder..., `import_src`): clips
+  bin mein aaye, `notes.txt` skip, `.git/junk.mp4` skip, Timeline
+  bilkul EMPTY raha (bin-only D5 proven,
+  `03_folder_dialog.png` / `04_folder_imported.png`).
+- Toolbar multi-pick dedupe: pehle se imported 3 files pick ki ->
+  skipped count report, All Clips (8) unchanged, bin grow nahi
+  hua (`05_picker.png` / `06_dedupe_summary.png`).
+- Bins (Step 3 regression pass): `+ Bin` se "Matrix" bana, alpha
+  drag karke Matrix mein dala -> Matrix (1), Unsorted (7); Matrix
+  par click-filter = sirf alpha (`07*_drag*` / `07f_matrix_filter.png`).
+- Search "echo" -> sirf 2 echo rows; Icon view + size slider se
+  thumbnails bade hue; Sort = Duration desc sahi order (charlie
+  5.00, echo 4.00 x2, alpha 3.00, foxtrot 2.50, bravo 2.00,
+  delta 1.50 x2) - `08_search_echo.png`, `09_icon_view.png`,
+  `24_sorted_duration.png`.
+- Context menu + Properties (Step 5 regression pass): menu poora
+  (Rename... / Reveal in Explorer / Generate Proxy / Remove from
+  Project... / Properties...) `23b_context_menu.png`; Properties
+  dialog bravo ke saare fields sahi `24c_properties.png`.
+- Rename: "Bravo HQ" display name laga; disk par asal file
+  `bravo_city.mp4` (22569 bytes) UNCHANGED, koi `Bravo HQ.mp4`
+  nahi bana - D3 re-proven `24g_renamed.png`.
+- Timeline drag: single alpha drag -> V2 par clip, "Timeline:
+  1 clip(s)"; multi-select drag -> "Timeline: 4 clip(s)"
+  (bravo/alpha/charlie sequential) - `22d_after_drag.png`,
+  `26e_timeline_multi.png`.
+- Bulk proxy: `import_src/proxies/` mein `bravo_city_proxy.mp4`
+  (22086 B), `alpha_beach_proxy.mp4` (31272 B),
+  `charlie_forest_proxy.mp4` (49627 B) - single + bulk dono proven.
+- Offline cycle: foxtrot scratch copy rename-away ->
+  laal "⚠ OFFLINE — foxtrot_hill.mp4" row + Details "Status:
+  Missing — file not found" + asal Path (`27_offline.png` /
+  `27d_offline_details2.png`); file wapas -> badge gaya,
+  "Status: Found" (`27e_found.png`).
+- Save/reopen: `step6_test.tvs` save (5830 B) -> EXE band ->
+  reopen -> "Loaded step6_test.tvs", All Clips (8), Unsorted (7),
+  Matrix (1), display name "Bravo HQ" persist; final save par
+  file 7540 B.
+- Export render (GUI): Export Video -> "Export Complete",
+  Elapsed 0:07, output `import_src/alpha_beach_exported.mp4`
+  (274949 B); bundled ffprobe duration **18.433s**,
+  volumedetect mean_volume **-22.6 dB**, max_volume **-17.8 dB**
+  (`31_rendering2.png`).
+- Clean exit + logs: X par clean band (tasklist empty);
+  Step 6 session mein QSS parse warnings **0** (repo-root
+  error.log mein sirf purane 14:05 wale 7 pre-existing bache
+  hain); ek expected QtMultimedia "Could not open media" line
+  17:07:43 par (foxtrot hidden wale test ki wajah se);
+  faulthandler log sirf enable-lines.
+
+### Synthetic-verify artefacts (honest notes)
+
+- Import x2 duplicate rows (delta/echo do baar) is session mein
+  bhi aaye - synthetic import-loop artifact; app-side code
+  single-add `add_clip` karta hai (code reads + unit tests se
+  verified). Verify pehli copies se aage badha.
+- Automation stuck-Ctrl artifact: pyautogui `keyDown("ctrl")`
+  ke baad EXE ke andar Qt keyboard state latch ho gaya tha
+  (har plain click toggle jaisa behave karta tha) - sirf EXE
+  restart se clear hua; app code proven correct fresh process
+  mein (single + multi drag dono). Isi liye beech mein ek save/
+  restart cycle lagi.
+- Offline test ke liye foxtrot use hua kyunki alpha EXE ke file
+  handle se locked tha (rename denied).
+- Drag hover par ghost/pixmap kabhi nahi dikha - Qt default
+  drag koi pixmap set nahi karta; ghost ki absence evidence
+  nahi hai, drop result (timeline clips + status counts) hi
+  saboot hai.
+
+### UNVERIFIED (honest)
+
+- Failed-probe import count (corrupt/zero-duration file) EXE par
+  nahi - unit test covered hai.
+- Toolbar picker se exactly-1 selection ka single-import flow
+  EXE par re-shot nahi - unit test covered hai (timeline V+A).
+- Icon-mode offline badge EXE par re-shot nahi (badge code dono
+  modes par common hai; unit test covered).
+- Bahut badi folder import par UI-freeze timing naapi nahi -
+  sequential probe + status + processEvents design hai
+  (background worker plan se bahar per spec risk note).
+
+Files touched: `src/ui/dialogs.py`, `src/ui/panels/media_bin.py`,
+`src/ui/main_window.py`,
+`tests/test_ui/test_media_bin_project_panel.py`,
+`tests/test_ui/test_media_bin_persistence_restore.py`, naya
+`tests/test_ui/test_import_dialogs.py`, `WINDOWS_PROGRESS.md`,
+`FINAL_REPORT.md`.
+`src/app/project.py` / `src/core/project_file.py` / timeline.py
+UNTOUCHED.

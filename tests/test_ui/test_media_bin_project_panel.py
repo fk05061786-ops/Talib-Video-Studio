@@ -751,5 +751,18 @@ class TestMediaBinProjectPanel(unittest.TestCase):
         mock_exec.assert_called()
 
 
+    def test_active_bin_id_mapping(self):
+        self.assertIsNone(self.panel.active_bin_id())  # All Clips
+        self.panel._unsorted_bin_btn.click()
+        self.app.processEvents()
+        self.assertIsNone(self.panel.active_bin_id())  # Unsorted
+        self._set_panel_bins()
+        self.panel._bin_buttons["bin1"].click()
+        self.app.processEvents()
+        self.assertEqual(self.panel.active_bin_id(), "bin1")
+        self.panel.set_bins([])
+        self.assertIsNone(self.panel.active_bin_id())
+
+
 if __name__ == "__main__":
     unittest.main()
