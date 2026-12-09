@@ -48,6 +48,7 @@ class TimelineTrack:
     is_muted: bool = False
     is_solo: bool = False
     is_locked: bool = False
+    is_hidden: bool = False
 
     def add_item(self, item: TimelineItem) -> None:
         if self.is_locked:

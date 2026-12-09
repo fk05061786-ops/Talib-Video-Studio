@@ -906,6 +906,40 @@ class MainWindow(QMainWindow):
         self._monitor_panel.out_point_set.connect(
             lambda ms: self.status_bar.showMessage(f"Out point: {ms} ms", 3000)
         )
+        # Phase 3: mirror Source Monitor trim onto the timeline ruler band
+        # and surface monitor messages (invalid timecode entry, ...).
+        self._monitor_panel.in_point_set.connect(
+            lambda _ms: self._timeline_panel.set_in_out_range(
+                *self._monitor_panel.in_out_range()
+            )
+        )
+        self._monitor_panel.out_point_set.connect(
+            lambda _ms: self._timeline_panel.set_in_out_range(
+                *self._monitor_panel.in_out_range()
+            )
+        )
+        self._monitor_panel.message_requested.connect(
+            lambda message: self.status_bar.showMessage(message, 4000)
+        )
+        if self._video_player is not None and hasattr(
+            self._video_player, "message_requested"
+        ):
+            self._video_player.message_requested.connect(
+                lambda message: self.status_bar.showMessage(message, 4000)
+            )
+        self._timeline_panel.track_target_changed.connect(
+            lambda kind, idx: self.status_bar.showMessage(
+                (
+                    f"{'Video' if kind == 'video' else 'Audio'} target off "
+                    "(bin only)"
+                    if idx < 0
+                    else f"{'Video' if kind == 'video' else 'Audio'} target: "
+                    f"track {idx + 1}"
+                ),
+                4000,
+            )
+        )
+        self._timeline_panel.track_target_changed.connect(self.mark_dirty)
         self._timeline_panel.clip_razored.connect(
             lambda _old_id, parts: self.status_bar.showMessage(
                 f"Split clip into {len(parts)} parts", 3000
@@ -1008,6 +1042,7 @@ class MainWindow(QMainWindow):
             "transitions": [dict(data) for data in state.transitions],
             "muted_tracks": list(state.muted_tracks),
             "solo_tracks": list(state.solo_tracks),
+            "hidden_tracks": list(getattr(state, "hidden_tracks", []) or []),
             "track_types": dict(enumerate(self._timeline_panel._track_types)),
             "fps": self._project.settings.get("fps", 30),
             "resolution": self._project.settings.get("resolution", "1920x1080"),
@@ -1569,6 +1604,9 @@ class MainWindow(QMainWindow):
             "previous_marker": self._shortcut_previous_marker,
             "toggle_snap": self._shortcut_toggle_snap,
             "toggle_track_visibility": self._shortcut_toggle_visibility,
+            "shuttle_reverse": self._shortcut_shuttle_reverse,
+            "shuttle_pause": self._shortcut_shuttle_pause,
+            "shuttle_forward": self._shortcut_shuttle_forward,
         }
         application = QApplication.instance()
         if application is not None:
@@ -1689,6 +1727,43 @@ class MainWindow(QMainWindow):
     def _shortcut_clear_trim(self) -> None:
         if self._monitor_panel is not None:
             self._monitor_panel.clear_trim()
+        if self._timeline_panel is not None:
+            self._timeline_panel.set_in_out_range(None, None)
+
+    # Phase 3 (Step 3.2): J/K/L shuttle on the active surface. The
+    # Program player owns the clock while its preview surface is active;
+    # otherwise the Source Monitor panel is the active surface.
+    def _shuttle_target(self):
+        player = self._video_player
+        if player is not None and player.is_preview_active():
+            return player
+        return self._monitor_panel
+
+    def _shortcut_shuttle_forward(self) -> None:
+        target = self._shuttle_target()
+        if target is None:
+            return
+        if target is not self._video_player and self._video_player is not None:
+            self._video_player.shuttle_pause()
+        rate = target.shuttle_step(1)
+        self.status_bar.showMessage(f"Shuttle {rate:g}x", 2000)
+
+    def _shortcut_shuttle_reverse(self) -> None:
+        target = self._shuttle_target()
+        if target is None:
+            return
+        if target is not self._video_player and self._video_player is not None:
+            self._video_player.shuttle_pause()
+        rate = target.shuttle_step(-1)
+        self.status_bar.showMessage(f"Shuttle {rate:g}x", 2000)
+
+    def _shortcut_shuttle_pause(self) -> None:
+        # K stops shuttle on both surfaces (and pauses playback).
+        if self._video_player is not None:
+            self._video_player.shuttle_pause()
+        if self._monitor_panel is not None:
+            self._monitor_panel.shuttle_pause()
+        self.status_bar.showMessage("Shuttle stopped", 2000)
 
     def _shortcut_split(self) -> None:
         if self._timeline_panel is not None and not self._timeline_panel.split_at_playhead():
@@ -2211,14 +2286,35 @@ class MainWindow(QMainWindow):
                 # Append after the existing content on each track instead of
                 # always at 0, where every import after the first silently
                 # collided with the first clip and never reached the timeline.
-                video_pos = self._timeline_panel.track_end_ms(1)
-                audio_pos = self._timeline_panel.track_end_ms(2)
-                self._timeline_panel.add_clip_to_timeline(
-                    {**base, "id": f"v{self._import_seq}"}, 1, video_pos
-                )
-                self._timeline_panel.add_clip_to_timeline(
-                    {**base, "id": f"a{self._import_seq}"}, 2, audio_pos
-                )
+                # Phase 3 (Step 3.1): append to the source patch targets;
+                # an OFF target keeps the media bin-only (Premiere-style).
+                video_target = self._timeline_panel.video_target()
+                audio_target = self._timeline_panel.audio_target()
+                notes = []
+                if video_target is not None:
+                    video_pos = self._timeline_panel.track_end_ms(
+                        int(video_target)
+                    )
+                    self._timeline_panel.add_clip_to_timeline(
+                        {**base, "id": f"v{self._import_seq}"},
+                        int(video_target),
+                        video_pos,
+                    )
+                else:
+                    notes.append("Video target off — video in bin only")
+                if audio_target is not None:
+                    audio_pos = self._timeline_panel.track_end_ms(
+                        int(audio_target)
+                    )
+                    self._timeline_panel.add_clip_to_timeline(
+                        {**base, "id": f"a{self._import_seq}"},
+                        int(audio_target),
+                        audio_pos,
+                    )
+                else:
+                    notes.append("Audio target off — audio in bin only")
+                if notes:
+                    self.status_bar.showMessage("; ".join(notes), 5000)
             from src.app.project import MediaClip
 
             try:

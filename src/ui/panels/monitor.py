@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QLineEdit,
     QSlider,
     QFrame,
 )
@@ -24,7 +25,12 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 
 from src.ui.panels.base_panel import BasePanel
 from src.core.media import get_media_info
-from src.core.timecode import format_timecode, step_position
+from src.core.timecode import (
+    format_timecode,
+    parse_timecode,
+    shuttle_rate_after,
+    step_position,
+)
 
 NO_TIMECODE = "--:--:--:--"
 
@@ -41,6 +47,7 @@ class MonitorPanel(BasePanel):
     out_point_set = Signal(int)
     playhead_position = Signal(int)
     monitor_switched = Signal(str)
+    message_requested = Signal(str)
 
     def __init__(
         self,
@@ -59,7 +66,11 @@ class MonitorPanel(BasePanel):
         self._fps = 30.0
         self._source_path: Optional[str] = None
         self._program_path: Optional[str] = None
+        self._shuttle_rate = 0.0
         super().__init__(parent)
+        self._shuttle_timer = QTimer(self)
+        self._shuttle_timer.setInterval(33)
+        self._shuttle_timer.timeout.connect(self._shuttle_tick)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -154,6 +165,15 @@ class MonitorPanel(BasePanel):
         self._timecode_label = QLabel("00:00:00:00")
         self._timecode_label.setObjectName("timecode-display")
         time_layout.addWidget(self._timecode_label)
+        self._timecode_entry = QLineEdit()
+        self._timecode_entry.setObjectName("timecode-entry")
+        self._timecode_entry.setFixedWidth(112)
+        self._timecode_entry.setText("00:00:00:00")
+        self._timecode_entry.setToolTip(
+            "Go to timecode (HH:MM:SS:FF or seconds) — Enter to seek"
+        )
+        self._timecode_entry.editingFinished.connect(self._on_timecode_entry)
+        time_layout.addWidget(self._timecode_entry)
         self._in_out_label = QLabel(f"In: {NO_TIMECODE}   Out: {NO_TIMECODE}")
         self._in_out_label.setObjectName("in-out-display")
         time_layout.addWidget(self._in_out_label)
@@ -186,6 +206,9 @@ class MonitorPanel(BasePanel):
 
         # Playback + frame stepping controls
         play_layout = QHBoxLayout()
+        self._goto_start_btn = QPushButton("|◀")
+        self._goto_start_btn.setObjectName("goto_start_btn")
+        self._goto_start_btn.clicked.connect(self.goto_start)
         self._step_back_btn = QPushButton("< Frame")
         self._step_back_btn.clicked.connect(lambda: self.step_frame(-1))
         self._play_btn = QPushButton("Play")
@@ -196,19 +219,26 @@ class MonitorPanel(BasePanel):
         self._stop_btn.clicked.connect(self._stop)
         self._step_fwd_btn = QPushButton("Frame >")
         self._step_fwd_btn.clicked.connect(lambda: self.step_frame(1))
+        self._goto_end_btn = QPushButton("▶|")
+        self._goto_end_btn.setObjectName("goto_end_btn")
+        self._goto_end_btn.clicked.connect(self.goto_end)
         for button, tip in (
+            (self._goto_start_btn, "Go to start (Home)"),
             (self._step_back_btn, "Step one frame backward"),
             (self._play_btn, "Play"),
             (self._pause_btn, "Pause"),
             (self._stop_btn, "Stop"),
             (self._step_fwd_btn, "Step one frame forward"),
+            (self._goto_end_btn, "Go to end (End)"),
         ):
             button.setToolTip(tip)
+        play_layout.addWidget(self._goto_start_btn)
         play_layout.addWidget(self._step_back_btn)
         play_layout.addWidget(self._play_btn)
         play_layout.addWidget(self._pause_btn)
         play_layout.addWidget(self._stop_btn)
         play_layout.addWidget(self._step_fwd_btn)
+        play_layout.addWidget(self._goto_end_btn)
         controls_layout.addLayout(play_layout)
 
         main_layout.addWidget(controls_frame)
@@ -284,6 +314,7 @@ class MonitorPanel(BasePanel):
         if self._locked_mode and which != self._locked_mode:
             return
         self._active_monitor = which
+        self._reset_shuttle()
         self._source_tab_btn.setChecked(which == "source")
         self._program_tab_btn.setChecked(which == "program")
 
@@ -351,6 +382,7 @@ class MonitorPanel(BasePanel):
         player = self.active_player()
         if player is None:
             return
+        self._reset_shuttle()
         target = step_position(
             player.position(), delta_frames, self._fps, player.duration()
         )
@@ -380,6 +412,7 @@ class MonitorPanel(BasePanel):
 
     def stop_all(self) -> None:
         """Stop both players (used during shutdown)."""
+        self._reset_shuttle()
         for player in (self._source_player, self._program_player):
             if player is not None:
                 player.stop()
@@ -402,6 +435,7 @@ class MonitorPanel(BasePanel):
 
     def pause_all(self) -> None:
         """Pause both monitors (used when another clock takes over playback)."""
+        self._reset_shuttle()
         for player in (self._source_player, self._program_player):
             if player is not None:
                 player.pause()
@@ -425,6 +459,181 @@ class MonitorPanel(BasePanel):
     def clear_trim(self) -> None:
         """Public clear-trim action used by keyboard shortcuts."""
         self._clear_trim()
+
+    def in_out_range(self):
+        """Return the current (in_ms, out_ms) trim range; either may be None."""
+        return (self._in_point, self._out_point)
+
+    # ------------------------------------------------------------------
+    # Go-to-start/end, J/K/L shuttle and timecode entry (Phase 3)
+    # ------------------------------------------------------------------
+
+    def goto_start(self) -> None:
+        """Seek the active monitor to position 0."""
+        self._reset_shuttle()
+        player = self.active_player()
+        if player is None:
+            return
+        player.pause()
+        player.setPosition(0)
+        self._last_position = 0
+        self._set_scrubber(value=0)
+        self._update_timecode(0)
+        self.playhead_position.emit(0)
+
+    def goto_end(self) -> None:
+        """Seek the active monitor to its end."""
+        self._reset_shuttle()
+        player = self.active_player()
+        if player is None:
+            return
+        duration = max(0, player.duration())
+        player.pause()
+        player.setPosition(duration)
+        self._last_position = duration
+        self._set_scrubber(value=duration)
+        self._update_timecode(duration)
+        self.playhead_position.emit(duration)
+
+    def get_shuttle_rate(self) -> float:
+        """Return the current shuttle rate (0 when stopped)."""
+        return float(getattr(self, "_shuttle_rate", 0.0) or 0.0)
+
+    def set_shuttle_rate(self, rate: float) -> float:
+        """Apply an explicit shuttle rate to the active monitor.
+
+        Forward rates use the media player's playback rate. Negative
+        playback rates are unreliable on Windows Media Foundation, so
+        reverse shuttle steps backwards on a timer instead (audio off).
+        """
+        try:
+            value = float(rate)
+        except (TypeError, ValueError):
+            value = 0.0
+        value = max(-4.0, min(4.0, value))
+        player = self.active_player()
+        if player is None:
+            self._shuttle_rate = 0.0
+            return 0.0
+        timer = getattr(self, "_shuttle_timer", None)
+        if value == 0.0:
+            if timer is not None:
+                timer.stop()
+            self._shuttle_rate = 0.0
+            try:
+                player.setPlaybackRate(1.0)
+            except Exception:
+                pass
+            player.pause()
+            return 0.0
+        if value > 0:
+            if timer is not None:
+                timer.stop()
+            self._shuttle_rate = value
+            try:
+                player.setPlaybackRate(value)
+            except Exception:
+                pass
+            player.play()
+            return value
+        # Reverse: genuine backward stepping (no native negative rate).
+        try:
+            player.setPlaybackRate(1.0)
+        except Exception:
+            pass
+        player.pause()
+        self._shuttle_rate = value
+        if timer is not None:
+            timer.setInterval(max(1, int(1000.0 / max(1.0, self._fps))))
+            timer.start()
+        return value
+
+    def shuttle_step(self, direction: int) -> float:
+        """Accelerate shuttle one step (J=-1, L=+1) and return the rate."""
+        direction = 1 if direction > 0 else -1 if direction < 0 else 0
+        if direction == 0:
+            return self.shuttle_pause()
+        return self.set_shuttle_rate(
+            shuttle_rate_after(self.get_shuttle_rate(), direction)
+        )
+
+    def shuttle_pause(self) -> float:
+        """Stop shuttle and pause (K key)."""
+        return self.set_shuttle_rate(0.0)
+
+    def _shuttle_tick(self) -> None:
+        """Step backwards one shuttle increment per timer tick."""
+        if self.get_shuttle_rate() >= 0:
+            timer = getattr(self, "_shuttle_timer", None)
+            if timer is not None:
+                timer.stop()
+            return
+        player = self.active_player()
+        if player is None:
+            self._reset_shuttle()
+            return
+        pos = player.position()
+        steps = abs(int(self._shuttle_rate)) or 1
+        target = step_position(pos, -steps, self._fps, player.duration())
+        if pos <= 0 or target == pos:
+            self._reset_shuttle()
+            player.pause()
+            return
+        player.setPosition(target)
+        self._last_position = target
+        self._set_scrubber(value=target)
+        self._update_timecode(target)
+        self.playhead_position.emit(target)
+        if target <= 0:
+            self._reset_shuttle()
+            player.pause()
+
+    def _reset_shuttle(self) -> None:
+        timer = getattr(self, "_shuttle_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._shuttle_rate = 0.0
+        player = self.active_player()
+        if player is not None:
+            try:
+                player.setPlaybackRate(1.0)
+            except Exception:
+                pass
+
+    def _on_timecode_entry(self) -> None:
+        """Seek to the typed timecode, or flash+restore it when invalid."""
+        entry = getattr(self, "_timecode_entry", None)
+        if entry is None:
+            return
+        text = entry.text()
+        ms = parse_timecode(text, self._fps)
+        if ms is None:
+            entry.setProperty("timecodeInvalid", True)
+            style = entry.style()
+            style.unpolish(entry)
+            style.polish(entry)
+            entry.update()
+            entry.setText(self._timecode_label.text())
+            QTimer.singleShot(900, self._clear_entry_invalid)
+            self.message_requested.emit(
+                f"Invalid timecode: {text!r} (use HH:MM:SS:FF or seconds)"
+            )
+            return
+        self._clear_entry_invalid()
+        self._reset_shuttle()
+        self.set_position(ms)
+        entry.setText(format_timecode(ms, self._fps))
+
+    def _clear_entry_invalid(self) -> None:
+        entry = getattr(self, "_timecode_entry", None)
+        if entry is None:
+            return
+        if entry.property("timecodeInvalid"):
+            entry.setProperty("timecodeInvalid", False)
+            style = entry.style()
+            style.unpolish(entry)
+            style.polish(entry)
+            entry.update()
 
     # ------------------------------------------------------------------
     # Player signal handlers
@@ -462,6 +671,7 @@ class MonitorPanel(BasePanel):
         player = self.active_player()
         if player is None:
             return
+        self._reset_shuttle()
         state = (
             player.playbackState()
             if hasattr(player, "playbackState")
@@ -474,12 +684,14 @@ class MonitorPanel(BasePanel):
 
     def _toggle_pause(self) -> None:
         """Pause the active monitor."""
+        self._reset_shuttle()
         player = self.active_player()
         if player is not None:
             player.pause()
 
     def _stop(self) -> None:
         """Stop the active monitor."""
+        self._reset_shuttle()
         player = self.active_player()
         if player is not None:
             player.stop()
@@ -534,6 +746,9 @@ class MonitorPanel(BasePanel):
             else NO_TIMECODE
         )
         self._timecode_label.setText(timecode)
+        entry = getattr(self, "_timecode_entry", None)
+        if entry is not None and not entry.hasFocus():
+            entry.setText(timecode)
         self._in_out_label.setText(f"In: {in_tc}   Out: {out_tc}")
         for overlay, title in (
             (self._source_overlay, "SOURCE"),

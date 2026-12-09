@@ -30,6 +30,10 @@ class TimelineState:
     locked_tracks: List[int] = field(default_factory=list)
     hidden_tracks: List[int] = field(default_factory=list)
     markers: List[Dict[str, Any]] = field(default_factory=list)
+    # Source-patch targets (Phase 3): track index per type, -1 = off,
+    # None = unspecified (older project files fall back to defaults).
+    video_target: Optional[int] = None
+    audio_target: Optional[int] = None
 
     def copy(self) -> "TimelineState":
         return TimelineState(
@@ -40,6 +44,8 @@ class TimelineState:
             locked_tracks=list(self.locked_tracks),
             hidden_tracks=list(self.hidden_tracks),
             markers=copy.deepcopy(self.markers),
+            video_target=self.video_target,
+            audio_target=self.audio_target,
         )
 
 
@@ -142,7 +148,7 @@ def state_from_manager(manager: TimelineManager) -> TimelineState:
         muted_tracks=[t.index for t in manager.tracks if t.is_muted],
         solo_tracks=[t.index for t in manager.tracks if t.is_solo],
         locked_tracks=[t.index for t in manager.tracks if t.is_locked],
-        hidden_tracks=[],
+        hidden_tracks=[t.index for t in manager.tracks if getattr(t, "is_hidden", False)],
     )
 
 
@@ -158,6 +164,7 @@ def apply_state_to_manager(state: TimelineState, manager: TimelineManager) -> No
         track.is_muted = False
         track.is_solo = False
         track.is_locked = False
+        track.is_hidden = False
 
     for data in state.clips:
         item = TimelineItem(
@@ -185,4 +192,5 @@ def apply_state_to_manager(state: TimelineState, manager: TimelineManager) -> No
         track.is_muted = track.index in state.muted_tracks
         track.is_solo = track.index in state.solo_tracks
         track.is_locked = track.index in state.locked_tracks
+        track.is_hidden = track.index in state.hidden_tracks
     manager._update_total_duration()

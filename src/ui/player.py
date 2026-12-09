@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QPushButton,
+    QLineEdit,
     QSlider,
     QLabel,
     QFrame,
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.timeline_ops import frame_from_ms, ms_from_frame
-from src.core.timecode import format_timecode
+from src.core.timecode import format_timecode, parse_timecode, shuttle_rate_after
 from src.ui.preview_engine import FrameDisplayWidget
 
 
@@ -49,6 +50,8 @@ class VideoPlayerWidget(QWidget):
     #: Emitted when the user sets or clears the trim (export range).
     #: Project restore via :meth:`set_trim_range` does not emit this.
     trim_changed = Signal(int, int)
+    #: User-facing status text (e.g. invalid typed timecode).
+    message_requested = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -68,6 +71,9 @@ class VideoPlayerWidget(QWidget):
         self._preview_active = False
         self._preview_position_ms = 0
         self._preview_fps = 30.0
+        self._shuttle_rate = 0.0
+        self._shuttle_timer = QTimer(self)
+        self._shuttle_timer.timeout.connect(self._shuttle_tick)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -100,6 +106,10 @@ class VideoPlayerWidget(QWidget):
         self.stop_btn.setObjectName("stop_btn")
         self.stop_btn.clicked.connect(self._stop)
 
+        self.goto_start_btn = QPushButton("|◀")
+        self.goto_start_btn.setObjectName("goto_start_btn")
+        self.goto_start_btn.setToolTip("Go to start (Home)")
+        self.goto_start_btn.clicked.connect(self.goto_start)
         self.prev_frame_btn = QPushButton("◀|")
         self.prev_frame_btn.setObjectName("prev_frame_btn")
         self.prev_frame_btn.setToolTip("Previous frame")
@@ -108,6 +118,10 @@ class VideoPlayerWidget(QWidget):
         self.next_frame_btn.setObjectName("next_frame_btn")
         self.next_frame_btn.setToolTip("Next frame")
         self.next_frame_btn.clicked.connect(lambda: self._step_frame(1))
+        self.goto_end_btn = QPushButton("▶|")
+        self.goto_end_btn.setObjectName("goto_end_btn")
+        self.goto_end_btn.setToolTip("Go to end (End)")
+        self.goto_end_btn.clicked.connect(self.goto_end)
         self.fullscreen_btn = QPushButton("Fullscreen")
         self.fullscreen_btn.setObjectName("fullscreen_btn")
         self.fullscreen_btn.setToolTip("Toggle fullscreen monitor")
@@ -115,11 +129,13 @@ class VideoPlayerWidget(QWidget):
         self.fullscreen_btn.toggled.connect(self._toggle_fullscreen)
 
         for button in (
+            self.goto_start_btn,
             self.prev_frame_btn,
             self.play_btn,
             self.pause_btn,
             self.stop_btn,
             self.next_frame_btn,
+            self.goto_end_btn,
         ):
             button.setFixedHeight(26)
             top_controls.addWidget(button)
@@ -128,6 +144,14 @@ class VideoPlayerWidget(QWidget):
         self.monitor_timecode.setObjectName("timecode-display")
         self.monitor_timecode.setToolTip("Program Monitor timecode")
         top_controls.addWidget(self.monitor_timecode)
+        self._timecode_entry = QLineEdit("00:00:00:00")
+        self._timecode_entry.setObjectName("timecode-entry")
+        self._timecode_entry.setToolTip(
+            "Type a timecode (HH:MM:SS:FF) or seconds, then Enter to seek"
+        )
+        self._timecode_entry.setFixedWidth(112)
+        self._timecode_entry.editingFinished.connect(self._on_timecode_entry)
+        top_controls.addWidget(self._timecode_entry)
         top_controls.addWidget(self.fullscreen_btn)
         for button in (self.play_btn, self.pause_btn, self.stop_btn):
             button.setToolTip(button.text())
@@ -252,6 +276,125 @@ class VideoPlayerWidget(QWidget):
         """
         self._toggle_play()
 
+    # ------------------------------------------------------------------
+    # Shuttle (J/K/L) and go-to start/end
+    # ------------------------------------------------------------------
+
+    def goto_start(self) -> None:
+        """Seek to position zero on the active surface."""
+        self._reset_shuttle()
+        self.seek_to(0)
+
+    def goto_end(self) -> None:
+        """Seek to the end of the active surface."""
+        self._reset_shuttle()
+        if self._preview_engine is not None and self._preview_active:
+            target = self._timeline_slider.maximum()
+            if target <= 0:
+                target = self._media_player.duration()
+        else:
+            target = self._media_player.duration()
+        self.seek_to(max(0, int(target or 0)))
+
+    def set_shuttle_rate(self, rate: float) -> float:
+        """Apply an explicit shuttle rate; returns the applied rate."""
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            rate = 0.0
+        self._shuttle_rate = rate
+        if self._preview_engine is not None and self._preview_active:
+            return float(self._preview_engine.set_shuttle_rate(rate))
+        if rate == 0.0:
+            self._shuttle_timer.stop()
+            self._media_player.setPlaybackRate(1.0)
+            self._media_player.pause()
+        elif rate > 0:
+            self._shuttle_timer.stop()
+            self._media_player.setPlaybackRate(rate)
+            self._media_player.play()
+        else:
+            # No reliable native reverse on this backend: pause and
+            # step backwards frame-by-frame on a timer (audio off).
+            self._media_player.setPlaybackRate(1.0)
+            self._media_player.pause()
+            fps = self._preview_fps if self._preview_fps > 0 else 30.0
+            self._shuttle_timer.setInterval(max(1, int(round(1000.0 / fps))))
+            self._shuttle_timer.start()
+        return rate
+
+    def get_shuttle_rate(self) -> float:
+        return self._shuttle_rate
+
+    def shuttle_step(self, direction: int) -> float:
+        """Advance the J/L shuttle one step; returns the applied rate."""
+        rate = shuttle_rate_after(self._shuttle_rate, direction)
+        return self.set_shuttle_rate(rate)
+
+    def shuttle_pause(self) -> float:
+        """Stop the shuttle (K); returns 0.0."""
+        return self.set_shuttle_rate(0.0)
+
+    def _shuttle_tick(self) -> None:
+        if self._preview_engine is not None and self._preview_active:
+            return  # engine owns its own stepping timer
+        if self._shuttle_rate >= 0:
+            self._shuttle_timer.stop()
+            return
+        fps = self._preview_fps if self._preview_fps > 0 else 30.0
+        step_ms = int(round(abs(self._shuttle_rate) * 1000.0 / fps))
+        position = self._media_player.position()
+        if position <= 0 or step_ms <= 0:
+            self.set_shuttle_rate(0.0)
+            return
+        self._media_player.setPosition(max(0, position - step_ms))
+
+    def _reset_shuttle(self) -> None:
+        """Cancel shuttle mode without touching normal play state."""
+        self._shuttle_timer.stop()
+        self._shuttle_rate = 0.0
+        engine = self._preview_engine
+        if engine is not None and hasattr(engine, "set_shuttle_rate"):
+            # Only stop the engine when a shuttle is actually running;
+            # an unconditional set_shuttle_rate(0) would pause normal
+            # playback paths (toggle-play) that never shuttle.
+            getter = getattr(engine, "get_shuttle_rate", None)
+            try:
+                rate = (
+                    float(getter())
+                    if callable(getter)
+                    else float(getattr(engine, "_shuttle_rate", 0.0) or 0.0)
+                )
+            except (TypeError, ValueError):
+                rate = 0.0
+            if rate:
+                engine.set_shuttle_rate(0.0)
+        if self._media_player is not None:
+            try:
+                self._media_player.setPlaybackRate(1.0)
+            except Exception:
+                pass
+
+    def _on_timecode_entry(self) -> None:
+        """Seek from the typed timecode; invalid input flashes + restores."""
+        text = self._timecode_entry.text()
+        position = parse_timecode(text, self._preview_fps)
+        if position is None:
+            self._timecode_entry.setProperty("timecodeInvalid", True)
+            self._timecode_entry.style().unpolish(self._timecode_entry)
+            self._timecode_entry.style().polish(self._timecode_entry)
+            self._timecode_entry.setText(self.monitor_timecode.text())
+            QTimer.singleShot(900, self._clear_entry_invalid)
+            self.message_requested.emit(f"Invalid timecode: {text.strip()!r}")
+            return
+        self.seek_to(position)
+        self._timecode_entry.setText(format_timecode(position, self._preview_fps))
+
+    def _clear_entry_invalid(self) -> None:
+        self._timecode_entry.setProperty("timecodeInvalid", False)
+        self._timecode_entry.style().unpolish(self._timecode_entry)
+        self._timecode_entry.style().polish(self._timecode_entry)
+
     def seek_to(self, position_ms: int) -> None:
         """Seek the program monitor without echoing back to the timeline."""
         position = max(0, int(position_ms))
@@ -279,6 +422,7 @@ class VideoPlayerWidget(QWidget):
             Path to the media file.
         """
         self._media_path = path
+        self._reset_shuttle()
         self.set_preview_active(False)
         self._media_player.setSource(QUrl.fromLocalFile(str(path)))
         self._media_player.play()
@@ -359,6 +503,7 @@ class VideoPlayerWidget(QWidget):
 
     def _step_frame(self, delta: int) -> None:
         """Step one frame in the active monitor."""
+        self._reset_shuttle()
         if self._preview_engine is not None and self._preview_active:
             frame = frame_from_ms(self._preview_position_ms, self._preview_fps)
             self._preview_engine.seek(max(0, frame + delta))
@@ -391,6 +536,7 @@ class VideoPlayerWidget(QWidget):
 
     def _toggle_play(self) -> None:
         """Toggle playback."""
+        self._reset_shuttle()
         if self._preview_engine is not None and self._preview_active:
             if self._preview_engine.is_playing:
                 self._preview_engine.pause()
@@ -409,6 +555,7 @@ class VideoPlayerWidget(QWidget):
 
     def _toggle_pause(self) -> None:
         """Pause playback."""
+        self._reset_shuttle()
         if self._preview_engine is not None and self._preview_active:
             self._preview_engine.pause()
             return
@@ -416,6 +563,7 @@ class VideoPlayerWidget(QWidget):
 
     def _stop(self) -> None:
         """Stop playback and reset player."""
+        self._reset_shuttle()
         if self._preview_engine is not None and self._preview_active:
             self._preview_engine.stop()
             return
@@ -451,6 +599,9 @@ class VideoPlayerWidget(QWidget):
         self._current_time.setText(current_time.toString("mm:ss"))
         self._total_time.setText(total_time.toString("mm:ss"))
         self.monitor_timecode.setText(format_timecode(position, self._preview_fps))
+        entry = getattr(self, "_timecode_entry", None)
+        if entry is not None and not entry.hasFocus():
+            entry.setText(self.monitor_timecode.text())
 
     def _update_slider_range(self, duration: int) -> None:
         """Update the timeline slider range."""

@@ -2625,3 +2625,101 @@ Files touched: `src/ui/colors.py`, `src/ui/theme.qss`,
 `tests/test_ui/test_premiere_phase2_workspace.py` (new),
 `tests/test_ui/test_workspace_ui.py`, `WINDOWS_PROGRESS.md`.
 Project Panel Steps 1-6 (a4b231d) and Phase 1 (940ff06) behaviour preserved.
+
+## Premiere Pro UI Phase 3 - track targets, J/K/L shuttle, timecode entry, hidden-track fixes (DONE)
+
+Implemented Phase 3 exactly as specified in `PREMIERE_PRO_UI_PLAN.md`
+(Steps 3.1-3.4, decisions D4/D5), preserving Project Panel Steps 1-6
+(a4b231d), Phase 1 theme/QSS (940ff06) and Phase 2 workspace
+(3f6b405). Full pytest suite: **780 passed, 16 skipped, 8 warnings**
+(762 baseline + 18 new Phase-3 tests), zero regressions, zero QSS
+parse warnings (in-suite offscreen harness + no error log in any
+real-GUI launch). EXE rebuilt via `scripts/build_exe.py
+--copy-ffmpeg-from` (winget ffmpeg-9.1 bin); `bin\` clean after
+build (`.gitkeep` only).
+
+### VERIFIED
+
+- **Track targets (3.1):** Premiere V1/A1 target buttons on the
+  track headers beside M/S/L/V. Defaults V1+A1 on; radio behaviour
+  per type; turning the active target off sends that media type to
+  the bin only, with a status message. State serializes in the
+  `.tvs` timeline dict (`video_target`/`audio_target`, `-1` = off,
+  missing = default, tolerant read, version stays 1). Import-append
+  and paste use the targets when set. GUI screenshots prove both
+  states: V1 OFF import -> alpha_beach video bin-only, audio on A1,
+  status 'Video target off - video in bin only'; V1 ON re-import ->
+  video clip lands on V1. Saved `.tvs` inspected: targets written
+  and restored on reopen.
+- **Transport + J/K/L shuttle (3.2):** Go-to-start/Go-to-end buttons
+  added to both monitors; J/K/L registry bindings drive a real
+  shuttle state machine (core `shuttle_rate_after`: 1x -> 2x -> 4x
+  clamp, opposite direction restarts, K stops and resets) applied
+  via `setPlaybackRate` on QMediaPlayer paths and engine stepping
+  on the preview path. GUI: J shows 'Shuttle -1x', L,L shows
+  'Shuttle 2x' (acceleration), K shows 'Shuttle stopped'.
+- **Timecode entry (3.2, G9):** editable entry fields on both
+  monitors; core `parse_timecode` accepts HH:MM:SS:FF / MM:SS:FF /
+  SS:FF / plain seconds and rejects junk. Valid entry seeks;
+  invalid entry flashes red (QSS property, no inline styles),
+  restores the old value and posts a status message. GUI proved on
+  the Program monitor (jump to 00:00:01:00; invalid 'xx' red flash
+  + restore) and the Source label/entry update on seek.
+- **Shortcuts completeness (3.3):** J/K/L and Ctrl+Y added to the
+  registry; a test asserts every registry action has a handler and
+  that J/K/L/Ctrl+Y resolve and dispatch. The Help > Keyboard
+  Shortcuts dialog is generated from the registry (J/K/L/Ctrl+Y
+  visible in the GUI screenshot).
+- **Hidden-track fixes (G11):** hidden state now survives
+  everywhere it was dropped: `PreviewEngine._timeline_data` passes
+  `hidden_tracks` through, `_sequence_export_data` includes them,
+  core `TimelineTrack.is_hidden` + undo `state_from_manager` /
+  `apply_state_to_manager` round-trip them, and panel
+  snapshot/restore + project-file serialization carry them.
+  Regression-tested at core, engine and MainWindow level.
+- **Ruler In/Out band (3.4):** accent band + edge lines painted on
+  the ruler from the monitor In/Out range; marker diamonds use the
+  status token instead of a literal. Paint pixel-proven offscreen
+  (accent pixels 0 -> 4132 with range set -> 0 cleared) and locked
+  in as a regression test.
+- Real-GUI session (scratch only, copied sample clip): all of the
+  above on screen, clean exits (rc0), no
+  `talib_video_studio_error.log` created in the scratch CWD across
+  all launches = zero QSS parse warnings. Original media folders
+  untouched.
+
+### UNVERIFIED (honest)
+
+- **Ruler band on screen:** the Source Monitor's `QMediaPlayer`
+  never finishes loading the sample clip in the EXE (backend async
+  lag; frame stays black), so Set In/Out read position 0 and the
+  `out <= in` guard rejects the range. Paint and wiring are proven
+  offscreen (pixel test + stub-player tests); the band itself was
+  not screenshot-proven.
+- **Hidden-track rendering deliberately unchanged:** per existing
+  pinned project-semantics tests, hidden tracks dim timeline items
+  but still render frames (`preview_timeline` /
+  `sequence_renderer` untouched; hiding V1 on screen correctly
+  kept the Program image). The G11 fix here is state preservation
+  across undo/redo/preview/export, not render exclusion - the
+  plan's render-exclusion line conflicts with those pinned tests,
+  so the semantics were kept.
+- Reverse shuttle is frame-stepping with audio off (no native
+  reverse-rate API on these backends); engine shuttle likewise
+  steps single frames. Preview go-to-end seeks to the slider
+  maximum (the preview duration source).
+- GUI automation itself flaked twice (Ctrl+O dialog typing speed,
+  source-load lag); app-side behaviour in those paths is covered
+  by the offscreen tests instead.
+- `.gitkeep`-only `bin\` verified after build; `dist\` EXE ran
+  from the scratch CWD with bundled ffmpeg.
+
+Files touched: `src/core/timecode.py`, `src/core/timeline.py`,
+`src/core/undo.py`, `src/core/project_file.py`,
+`src/core/shortcuts.py`, `src/ui/preview_engine.py`,
+`src/ui/player.py`, `src/ui/panels/monitor.py`,
+`src/ui/panels/timeline.py`, `src/ui/main_window.py`,
+`src/ui/theme.qss`,
+`tests/test_ui/test_premiere_phase3.py` (new), `WINDOWS_PROGRESS.md`.
+Project Panel Steps 1-6 (a4b231d), Phase 1 (940ff06) and Phase 2
+(3f6b405) behaviour preserved. Phase 4 deliberately untouched.

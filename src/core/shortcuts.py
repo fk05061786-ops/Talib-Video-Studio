@@ -22,6 +22,9 @@ class ShortcutAction:
 
 SHORTCUTS: tuple[ShortcutAction, ...] = (
     ShortcutAction("Space", "play_pause", "Play / pause the monitor"),
+    ShortcutAction("J", "shuttle_reverse", "Shuttle reverse (repeat for faster)"),
+    ShortcutAction("K", "shuttle_pause", "Shuttle stop / pause"),
+    ShortcutAction("L", "shuttle_forward", "Shuttle forward (repeat for faster)"),
     ShortcutAction("Left", "previous_frame", "Step one frame backward"),
     ShortcutAction("Right", "next_frame", "Step one frame forward"),
     ShortcutAction("I", "set_in", "Set In point"),
@@ -47,6 +50,7 @@ SHORTCUTS: tuple[ShortcutAction, ...] = (
     ShortcutAction("Ctrl+A", "select_all", "Select all clips"),
     ShortcutAction("Ctrl+Z", "undo", "Undo the last edit"),
     ShortcutAction("Ctrl+Shift+Z", "redo", "Redo the last undone edit"),
+    ShortcutAction("Ctrl+Y", "redo", "Redo the last undone edit"),
     ShortcutAction("Ctrl+C", "copy", "Copy selected clips"),
     ShortcutAction("Ctrl+V", "paste", "Paste copied clips"),
     ShortcutAction("M", "add_marker", "Add marker at playhead"),

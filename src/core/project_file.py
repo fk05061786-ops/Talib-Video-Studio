@@ -63,6 +63,9 @@ class ProjectDocument:
                 "locked_tracks": list(self.timeline.locked_tracks),
                 "hidden_tracks": list(self.timeline.hidden_tracks),
                 "markers": _jsonable(self.timeline.markers),
+                # -1 = target patched off; kept inside PROJECT_VERSION 1.
+                "video_target": -1 if self.timeline.video_target is None else int(self.timeline.video_target),
+                "audio_target": -1 if self.timeline.audio_target is None else int(self.timeline.audio_target),
             },
             "export_settings": _jsonable(self.export_settings),
             "text_style": _jsonable(self.text_style),
@@ -98,6 +101,13 @@ def _require_list(value: Any, field_name: str) -> List[Any]:
     if not isinstance(value, list):
         raise ProjectError(f"'{field_name}' must be a list", field_name)
     return value
+
+
+def _parse_target(timeline_data: Dict[str, Any], key: str):
+    """Read an optional patch-target index; missing key stays ``None``."""
+    if key not in timeline_data or timeline_data.get(key) is None:
+        return None
+    return _as_int(timeline_data.get(key), f"timeline.{key}", minimum=-1)
 
 
 def _as_int(value: Any, field_name: str, minimum: int = 0) -> int:
@@ -242,6 +252,8 @@ def deserialize_project(data: Any) -> ProjectDocument:
         markers=_parse_markers(
             _require_list(timeline_data.get("markers", []), "timeline.markers")
         ),
+        video_target=_parse_target(timeline_data, "video_target"),
+        audio_target=_parse_target(timeline_data, "audio_target"),
     )
 
     export_settings = dict(

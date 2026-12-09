@@ -179,7 +179,8 @@ QLabel#timeline-status { color: var(--status-timeline); }
 QLabel#ffmpeg-status { color: var(--status-ffmpeg); }
 
 QPushButton#prev_frame_btn, QPushButton#next_frame_btn,
-QPushButton#play_btn, QPushButton#pause_btn, QPushButton#stop_btn {
+QPushButton#play_btn, QPushButton#pause_btn, QPushButton#stop_btn,
+QPushButton#goto_start_btn, QPushButton#goto_end_btn {
     min-width: 34px;
     padding: 5px 8px;
 }
@@ -197,3 +198,23 @@ QSplitter::handle:horizontal { width: 5px; }
 QFrame[objectName="tool-palette"] { background: var(--bg-mid); border-right: 1px solid var(--border-dark); }
 QPushButton#tool-select:hover, QPushButton#tool-razor:hover { background: var(--hover-bg); }
 QPushButton#tool-select:checked, QPushButton#tool-razor:checked { background: var(--selected); color: var(--panel-header-fg); }
+
+/* Phase 3: editable timecode entry + track header target/mute states. */
+QLineEdit#timecode-entry {
+    background-color: var(--timecode-bg);
+    border: 1px solid var(--border-mid);
+    color: var(--timecode-fg);
+    font-family: "Courier New", "Consolas", monospace;
+    font-size: 13px;
+    font-weight: bold;
+    padding: 3px 6px;
+    border-radius: 3px;
+}
+QLineEdit#timecode-entry:focus { border-color: var(--accent-blue); }
+QLineEdit#timecode-entry[timecodeInvalid="true"] {
+    border-color: var(--danger);
+    color: var(--danger);
+}
+QToolButton#track-mute-btn:checked { background: var(--danger); color: var(--panel-header-fg); }
+QToolButton#track-target-btn:checked { background: var(--selected); color: var(--panel-header-fg); }
+QToolButton#track-visibility-btn:!checked { color: var(--disabled-fg); }

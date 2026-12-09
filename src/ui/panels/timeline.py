@@ -29,6 +29,7 @@ from PySide6.QtGui import (
     QPen,
     QPainter,
     QFont,
+    QPolygonF,
     QTransform,
     QPixmap,
 )
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsItem,
     QGraphicsLineItem,
+    QGraphicsPolygonItem,
     QPushButton,
     QToolButton,
     QMenu,
@@ -410,6 +412,33 @@ class TimelineView(QGraphicsView):
         if scale <= 0:
             return
         right = rect.left() + rect.width()
+        # Phase 3 (Step 3.4): shaded In/Out band on the ruler (visual only;
+        # the trim itself lives on the Source Monitor).
+        range_in = getattr(self._panel, "_range_in_ms", None)
+        range_out = getattr(self._panel, "_range_out_ms", None)
+        if (
+            range_in is not None
+            and range_out is not None
+            and range_out > range_in
+        ):
+            band_fill = QColor(PALETTE["accent-blue"])
+            band_fill.setAlpha(70)
+            band_x1 = max(float(rect.left()), int(range_in) * scale)
+            band_x2 = min(
+                float(right), int(range_out) * scale
+            )
+            if band_x2 > band_x1:
+                painter.fillRect(
+                    QRectF(band_x1, 0, band_x2 - band_x1, RULER_HEIGHT),
+                    band_fill,
+                )
+                painter.setPen(QPen(QColor(PALETTE["accent-blue"]), 1))
+                painter.drawLine(
+                    QPointF(band_x1, 0), QPointF(band_x1, RULER_HEIGHT)
+                )
+                painter.drawLine(
+                    QPointF(band_x2, 0), QPointF(band_x2, RULER_HEIGHT)
+                )
         painter.setPen(QPen(QColor(PALETTE["border-mid"]), 1))
         painter.drawLine(QPointF(rect.left(), RULER_HEIGHT), QPointF(right, RULER_HEIGHT))
         sec_px = 1000.0 * scale
@@ -605,7 +634,23 @@ class TrackHeader(QFrame):
 
         self.name_label = QLabel(name)
         self.name_label.setObjectName("track-header-name")
-        layout.addWidget(self.name_label)
+
+        # Phase 3 (Step 3.1): source patch target toggle on the name row
+        # (Premiere V1/A1-style), radio per track type, may be turned off.
+        name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.addWidget(self.name_label)
+        name_row.addStretch(1)
+        self.target_btn = QToolButton()
+        self.target_btn.setText(name)
+        self.target_btn.setObjectName("track-target-btn")
+        self.target_btn.setCheckable(True)
+        self.target_btn.setFixedSize(30, 20)
+        self.target_btn.setToolTip(
+            f"Source patch target — {track_type} track {name}"
+        )
+        name_row.addWidget(self.target_btn)
+        layout.addLayout(name_row)
 
         btns = QHBoxLayout()
         self.mute_btn = QToolButton()
@@ -613,24 +658,28 @@ class TrackHeader(QFrame):
         self.mute_btn.setCheckable(True)
         self.mute_btn.setFixedSize(20, 20)
         self.mute_btn.setToolTip("Mute track")
+        self.mute_btn.setObjectName("track-mute-btn")
 
         self.solo_btn = QToolButton()
         self.solo_btn.setText("S")
         self.solo_btn.setCheckable(True)
         self.solo_btn.setFixedSize(20, 20)
         self.solo_btn.setToolTip("Solo track (other audio tracks silent)")
+        self.solo_btn.setObjectName("track-solo-btn")
 
         self.lock_btn = QToolButton()
         self.lock_btn.setText("L")
         self.lock_btn.setCheckable(True)
         self.lock_btn.setFixedSize(20, 20)
         self.lock_btn.setToolTip("Lock track")
+        self.lock_btn.setObjectName("track-lock-btn")
 
         self.visibility_btn = QToolButton()
         self.visibility_btn.setText("V")
         self.visibility_btn.setCheckable(True)
         self.visibility_btn.setChecked(True)
-        self.visibility_btn.setToolTip("Track visibility")
+        self.visibility_btn.setToolTip("Track visibility (Shift+H)")
+        self.visibility_btn.setObjectName("track-visibility-btn")
         self.visibility_btn.setFixedSize(20, 20)
 
         btns.addWidget(self.mute_btn)
@@ -642,6 +691,12 @@ class TrackHeader(QFrame):
 
     def set_name(self, name: str) -> None:
         self.name_label.setText(name)
+        target_btn = getattr(self, "target_btn", None)
+        if target_btn is not None:
+            target_btn.setText(name)
+            target_btn.setToolTip(
+                f"Source patch target — {self.track_type} track {name}"
+            )
 
     def set_height(self, height: int) -> None:
         self.setFixedHeight(max(40, int(height)))
@@ -665,6 +720,7 @@ class TimelinePanel(BasePanel):
     track_solo_changed = Signal(int, bool)
     track_lock_changed = Signal(int, bool)
     track_visibility_changed = Signal(int, bool)
+    track_target_changed = Signal(str, int)
 
     def __init__(self, parent: Optional[QWidget] = None):
         self._fps = 30.0
@@ -686,6 +742,13 @@ class TimelinePanel(BasePanel):
         self._locked_tracks: set[int] = set()
         self._playhead_ms = 0
         self._meter_live = False
+        # Phase 3 source patch targets (Premiere V1/A1): track indices or
+        # None when that output is off (bin-only). Defaults match the old
+        # import behaviour (video track 1, audio track 2).
+        self._video_target: Optional[int] = 1
+        self._audio_target: Optional[int] = 2
+        self._range_in_ms: Optional[int] = None
+        self._range_out_ms: Optional[int] = None
         self.current_tool = "select"
         self._snap_enabled = True
         self._ripple_enabled = False
@@ -1257,8 +1320,89 @@ class TimelinePanel(BasePanel):
         header.visibility_btn.toggled.connect(
             lambda checked, i=index: self.set_track_visibility(i, not checked)
         )
+        header.target_btn.toggled.connect(
+            lambda checked, i=index, t=t_type: self._on_track_target_toggled(
+                i, t, checked
+            )
+        )
         self._track_headers.append(header)
         self.headers_vbox.addWidget(header)
+        self._sync_track_buttons()
+
+    def video_target(self) -> Optional[int]:
+        """Return the video source patch target track, or None when off."""
+        return self._video_target
+
+    def audio_target(self) -> Optional[int]:
+        """Return the audio source patch target track, or None when off."""
+        return self._audio_target
+
+    def _default_target(self, track_type: str) -> Optional[int]:
+        candidates = [
+            i for i, t in enumerate(self._track_types) if t == track_type
+        ]
+        if not candidates:
+            return None
+        preferred = 1 if track_type == "video" else 2
+        return preferred if preferred in candidates else candidates[0]
+
+    def _on_track_target_toggled(
+        self, index: int, track_type: str, checked: bool
+    ) -> None:
+        if self._restoring:
+            return
+        before = self.snapshot()
+        if track_type == "video":
+            self._video_target = index if checked else None
+        else:
+            self._audio_target = index if checked else None
+        self._sync_track_buttons()
+        self._commit("Track target", before)
+        current = (
+            self._video_target if track_type == "video" else self._audio_target
+        )
+        self.track_target_changed.emit(
+            track_type, -1 if current is None else int(current)
+        )
+
+    def _restore_targets(self, state: TimelineState) -> None:
+        for attr, track_type in (
+            ("_video_target", "video"),
+            ("_audio_target", "audio"),
+        ):
+            raw = getattr(state, "video_target", None) if track_type == "video" else getattr(state, "audio_target", None)
+            if raw is None:
+                value = self._default_target(track_type)
+            elif int(raw) < 0:
+                value = None
+            else:
+                idx = int(raw)
+                if (
+                    0 <= idx < len(self._track_types)
+                    and self._track_types[idx] == track_type
+                ):
+                    value = idx
+                else:
+                    value = self._default_target(track_type)
+            setattr(self, attr, value)
+
+    def set_in_out_range(self, in_ms, out_ms) -> None:
+        """Set the ruler In/Out band (mirrors the Source Monitor trim)."""
+        def _clean(value):
+            if value is None:
+                return None
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                return None
+            return number if number >= 0 else None
+
+        self._range_in_ms = _clean(in_ms)
+        self._range_out_ms = _clean(out_ms)
+        view = getattr(self, "view", None)
+        if view is not None:
+            view.viewport().update()
+            view.update()
 
     def _scale(self) -> float:
         return self._ms_to_px * self._zoom
@@ -1415,6 +1559,12 @@ class TimelinePanel(BasePanel):
             locked_tracks=sorted(self._locked_tracks),
             hidden_tracks=sorted(self._hidden_tracks),
             markers=[dict(marker) for marker in self._markers],
+            video_target=(
+                -1 if self._video_target is None else int(self._video_target)
+            ),
+            audio_target=(
+                -1 if self._audio_target is None else int(self._audio_target)
+            ),
         )
 
     def can_undo(self) -> bool:
@@ -1534,6 +1684,7 @@ class TimelinePanel(BasePanel):
                     int(data.get("start", 0)),
                     emit=False,
                 )
+            self._restore_targets(state)
             self._sync_track_buttons()
             self._apply_transition_markers()
             self._refresh_visible_assets()
@@ -1546,14 +1697,26 @@ class TimelinePanel(BasePanel):
             header.solo_btn.blockSignals(True)
             header.lock_btn.blockSignals(True)
             header.visibility_btn.blockSignals(True)
+            target_btn = getattr(header, "target_btn", None)
+            if target_btn is not None:
+                target_btn.blockSignals(True)
             header.mute_btn.setChecked(index in self._muted_tracks)
             header.solo_btn.setChecked(index in self._solo_tracks)
             header.lock_btn.setChecked(index in self._locked_tracks)
             header.visibility_btn.setChecked(index not in self._hidden_tracks)
+            if target_btn is not None:
+                current_target = (
+                    self._video_target
+                    if header.track_type == "video"
+                    else self._audio_target
+                )
+                target_btn.setChecked(current_target == index)
             header.mute_btn.blockSignals(False)
             header.solo_btn.blockSignals(False)
             header.lock_btn.blockSignals(False)
             header.visibility_btn.blockSignals(False)
+            if target_btn is not None:
+                target_btn.blockSignals(False)
 
     def _apply_transition_markers(self) -> None:
         for item in self._clips:
@@ -2159,6 +2322,18 @@ class TimelinePanel(BasePanel):
             clip["id"] = new_id
             clip["start"] = cursor
             track = int(clip.get("track_index", 0))
+            # Phase 3: pasted clips land on the active source patch
+            # target for their type when one is set (Premiere-style).
+            if 0 <= track < len(self._track_types):
+                track_type = self._track_types[track]
+                target = (
+                    self._video_target
+                    if track_type == "video"
+                    else self._audio_target
+                )
+                if target is not None and target != track:
+                    track = int(target)
+                    clip["track_index"] = track
             duration = int(clip.get("duration", 0))
             if self.is_track_locked(track) or overlapping_clip(
                 self._item_data(),
@@ -2452,11 +2627,29 @@ class TimelinePanel(BasePanel):
         scale = self._scale()
         height = max(1000, len(self._track_headers) * self._track_height + RULER_HEIGHT)
         for marker in self._markers:
+            # Phase 3 (Step 3.4): marker colour is the status-dirty token
+            # (amber) — no literal colour in painting code.
+            marker_color = QColor(PALETTE["status-dirty"])
             line = QGraphicsLineItem(0, RULER_HEIGHT, 0, height)
-            line.setPen(QPen(QColor("#f0c674"), 2))
+            line.setPen(QPen(marker_color, 2))
             line.setPos(int(marker["time_ms"]) * scale, 0)
             self.scene.addItem(line)
             self._marker_items.append(line)
+            diamond = QGraphicsPolygonItem(
+                QPolygonF(
+                    [
+                        QPointF(-5, 4),
+                        QPointF(0, 9),
+                        QPointF(5, 4),
+                        QPointF(0, -1),
+                    ]
+                )
+            )
+            diamond.setBrush(QBrush(marker_color))
+            diamond.setPen(QPen(marker_color, 1))
+            diamond.setPos(int(marker["time_ms"]) * scale, 0)
+            self.scene.addItem(diamond)
+            self._marker_items.append(diamond)
 
     def _apply_ripple(
         self, from_ms: int, delta_ms: int, ignore_ids: tuple

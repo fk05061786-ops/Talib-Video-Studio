@@ -320,6 +320,12 @@ class PreviewEngine(QObject):
         self._audio_timer = QTimer(self)
         self._audio_timer.setInterval(20)
         self._audio_timer.timeout.connect(self._pump_audio)
+        # Phase 3 J/K/L shuttle: rates other than 0/1 step frame-by-frame
+        # (single seeks, audio off) — the decode worker has no native
+        # reverse playback, so stepping is the genuine mechanism.
+        self._shuttle_rate = 0.0
+        self._shuttle_timer = QTimer(self)
+        self._shuttle_timer.timeout.connect(self._shuttle_tick)
 
     def set_state_provider(self, provider: Callable[[], Optional[Dict[str, Any]]]) -> None:
         self._state_provider = provider
@@ -555,7 +561,7 @@ class PreviewEngine(QObject):
             transitions=[dict(item) for item in data.get("transitions", [])],
             muted_tracks=list(data.get("muted_tracks", [])),
             solo_tracks=list(data.get("solo_tracks", [])),
-            hidden_tracks=[],
+            hidden_tracks=list(data.get("hidden_tracks", [])),
         )
         track_types = {
             int(index): str(value)
@@ -748,14 +754,67 @@ class PreviewEngine(QObject):
             self._stop_audio()
             self.playing_changed.emit(False)
 
+    def _stop_shuttle(self) -> None:
+        """Cancel stepping shuttle mode (timer + rate), leaving _playing."""
+        self._shuttle_timer.stop()
+        self._shuttle_rate = 0.0
+
+    def set_shuttle_rate(self, rate: float) -> float:
+        """Apply a J/K/L shuttle rate; returns the applied rate.
+
+        0 pauses, 1 plays normally. Other rates (including negative)
+        step the playhead by ``int(rate)`` frames per frame-time tick
+        with audio stopped; hitting either end stops the shuttle.
+        """
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            rate = 0.0
+        if rate == 0.0:
+            self._stop_shuttle()
+            self.pause()
+            return 0.0
+        if rate == 1.0:
+            self._stop_shuttle()
+            self.play()
+            return 1.0
+        if self._playing:
+            self.pause()
+        self._stop_shuttle()
+        self._shuttle_rate = rate
+        interval = max(1, int(round(1000.0 / self._fps))) if self._fps > 0 else 33
+        self._shuttle_timer.setInterval(interval)
+        self._shuttle_timer.start()
+        return rate
+
+    def get_shuttle_rate(self) -> float:
+        return self._shuttle_rate
+
+    def _shuttle_tick(self) -> None:
+        step = int(self._shuttle_rate)
+        if step == 0:
+            self._stop_shuttle()
+            return
+        target = self._frame + step
+        if target < 0:
+            target = 0
+        if self._duration_frames > 0:
+            target = min(target, self._duration_frames)
+        if target == self._frame:
+            self._stop_shuttle()
+            return
+        self.seek(target)
+
     def play(self) -> None:
         if self._playing:
             return
+        self._stop_shuttle()
         self._playing = True
         self.playing_changed.emit(True)
         self.seek(0 if self._ended else self._display_frame)
 
     def pause(self) -> None:
+        self._stop_shuttle()
         if not self._playing:
             return
         self._playing = False
@@ -764,6 +823,7 @@ class PreviewEngine(QObject):
         self.playing_changed.emit(False)
 
     def stop(self) -> None:
+        self._stop_shuttle()
         self._playing = False
         self._ended = False
         self._cancel_worker()
@@ -776,6 +836,7 @@ class PreviewEngine(QObject):
         self._emit_position(0)
 
     def shutdown(self) -> None:
+        self._stop_shuttle()
         self._playing = False
         worker = self._worker
         self._cancel_worker()
