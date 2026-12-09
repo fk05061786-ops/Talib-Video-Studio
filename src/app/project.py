@@ -26,6 +26,16 @@ class MediaClip:
     format: str
     size: int  # bytes
     imported_at: datetime
+    # Project-panel fields (Step 1): display name never renames the file on
+    # disk; bin_id None means the clip lives in the Unsorted pseudo-bin.
+    # Both carry defaults so pre-bin dictionaries still load via from_dict.
+    display_name: str = ""
+    bin_id: Optional[str] = None
+
+    @property
+    def label(self) -> str:
+        """Name shown in the Project panel (display name, else file name)."""
+        return self.display_name or self.name
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -40,6 +50,21 @@ class MediaClip:
         data["path"] = Path(data["path"])
         data["imported_at"] = datetime.fromisoformat(data["imported_at"])
         return cls(**data)
+
+
+@dataclass
+class Bin:
+    """A flat Project-panel folder holding media clips (Step 1 model)."""
+
+    id: str
+    name: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"id": self.id, "name": self.name}
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Bin":
+        return cls(id=str(data["id"]), name=str(data.get("name", "")))
 
 
 @dataclass
@@ -88,6 +113,7 @@ class Project:
         self.created_at = datetime.now()
         self.modified_at = datetime.now()
         self.media_clips: List[MediaClip] = []
+        self.bins: List[Bin] = []
         self.sequences: List[Sequence] = []
         self.current_sequence_id: Optional[str] = None
         self.settings: Dict[str, Any] = {
@@ -116,6 +142,48 @@ class Project:
             if clip.id == clip_id:
                 return clip
         return None
+
+    # -- Project-panel bins (flat; clips are never deleted with a bin) ------
+
+    def _next_bin_id(self) -> str:
+        used = {b.id for b in self.bins}
+        number = 1
+        while f"b{number}" in used:
+            number += 1
+        return f"b{number}"
+
+    def add_bin(self, name: str, bin_id: Optional[str] = None) -> Bin:
+        """Create a bin and return it (id generated when not supplied)."""
+        new_bin = Bin(id=bin_id or self._next_bin_id(), name=name)
+        self.bins.append(new_bin)
+        self.modified_at = datetime.now()
+        return new_bin
+
+    def get_bin(self, bin_id: Optional[str]) -> Optional[Bin]:
+        for existing in self.bins:
+            if existing.id == bin_id:
+                return existing
+        return None
+
+    def rename_bin(self, bin_id: str, name: str) -> bool:
+        existing = self.get_bin(bin_id)
+        if existing is None:
+            return False
+        existing.name = name
+        self.modified_at = datetime.now()
+        return True
+
+    def remove_bin(self, bin_id: str) -> bool:
+        """Delete a bin; its clips fall back to Unsorted, never deleted."""
+        for index, existing in enumerate(self.bins):
+            if existing.id == bin_id:
+                del self.bins[index]
+                for clip in self.media_clips:
+                    if clip.bin_id == bin_id:
+                        clip.bin_id = None
+                self.modified_at = datetime.now()
+                return True
+        return False
 
     def create_sequence(self, name: str, settings: Optional[Dict[str, Any]] = None) -> Sequence:
         """Create a new timeline sequence."""

@@ -41,6 +41,10 @@ class ProjectDocument:
     export_settings: Dict[str, Any] = field(default_factory=dict)
     text_style: Optional[Dict[str, Any]] = None
     view: Dict[str, Any] = field(default_factory=dict)
+    # Project-panel state (bins + bin clips in saved order). Kept inside
+    # PROJECT_VERSION 1: older builds ignore the unknown top-level key and
+    # newer builds fall back to timeline reconstruction when it is absent.
+    media_bin: Dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     modified_at: str = ""
 
@@ -63,6 +67,7 @@ class ProjectDocument:
             "export_settings": _jsonable(self.export_settings),
             "text_style": _jsonable(self.text_style),
             "view": _jsonable(self.view),
+            "media_bin": _jsonable(self.media_bin),
         }
 
 
@@ -130,6 +135,41 @@ def _parse_markers(values: List[Any]) -> List[Dict[str, Any]]:
             }
         )
     return markers
+
+
+def _parse_media_bin(value: Any) -> Dict[str, Any]:
+    """Parse the optional Project-panel section tolerantly.
+
+    Missing section (pre-bin ``.tvs`` files) yields ``{}`` so the caller can
+    fall back to reconstructing bin clips from the timeline. Malformed
+    individual bin/clip entries are skipped rather than rejecting a file
+    whose timeline and export settings are perfectly usable.
+    """
+    if value is None:
+        return {}
+    root = _require_dict(value, "media_bin")
+    if "bins" not in root and "clips" not in root:
+        # Empty section (e.g. a document built before this field existed,
+        # serialized with the default {}): treat exactly like a missing
+        # section so the caller keeps the legacy timeline fallback. An
+        # explicit "clips": [] from a real save still counts as persisted.
+        return {}
+    bins: List[Dict[str, Any]] = []
+    for raw in _require_list(root.get("bins", []), "media_bin.bins"):
+        if not isinstance(raw, dict):
+            continue
+        bin_id = str(raw.get("id", ""))
+        if not bin_id:
+            continue
+        bins.append({"id": bin_id, "name": str(raw.get("name", ""))})
+    clips: List[Dict[str, Any]] = []
+    for raw in _require_list(root.get("clips", []), "media_bin.clips"):
+        if not isinstance(raw, dict):
+            continue
+        if not str(raw.get("id", "")) or not str(raw.get("path", "")):
+            continue
+        clips.append(_jsonable(dict(raw)))
+    return {"version": 1, "bins": bins, "clips": clips}
 
 
 def deserialize_project(data: Any) -> ProjectDocument:
@@ -219,6 +259,7 @@ def deserialize_project(data: Any) -> ProjectDocument:
         export_settings=export_settings,
         text_style=text_style,
         view=view,
+        media_bin=_parse_media_bin(root.get("media_bin")),
         created_at=str(root.get("created_at", "")),
         modified_at=str(root.get("modified_at", "")),
     )

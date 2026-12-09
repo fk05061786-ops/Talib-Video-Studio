@@ -1450,6 +1450,21 @@ class MainWindow(QMainWindow):
                 ),
                 "workspace": self.workspace_state(),
             },
+            # Project-panel state: bins + every bin clip in saved order
+            # (including clips never placed on the timeline and clips whose
+            # files are currently missing). Clip array order is the saved
+            # order; paths are stored posix like timeline clip paths.
+            media_bin={
+                "version": 1,
+                "bins": [
+                    {"id": b.id, "name": b.name}
+                    for b in getattr(self._project, "bins", [])
+                ],
+                "clips": [
+                    {**clip.to_dict(), "path": Path(clip.path).as_posix()}
+                    for clip in self._project.media_clips
+                ],
+            },
             created_at=self._project.created_at.isoformat(),
             modified_at=datetime.now().isoformat(),
         )
@@ -1554,38 +1569,112 @@ class MainWindow(QMainWindow):
             self._timeline_panel.apply_view_state(document.view)
         if "workspace" in document.view:
             self.apply_workspace_state(document.view["workspace"])
-        from src.app.project import MediaClip
+        from src.app.project import Bin, MediaClip
 
-        restored: List[MediaClip] = []
-        seen_paths = set()
-        for data in document.timeline.clips:
-            clip_path = str(data.get("path", ""))
-            if (
-                not clip_path
-                or clip_path in seen_paths
-                or not Path(clip_path).is_file()
-            ):
-                continue
-            seen_paths.add(clip_path)
-            try:
-                size = Path(clip_path).stat().st_size
-            except OSError:
-                size = 0
-            restored.append(
-                MediaClip(
-                    id=str(data.get("id", f"m{len(restored)}")),
-                    name=Path(clip_path).name,
-                    path=Path(clip_path),
-                    duration=float(data.get("duration", 0)) / 1000.0,
-                    resolution=str(data.get("resolution", "1920x1080")),
-                    fps=float(data.get("fps", 30.0) or 30.0),
-                    format=str(
-                        data.get("format", Path(clip_path).suffix.lstrip("."))
-                    ),
-                    size=size,
-                    imported_at=datetime.now(),
+        media_bin = document.media_bin
+        if not isinstance(media_bin, dict):
+            media_bin = {}
+        saved_clips = media_bin.get("clips")
+        if isinstance(saved_clips, list):
+            # Persisted Project-panel state (Step 1): restore bins and clips
+            # exactly as saved, in saved order — including bin-only clips
+            # and clips whose files are currently missing (kept, not
+            # dropped; the offline badge itself arrives in Step 5).
+            restored_bins: List[Bin] = []
+            bin_ids = set()
+            for raw in media_bin.get("bins") or []:
+                if not isinstance(raw, dict):
+                    continue
+                bin_id = str(raw.get("id", ""))
+                if not bin_id or bin_id in bin_ids:
+                    continue
+                bin_ids.add(bin_id)
+                restored_bins.append(
+                    Bin(id=bin_id, name=str(raw.get("name", "")))
                 )
-            )
+            restored: List[MediaClip] = []
+            seen_ids = set()
+            for data in saved_clips:
+                if not isinstance(data, dict):
+                    continue
+                clip_path = str(data.get("path", ""))
+                clip_id = str(data.get("id", ""))
+                if not clip_path or not clip_id or clip_id in seen_ids:
+                    continue
+                seen_ids.add(clip_id)
+                try:
+                    size = int(data.get("size", 0) or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                try:
+                    duration = float(data.get("duration", 0) or 0)
+                except (TypeError, ValueError):
+                    duration = 0.0
+                try:
+                    imported_at = datetime.fromisoformat(
+                        str(data.get("imported_at", ""))
+                    )
+                except ValueError:
+                    imported_at = datetime.now()
+                bin_id = data.get("bin_id")
+                restored.append(
+                    MediaClip(
+                        id=clip_id,
+                        name=str(data.get("name") or Path(clip_path).name),
+                        path=Path(clip_path),
+                        duration=duration,
+                        resolution=str(data.get("resolution", "1920x1080")),
+                        fps=float(data.get("fps", 30.0) or 30.0),
+                        format=str(
+                            data.get(
+                                "format", Path(clip_path).suffix.lstrip(".")
+                            )
+                        ),
+                        size=size,
+                        imported_at=imported_at,
+                        display_name=str(data.get("display_name", "") or ""),
+                        bin_id=(
+                            str(bin_id)
+                            if bin_id is not None and str(bin_id) in bin_ids
+                            else None
+                        ),
+                    )
+                )
+            self._project.bins = restored_bins
+        else:
+            # Legacy .tvs (no media_bin section): reconstruct bin clips from
+            # timeline clips exactly as before this feature existed.
+            self._project.bins = []
+            restored = []
+            seen_paths = set()
+            for data in document.timeline.clips:
+                clip_path = str(data.get("path", ""))
+                if (
+                    not clip_path
+                    or clip_path in seen_paths
+                    or not Path(clip_path).is_file()
+                ):
+                    continue
+                seen_paths.add(clip_path)
+                try:
+                    size = Path(clip_path).stat().st_size
+                except OSError:
+                    size = 0
+                restored.append(
+                    MediaClip(
+                        id=str(data.get("id", f"m{len(restored)}")),
+                        name=Path(clip_path).name,
+                        path=Path(clip_path),
+                        duration=float(data.get("duration", 0)) / 1000.0,
+                        resolution=str(data.get("resolution", "1920x1080")),
+                        fps=float(data.get("fps", 30.0) or 30.0),
+                        format=str(
+                            data.get("format", Path(clip_path).suffix.lstrip("."))
+                        ),
+                        size=size,
+                        imported_at=datetime.now(),
+                    )
+                )
         self._project.media_clips = restored
         self._media_bin_panel.set_clips(restored)
         # Proxy settings always end up in panel + manager + toolbar action
