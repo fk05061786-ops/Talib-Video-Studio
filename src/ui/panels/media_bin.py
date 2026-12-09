@@ -191,7 +191,10 @@ class _ClipListWidget(QListWidget):
             return super().mimeData(items)
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
-        mime.setData("application/x-talib-clip", paths[0].encode("utf-8"))
+        # All paths, newline-joined: drop targets that only read this flavor
+        # (e.g. bin rows, external tools) must get every dragged clip, not
+        # just the first. Single-clip drags keep the exact old payload.
+        mime.setData("application/x-talib-clip", "\n".join(paths).encode("utf-8"))
         return mime
 
 
@@ -302,6 +305,9 @@ class MediaBinPanel(BasePanel):
     rename_bin_requested = Signal(str, str)
     delete_bin_requested = Signal(str)
     move_clips_requested = Signal(list, object)
+    # Step 4 bulk intent: MainWindow confirms (remove) / generates (proxy).
+    remove_clips_requested = Signal(list)
+    proxy_clips_requested = Signal(list)
 
     def __init__(self, parent: Optional[QWidget] = None):
         # View state must exist before super().__init__ runs setup_ui().
@@ -445,6 +451,26 @@ class MediaBinPanel(BasePanel):
         self._new_bin_btn.clicked.connect(self._on_new_bin_clicked)
         bins_layout.addWidget(self._new_bin_btn)
         main_layout.addWidget(bins_frame)
+
+        # Step 4 bulk actions on the current selection (enabled by
+        # _update_action_buttons from _update_details).
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        self._remove_btn = QPushButton("Remove from Project")
+        self._remove_btn.setObjectName("media_bin_remove")
+        self._remove_btn.setToolTip(
+            "Remove the selected clip(s) from the project bin."
+        )
+        self._remove_btn.setEnabled(False)
+        self._proxy_btn = QPushButton("Generate Proxy")
+        self._proxy_btn.setObjectName("media_bin_proxy")
+        self._proxy_btn.setToolTip(
+            "Generate proxy media for the selected clip(s)."
+        )
+        self._proxy_btn.setEnabled(False)
+        actions_row.addWidget(self._remove_btn, 1)
+        actions_row.addWidget(self._proxy_btn, 1)
+        main_layout.addLayout(actions_row)
         self._update_bin_counts()
 
         # Clip list (drag mime carries file URLs via _ClipListWidget)
@@ -506,6 +532,8 @@ class MediaBinPanel(BasePanel):
         self._unsorted_bin_btn.toggled.connect(
             lambda checked: self._on_bin_toggled(checked, _BIN_UNSORTED)
         )
+        self._remove_btn.clicked.connect(self._on_remove_clicked)
+        self._proxy_btn.clicked.connect(self._on_proxy_clicked)
 
     def set_clips(self, clips: List[MediaClip]) -> None:
         """Set the master clip list; the view is rebuilt from it."""
@@ -769,11 +797,12 @@ class MediaBinPanel(BasePanel):
                     paths.append(local)
             if not paths and mime.hasFormat("application/x-talib-clip"):
                 try:
-                    first = bytes(mime.data("application/x-talib-clip")).decode("utf-8")
+                    text = bytes(mime.data("application/x-talib-clip")).decode(
+                        "utf-8"
+                    )
                 except Exception:
-                    first = ""
-                if first:
-                    paths.append(first)
+                    text = ""
+                paths.extend(line for line in text.splitlines() if line)
         by_path = {}
         for clip in self._clips:
             try:
@@ -946,6 +975,28 @@ class MediaBinPanel(BasePanel):
         self._selected_clip = current or (selected[0] if selected else None)
         self._update_details()
 
+    def _update_action_buttons(self) -> None:
+        """Enable the Step 4 bulk actions only with a non-empty selection."""
+        enabled = len(self.get_selected_clips()) > 0
+        self._remove_btn.setEnabled(enabled)
+        self._proxy_btn.setEnabled(enabled)
+
+    def _on_remove_clicked(self) -> None:
+        """Emit the selected clip ids (row order) for bulk removal."""
+        clip_ids = [clip.id for clip in self.get_selected_clips()]
+        if clip_ids:
+            self.remove_clips_requested.emit(clip_ids)
+
+    def _on_proxy_clicked(self) -> None:
+        """Emit the selected clip paths (row order) for proxy generation."""
+        paths = [
+            str(clip.path)
+            for clip in self.get_selected_clips()
+            if getattr(clip, "path", None)
+        ]
+        if paths:
+            self.proxy_clips_requested.emit(paths)
+
     def _on_clip_clicked(self, item: QListWidgetItem) -> None:
         """Handle clip selection.
 
@@ -963,6 +1014,7 @@ class MediaBinPanel(BasePanel):
     def _update_details(self) -> None:
         """Update the details panel based on selected clip.
         """
+        self._update_action_buttons()
         selected = self.get_selected_clips()
         if len(selected) > 1:
             self._detail_name.setText(f"{len(selected)} clips selected")

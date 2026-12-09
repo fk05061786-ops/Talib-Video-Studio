@@ -7,6 +7,7 @@ via clear method hooks without rewriting the window structure.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from datetime import datetime
@@ -741,6 +742,13 @@ class MainWindow(QMainWindow):
         self._media_bin_panel.move_clips_requested.connect(
             self._on_move_clips_to_bin
         )
+        # Step 4 bulk: remove from project / generate proxies for selection.
+        self._media_bin_panel.remove_clips_requested.connect(
+            self._on_remove_clips_requested
+        )
+        self._media_bin_panel.proxy_clips_requested.connect(
+            self._on_proxy_clips_requested
+        )
         self._effects_panel.effect_requested.connect(self._focus_panel)
         self._properties_panel.properties_changed.connect(
             self._apply_clip_properties
@@ -976,6 +984,122 @@ class MainWindow(QMainWindow):
             f"Moved {moved} clip(s) to {target}", 3000
         )
 
+    def _timeline_ref_paths(self) -> set:
+        """Resolved paths currently referenced by timeline items."""
+        paths = set()
+        for item in self._timeline_panel.snapshot().clips:
+            raw = item.get("path")
+            if raw:
+                try:
+                    paths.add(str(Path(raw).resolve()))
+                except Exception:
+                    paths.add(str(raw))
+        return paths
+
+    def _remove_timeline_refs(self, removed_paths: set) -> None:
+        """Drop timeline items for *removed_paths* as one undoable step.
+
+        Filters a snapshot copy and restores it (never ``apply_state``,
+        which would reset the undo history), then records a single commit.
+        """
+        panel = self._timeline_panel
+        if panel is None:
+            return
+        before = panel.snapshot()
+        state = copy.deepcopy(before)
+        kept = []
+        for item in before.clips:
+            raw = item.get("path")
+            try:
+                key = str(Path(raw).resolve()) if raw else None
+            except Exception:
+                key = str(raw) if raw else None
+            if key not in removed_paths:
+                kept.append(dict(item))
+        if len(kept) == len(before.clips):
+            return
+        state.clips = kept
+        panel._restore_state(state)
+        panel._commit("Remove clips from project", before)
+
+    def _confirm_remove_clips(self, clips, timeline_ref_count: int) -> str:
+        """Ask how to remove *clips* (design D4).
+
+        Returns ``"all"`` (bin + timeline), ``"bin"`` (bin only) or
+        ``"cancel"``. Cancel is the default button.
+        """
+        text = f"Remove {len(clips)} clip(s) from the project bin?"
+        if timeline_ref_count:
+            text += (
+                f"\n{timeline_ref_count} of them are also used on the timeline."
+            )
+        text += "\nThe files on disk will NOT be deleted."
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Remove from Project")
+        box.setText(text)
+        cancel_btn = box.addButton(QMessageBox.Cancel)
+        if timeline_ref_count:
+            all_btn = box.addButton(
+                "Remove everywhere", QMessageBox.DestructiveRole
+            )
+            bin_btn = box.addButton(
+                "Remove from bin only", QMessageBox.ActionRole
+            )
+        else:
+            all_btn = box.addButton("Remove", QMessageBox.DestructiveRole)
+            bin_btn = None
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is all_btn:
+            return "all"
+        if bin_btn is not None and clicked is bin_btn:
+            return "bin"
+        return "cancel"
+
+    def _on_remove_clips_requested(self, clip_ids) -> None:
+        """Remove the given bin clips (design D4), optionally everywhere."""
+        clips = []
+        seen = set()
+        for clip_id in clip_ids or []:
+            if clip_id in seen:
+                continue
+            seen.add(clip_id)
+            clip = self._project.get_clip(clip_id) if self._project else None
+            if clip is not None:
+                clips.append(clip)
+        if not clips:
+            return
+        removed_paths = set()
+        for clip in clips:
+            raw = getattr(clip, "path", None)
+            if raw:
+                try:
+                    removed_paths.add(str(Path(raw).resolve()))
+                except Exception:
+                    removed_paths.add(str(raw))
+        ref_count = len(removed_paths & self._timeline_ref_paths())
+        choice = self._confirm_remove_clips(clips, ref_count)
+        if choice == "cancel":
+            return
+        if choice == "all":
+            self._remove_timeline_refs(removed_paths)
+        removed = 0
+        for clip in clips:
+            if self._project.remove_clip(clip.id):
+                removed += 1
+        if removed:
+            self._media_bin_panel.set_clips(self._project.media_clips)
+            self.mark_dirty()
+        where = "project and timeline" if choice == "all" else "project bin"
+        self.status_bar.showMessage(
+            f"Removed {removed} clip(s) from {where}", 4000
+        )
+
+    def _on_proxy_clips_requested(self, paths) -> None:
+        self.generate_proxy(sources=list(paths or []))
+
     def _focus_panel(self, target: str) -> None:
         """Raise the dock that owns the requested effect control."""
         docks = {
@@ -1040,16 +1164,31 @@ class MainWindow(QMainWindow):
             "Proxy media enabled" if enabled else "Proxy media disabled", 3000
         )
 
-    def generate_proxy(self, source: Optional[str] = None) -> bool:
+    def generate_proxy(
+        self, source: Optional[str] = None, sources=None
+    ) -> bool:
         """Generate proxies, with error handling.
 
         With an explicit *source* only that file is proxied (the Export
         panel's Generate Proxy button, which is scoped to its input).
-        Without one (toolbar / File menu / Ctrl+P) proxies are generated
+        With *sources* (a list, the Media Bin bulk action) only those
+        files are proxied, skipping ones missing on disk.
+        Without either (toolbar / File menu / Ctrl+P) proxies are generated
         for **all imported media clips**, reusing existing proxy files.
         """
         explicit = bool(source)
-        if not source:
+        skipped_offline = 0
+        if sources:
+            wanted = list(dict.fromkeys(str(p) for p in sources if p))
+            on_disk = [p for p in wanted if Path(p).is_file()]
+            skipped_offline = len(wanted) - len(on_disk)
+            sources = on_disk
+            if not sources:
+                QMessageBox.warning(
+                    self, "Proxy Error", "No selected clip exists on disk."
+                )
+                return False
+        elif not source:
             sources = list(
                 dict.fromkeys(
                     str(clip.path)
@@ -1107,6 +1246,8 @@ class MainWindow(QMainWindow):
             f"Proxies ready: {len(ready)}/{len(sources)} "
             f"({existing} already existed)"
         )
+        if skipped_offline:
+            message += f"; {skipped_offline} offline skipped"
         self.status_bar.showMessage(message, 8000)
         if failures:
             logger.error("Some proxies failed: %s", failures)

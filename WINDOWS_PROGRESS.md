@@ -2077,3 +2077,114 @@ Screenshots `MasterWorkspace\scratch\talib_panel_step3\` (01-26):
 - Unsorted row par drop EXE par exercise nahi hua (unit-tested).
 - Search/sort/icon/slider is build par re-shot nahi (code
   untouched; Step 2 EXE evidence + tests par hain).
+
+---
+
+## Project Panel Step 4 - bulk drag / remove / proxy (DONE)
+
+Kya bana:
+- Multi-drag payload upgrade: `x-talib-clip` ab saari paths
+  (newline-joined) carry karta hai; file URLs unchanged. Timeline
+  dropEvent urls-first same rehta hai; fallback decode ab
+  splitlines karta hai (timeline.py mein ek-line change - plan
+  ki files-table se deviation-with-reason: payload upgrade ke
+  bina fallback adhoora rehta).
+- Panel actions row: "Remove from Project" + "Generate Proxy"
+  buttons - sirf selection hone par enabled. Step 1-3 behaviour
+  intact (search/sort/list-icon, MultiSelection, _BinButton
+  Bins CRUD, drag-to-bin, .tvs save/reopen).
+- Bulk remove (D4 confirm): `remove_clips_requested` ->
+  MainWindow confirm ("Remove N clip(s) from the project bin?
+  K of them are also used on the timeline. The files on disk
+  will NOT be deleted.") - options Remove everywhere /
+  Remove from bin only / Cancel (default focus Cancel).
+  Everywhere: timeline snapshot-filter (path-based) + ek hi
+  `_commit` (undo history intact, apply_state reset nahi),
+  phir `Project.remove_clip` per id. Bin-only: timeline refs
+  rehte hain, apne path se chalte rahenge.
+- Bulk proxy: `proxy_clips_requested(paths)` ->
+  `generate_proxy(sources=...)` list-mode. Ek clip -> single
+  `ensure()`; offline clips skip hokar report mein count
+  ("; N offline skipped"). Proxies
+  `<source dir>/proxies/<stem>_proxy.mp4` par bante hain.
+
+Tests: targeted **72 passed** (66 baseline + 6 naye: panel
+buttons enable/emit row-order, mime all-paths payload, MW
+bin-only/everywhere/cancel with patched confirm + timeline
+snapshot asserts + can_undo, proxy passthrough Mock
+ensure_all/ensure + offline skip). Ek test-helper bug bhi mila
+aur fix hua (shared list mutation test mein hi tha; production
+code sahi tha). Poora suite sequential: **726 passed,
+16 skipped, 8 warnings, 87.04s** (Step 3 baseline 720/16,
++6 naye, ZERO regressions). QSS parse warnings test output
+mein 0; QSS unit test green. Build bin\ clean (script khud
+saaf karta hai).
+
+### VERIFIED (asli EXE, real mouse, scratch talib_panel_step4)
+
+- Fresh EXE: actions row ke dono buttons initially disabled
+  (`01_start.png`); multi-select par ENABLED + Details
+  "2 clips selected" (`08_selected.png`).
+- Multi-drag: alpha+bravo Ctrl-select -> V2 empty lane drop
+  LANDED, Timeline 14 -> 16, single-track sequential (koi
+  audio pair nahi) (`10_after_drag.png`). Saved `.tvs` parse:
+  drop pair alpha duration 3000 start 4430 -> bravo 2000
+  start 7430 (exactly contiguous); ffprobe alpha 3.0s /
+  bravo 2.0s timeline durations se match.
+- Bulk proxy: panel Generate Proxy click -> alpha/bravo/delta
+  proxies `clips\proxies\*_proxy.mp4` bane (31272 / 22086 /
+  17505 bytes); ffprobe durations 3.0 / 2.0 / 1.5 sources se
+  match.
+- D4 dialog Cancel (`15_d4_dialog.png` -> `16_cancelled.png`):
+  "Remove 3 clip(s)... 3 of them are also used on the
+  timeline. The files on disk will NOT be deleted." Cancel par
+  kuch nahi badla (All Clips (7), Timeline 16, Saved).
+- Bin-only (`17_d4_bravo.png` "Remove 2... 2 also used" ->
+  Remove from bin only): alpha+charlie bin se gaye
+  (All Clips (5)), Timeline 16 UNCHANGED (`18_bin_only.png`)
+  - timeline refs intact.
+- Everywhere (`20_d4_everywhere_dialog.png` "Remove 1... 1 also
+  used" -> Remove everywhere): bravo bin se gaya (All (4)),
+  Timeline 16 -> 11 - saare bravo-path segments gayab, baaki
+  clips ke positions intact (`21_everywhere.png`).
+- Clean exits: X -> Unsaved Changes -> Discard; session ke
+  dono instances (5108 + 4796) gone. Scratch error.log ABSENT
+  = final EXE par **zero QSS parse warnings**; faulthandler
+  sirf enable-lines, koi crash trace nahi.
+
+### Synthetic-verify artefacts (honest notes)
+
+- Import loop x2 duplicates: synthetic Import-dialog loop mein
+  har clip do baar import hua (ek-ek karke drill-style runs
+  mein ×1 tha). App-side code reads se single add_clip hi hai
+  (handle_import, ImportMediaDialog, toolbar wiring sab single)
+  - mechanism synthetic-click side ka unproven. Verify
+  duplicates ki pehli copies se aage badha. Step 3 mein yahi
+  loop clean tha.
+- Ek EXE instance (16052) session ke beech mein bina
+  faulthandler trace ke khatam ho gaya (crash trace nahi -
+  external termination suspect); ek samay par do instances
+  chal rahe the, dono clean X/Discard se band kiye.
+- Synthetic selection quirks: plain clicks kabhi selection
+  collapse nahi karte the (Details/highlight desync) - remove
+  targets dialog ke "Remove N clip(s)" text se verify karke
+  chune.
+
+### UNVERIFIED (honest)
+
+- `x-talib-clip` fallback path (bina urls) EXE par exercise
+  nahi - timeline urls-first padhta hai; fallback splitlines
+  unit tests mein covered hai.
+- Offline-skip proxy report EXE par nahi (unit-tested Mock se
+  covered).
+- Remove-everywhere ke baad Undo EXE par click nahi kiya
+  (unit test mein can_undo + snapshot assert covered).
+- Search/sort/icon/slider is build par re-shot nahi (code
+  untouched; Step 2 EXE evidence + tests par hain).
+
+Files touched: `src/ui/panels/media_bin.py`,
+`src/ui/panels/timeline.py` (fallback splitlines),
+`src/ui/main_window.py`, `tests/test_ui/test_media_bin_project_panel.py`,
+`tests/test_ui/test_media_bin_persistence_restore.py`.
+`src/app/project.py` / `src/core/project_file.py` UNTOUCHED.
+

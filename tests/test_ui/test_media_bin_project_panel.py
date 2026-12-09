@@ -366,9 +366,10 @@ class TestMediaBinProjectPanel(unittest.TestCase):
             for name in ("beach.mp4", "city.mp4")
         ]
         self.assertEqual(urls, expected)
+        payload = bytes(mime.data("application/x-talib-clip")).decode("utf-8")
         self.assertEqual(
-            Path(bytes(mime.data("application/x-talib-clip")).decode("utf-8")).as_posix(),
-            expected[0],
+            [Path(line).as_posix() for line in payload.splitlines() if line],
+            expected,
         )
         self.assertTrue(lst.dragEnabled())
 
@@ -604,6 +605,54 @@ class TestMediaBinProjectPanel(unittest.TestCase):
             m for m in messages if "Could not parse stylesheet" in m
         ]
         self.assertEqual(parse_warnings, [])
+
+    # -- Step 4: bulk action buttons (remove / proxy) ------------------------
+
+    def test_action_buttons_enable_and_emit_in_row_order(self):
+        panel = self.panel
+        self.assertFalse(panel._remove_btn.isEnabled())
+        self.assertFalse(panel._proxy_btn.isEnabled())
+
+        removed = []
+        proxied = []
+        panel.remove_clips_requested.connect(removed.append)
+        panel.proxy_clips_requested.connect(proxied.append)
+
+        lst = panel._clip_list
+        lst.setCurrentItem(lst.item(0))
+        lst.item(0).setSelected(True)
+        lst.item(2).setSelected(True)
+        self.app.processEvents()
+        self.assertTrue(panel._remove_btn.isEnabled())
+        self.assertTrue(panel._proxy_btn.isEnabled())
+
+        by_id = {clip.id: clip for clip in self.clips}
+        panel._proxy_btn.click()
+        self.assertEqual(
+            proxied[0],
+            [str(by_id["a"].path), str(by_id["d"].path)],
+        )
+        panel._remove_btn.click()
+        self.assertEqual(removed[0], ["a", "d"])
+
+        lst.clearSelection()
+        self.app.processEvents()
+        self.assertFalse(panel._remove_btn.isEnabled())
+        self.assertFalse(panel._proxy_btn.isEnabled())
+
+    def test_x_talib_clip_single_path_payload_unchanged(self):
+        lst = self.panel._clip_list
+        lst.clearSelection()
+        lst.setCurrentItem(lst.item(1))
+        lst.item(1).setSelected(True)
+
+        mime = lst.mimeData(lst.selectedIndexes())
+        payload = bytes(mime.data("application/x-talib-clip")).decode("utf-8")
+        self.assertEqual(
+            Path(payload).as_posix(),
+            (self.tmp / "city.mp4").resolve().as_posix(),
+        )
+        self.assertNotIn("\n", payload)
 
 
 if __name__ == "__main__":

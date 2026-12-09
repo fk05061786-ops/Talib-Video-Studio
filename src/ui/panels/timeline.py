@@ -457,7 +457,8 @@ class TimelineView(QGraphicsView):
         if mime.hasUrls():
             paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
         elif mime.hasFormat("application/x-talib-clip"):
-            paths = [bytes(mime.data("application/x-talib-clip")).decode("utf-8")]
+            text = bytes(mime.data("application/x-talib-clip")).decode("utf-8")
+            paths = [line for line in text.splitlines() if line]
         if not paths:
             event.ignore()
             return

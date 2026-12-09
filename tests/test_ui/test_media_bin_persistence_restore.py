@@ -263,6 +263,146 @@ class TestMediaBinPersistenceRestore(unittest.TestCase):
         finally:
             self._close(second)
 
+    # -- Step 4: bulk remove (D4) + proxy passthrough -----------------------
+
+    def _window_with_clips(self):
+        from datetime import datetime
+
+        from src.app.project import MediaClip
+
+        window = self._window()
+        clips = [
+            MediaClip(
+                id="m1", name="exists.mp4", path=self.tmp / "exists.mp4",
+                duration=4.5, resolution="1920x1080", fps=30.0, format="mp4",
+                size=10, imported_at=datetime(2026, 12, 1, 9, 0, 0),
+            ),
+            MediaClip(
+                id="m2", name="also.mp4", path=self.tmp / "also.mp4",
+                duration=7.0, resolution="1920x1080", fps=30.0, format="mp4",
+                size=12, imported_at=datetime(2026, 12, 1, 9, 5, 0),
+            ),
+        ]
+        # Copy: remove_clip mutates the project list; the test keeps its own.
+        window._project.media_clips = list(clips)
+        window._media_bin_panel.set_clips(clips)
+        window._timeline_panel.add_clip_to_timeline(
+            {
+                "id": "tl_m1",
+                "name": clips[0].name,
+                "path": str(clips[0].path),
+                "duration": 2000,
+                "source_duration_ms": 2000,
+                "in_point_ms": 0,
+                "out_point_ms": 2000,
+                "speed": 1.0,
+            },
+            1,
+            0,
+        )
+        self.app.processEvents()
+        return window, clips
+
+    def _timeline_paths(self, window):
+        return {
+            str(item.get("path", ""))
+            for item in window._timeline_panel.snapshot().clips
+        }
+
+    def test_remove_clips_bin_only_keeps_timeline_refs(self):
+        from unittest.mock import patch
+
+        window, clips = self._window_with_clips()
+        try:
+            with patch.object(
+                window, "_confirm_remove_clips", return_value="bin"
+            ) as confirm:
+                window._media_bin_panel.remove_clips_requested.emit(["m1"])
+            self.app.processEvents()
+            confirm.assert_called_once()
+            self.assertEqual(confirm.call_args.args[1], 1)
+            self.assertEqual(
+                [c.id for c in window._project.media_clips], ["m2"]
+            )
+            self.assertEqual(window._media_bin_panel._clip_list.count(), 1)
+            self.assertIn(str(clips[0].path), self._timeline_paths(window))
+            self.assertTrue(window._dirty)
+        finally:
+            self._close(window)
+
+    def test_remove_clips_everywhere_drops_timeline_refs(self):
+        from unittest.mock import patch
+
+        window, clips = self._window_with_clips()
+        try:
+            with patch.object(
+                window, "_confirm_remove_clips", return_value="all"
+            ):
+                window._media_bin_panel.remove_clips_requested.emit(["m1", "m2"])
+            self.app.processEvents()
+            self.assertEqual(window._project.media_clips, [])
+            self.assertNotIn(str(clips[0].path), self._timeline_paths(window))
+            self.assertTrue(window._timeline_panel.can_undo())
+        finally:
+            self._close(window)
+
+    def test_remove_clips_cancel_changes_nothing(self):
+        from unittest.mock import patch
+
+        window, clips = self._window_with_clips()
+        try:
+            with patch.object(
+                window, "_confirm_remove_clips", return_value="cancel"
+            ):
+                window._media_bin_panel.remove_clips_requested.emit(["m1"])
+            self.app.processEvents()
+            self.assertEqual(
+                [c.id for c in window._project.media_clips], ["m1", "m2"]
+            )
+            self.assertIn(str(clips[0].path), self._timeline_paths(window))
+        finally:
+            self._close(window)
+
+    def test_proxy_request_passthrough_skips_offline(self):
+        from unittest.mock import Mock, patch
+
+        window, clips = self._window_with_clips()
+        try:
+            manager = Mock()
+            manager.path_for.side_effect = (
+                lambda p: Path(str(p) + ".proxy.mp4")
+            )
+            manager.ensure_all.return_value = (["ok1", "ok2"], [])
+            manager.ensure.return_value = (True, "ok")
+            window._proxy_manager = manager
+            with patch.object(
+                window._ffmpeg_manager, "validate", return_value=None
+            ):
+                window._media_bin_panel.proxy_clips_requested.emit(
+                    [
+                        str(clips[0].path),
+                        str(clips[1].path),
+                        str(self.tmp / "gone.mp4"),
+                    ]
+                )
+                self.app.processEvents()
+                manager.ensure_all.assert_called_once()
+                self.assertEqual(
+                    manager.ensure_all.call_args.args[0],
+                    [str(clips[0].path), str(clips[1].path)],
+                )
+                self.assertIn(
+                    "1 offline skipped", window.status_bar.currentMessage()
+                )
+                manager.ensure_all.reset_mock()
+                window._media_bin_panel.proxy_clips_requested.emit(
+                    [str(clips[0].path)]
+                )
+                self.app.processEvents()
+                manager.ensure.assert_called_once_with(str(clips[0].path))
+        finally:
+            self._close(window)
+
 
 if __name__ == "__main__":
     unittest.main()
