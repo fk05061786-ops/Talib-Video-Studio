@@ -12,19 +12,25 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal, QUrl, QObject, QRunnable, QThreadPool
+from PySide6.QtCore import Qt, Signal, QUrl, QObject, QRunnable, QThreadPool, QSize
 from PySide6.QtCore import QMimeData
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
+    QButtonGroup,
+    QComboBox,
+    QLineEdit,
+    QListView,
     QListWidget,
     QListWidgetItem,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QScrollArea,
     QFrame,
+    QSlider,
+    QVBoxLayout,
+    QHBoxLayout,
 )
 
 from src.ui.panels.base_panel import BasePanel
@@ -38,6 +44,105 @@ logger = logging.getLogger(__name__)
 _THUMB_WIDTH = 320
 _THUMB_HEIGHT = 180
 _THUMB_CACHE_MAX = 64
+
+# Project-panel view state (Step 2): persisted inside ``document.view``
+# under the "media_bin" key — see MediaBinPanel.view_state(). The saved
+# clips/bins themselves live in the separate top-level ``media_bin``
+# document key (Step 1) and are not touched here.
+_VIEW_LIST = "list"
+_VIEW_ICON = "icon"
+_BIN_ALL = "all"
+_BIN_UNSORTED = "unsorted"
+_ICON_SIZE_MIN = 48
+_ICON_SIZE_MAX = 192
+_ICON_SIZE_DEFAULT = 96
+_SORTS = (
+    ("name", "Name A–Z"),
+    ("duration_asc", "Duration ↑"),
+    ("duration_desc", "Duration ↓"),
+    ("size", "Size"),
+    ("fps", "FPS"),
+    ("date", "Date Imported"),
+)
+_SORT_KEYS = frozenset(key for key, _label in _SORTS)
+
+# Checked-toggle styling: theme.qss styles plain QPushButtons but has no
+# :checked rule outside toolbars, so the toggle rows carry this locally
+# (token-based, kept with the other expand() stylesheets).
+_TOGGLE_CHECKED_CSS = expand(
+    "QPushButton:checked { background-color: var(--selected);"
+    " color: var(--panel-header-fg); border-color: var(--accent-blue); }"
+)
+
+
+def _clip_label(clip) -> str:
+    """Display label for *clip* (rename if set, else file name)."""
+    label = getattr(clip, "label", "") or ""
+    if label:
+        return str(label)
+    name = getattr(clip, "name", "") or ""
+    if name:
+        return str(name)
+    try:
+        return Path(getattr(clip, "path", "")).name
+    except Exception:
+        return ""
+
+
+def _float_or_0(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _int_or_0(value) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _fmt_fps(value) -> str:
+    fps = _float_or_0(value)
+    if abs(fps - round(fps)) < 0.005:
+        return f"{int(round(fps))}fps"
+    text = f"{fps:.2f}".rstrip("0").rstrip(".")
+    return f"{text}fps"
+
+
+def _fmt_size(value) -> str:
+    size = _int_or_0(value)
+    if size <= 0:
+        return "0 KB"
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    return f"{size / 1024:.1f} KB"
+
+
+def _date_key(clip) -> str:
+    imported_at = getattr(clip, "imported_at", None)
+    if imported_at is None:
+        return ""
+    isoformat = getattr(imported_at, "isoformat", None)
+    try:
+        return str(isoformat()) if callable(isoformat) else str(imported_at)
+    except Exception:
+        return ""
+
+
+def _list_item_text(clip) -> str:
+    """One-line List-mode text: ``label • 12.50s • 30fps • 1920x1080 • 4.2 MB``."""
+    parts = [
+        _clip_label(clip),
+        f"{_float_or_0(getattr(clip, 'duration', 0)):.2f}s",
+        _fmt_fps(getattr(clip, "fps", 0)),
+    ]
+    resolution = str(getattr(clip, "resolution", "") or "")
+    if resolution:
+        parts.append(resolution)
+    parts.append(_fmt_size(getattr(clip, "size", 0)))
+    return " • ".join(parts)
 
 
 class _ClipListWidget(QListWidget):
@@ -129,6 +234,14 @@ class MediaBinPanel(BasePanel):
     clip_dropped = Signal(dict, int)
 
     def __init__(self, parent: Optional[QWidget] = None):
+        # View state must exist before super().__init__ runs setup_ui().
+        self._clips: List[MediaClip] = []
+        self._selected_clip: Optional[MediaClip] = None
+        self._view_mode = _VIEW_LIST
+        self._sort_mode = "name"
+        self._search_text = ""
+        self._bin_filter = _BIN_ALL
+        self._icon_size = _ICON_SIZE_DEFAULT
         super().__init__(parent)
         self._clips: List[MediaClip] = []
         self._selected_clip: Optional[MediaClip] = None
@@ -156,11 +269,111 @@ class MediaBinPanel(BasePanel):
         header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         main_layout.addWidget(header)
 
+        # Project-panel toolbar (Step 2): search, sort, view toggle and
+        # icon size — Premiere-like stacked rows for the narrow dock.
+        toolbar = QFrame()
+        toolbar.setStyleSheet(
+            expand("QFrame { background-color: var(--bg-mid); border: 1px solid var(--border-dark); }")
+            + " "
+            + _TOGGLE_CHECKED_CSS
+            + expand(" QPushButton { padding: 3px 8px; }")
+        )
+        toolbar_layout = QVBoxLayout(toolbar)
+        toolbar_layout.setContentsMargins(6, 6, 6, 6)
+        toolbar_layout.setSpacing(4)
+
+        self._search_edit = QLineEdit()
+        self._search_edit.setObjectName("media_bin_search")
+        self._search_edit.setPlaceholderText("Search by name…")
+        self._search_edit.setClearButtonEnabled(True)
+        self._search_edit.setToolTip("Filter clips by name (case-insensitive).")
+        toolbar_layout.addWidget(self._search_edit)
+
+        toolbar_row = QHBoxLayout()
+        toolbar_row.setContentsMargins(0, 0, 0, 0)
+        toolbar_row.setSpacing(4)
+        sort_label = QLabel("Sort:")
+        sort_label.setStyleSheet(expand("color: var(--text-secondary);"))
+        toolbar_row.addWidget(sort_label)
+        self._sort_combo = QComboBox()
+        self._sort_combo.setObjectName("media_bin_sort")
+        for key, label in _SORTS:
+            self._sort_combo.addItem(label, key)
+        self._sort_combo.setToolTip("Sort the visible clips.")
+        self._sort_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        toolbar_row.addWidget(self._sort_combo, 1)
+        self._list_view_btn = QPushButton("List")
+        self._list_view_btn.setCheckable(True)
+        self._list_view_btn.setChecked(True)
+        self._list_view_btn.setToolTip("List view")
+        self._icon_view_btn = QPushButton("Icon")
+        self._icon_view_btn.setCheckable(True)
+        self._icon_view_btn.setToolTip("Icon view (thumbnails)")
+        self._view_group = QButtonGroup(self)
+        self._view_group.setExclusive(True)
+        self._view_group.addButton(self._list_view_btn)
+        self._view_group.addButton(self._icon_view_btn)
+        toolbar_row.addWidget(self._list_view_btn)
+        toolbar_row.addWidget(self._icon_view_btn)
+        toolbar_layout.addLayout(toolbar_row)
+
+        icon_row = QHBoxLayout()
+        icon_row.setContentsMargins(0, 0, 0, 0)
+        icon_row.setSpacing(4)
+        self._icon_size_label = QLabel("Icon size:")
+        self._icon_size_label.setStyleSheet(expand("color: var(--text-secondary);"))
+        icon_row.addWidget(self._icon_size_label)
+        self._icon_size_slider = QSlider(Qt.Horizontal)
+        self._icon_size_slider.setObjectName("media_bin_icon_size")
+        self._icon_size_slider.setRange(_ICON_SIZE_MIN, _ICON_SIZE_MAX)
+        self._icon_size_slider.setValue(self._icon_size)
+        self._icon_size_slider.setEnabled(False)
+        self._icon_size_slider.setToolTip("Thumbnail size in Icon view.")
+        self._icon_size_slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        icon_row.addWidget(self._icon_size_slider, 1)
+        toolbar_layout.addLayout(icon_row)
+        main_layout.addWidget(toolbar)
+
+        # Bins strip (read-only in Step 2; bin CRUD arrives in Step 3).
+        bins_frame = QFrame()
+        bins_frame.setStyleSheet(
+            expand("QFrame { background-color: var(--bg-mid); border: 1px solid var(--border-dark); }")
+            + " "
+            + _TOGGLE_CHECKED_CSS
+            + expand(" QPushButton { text-align: left; padding: 4px 8px; }")
+        )
+        bins_layout = QVBoxLayout(bins_frame)
+        bins_layout.setContentsMargins(6, 6, 6, 6)
+        bins_layout.setSpacing(3)
+        self._all_bin_btn = QPushButton("All Clips (0)")
+        self._all_bin_btn.setCheckable(True)
+        self._all_bin_btn.setChecked(True)
+        self._all_bin_btn.setToolTip("Show every clip in the project.")
+        self._unsorted_bin_btn = QPushButton("Unsorted (0)")
+        self._unsorted_bin_btn.setCheckable(True)
+        self._unsorted_bin_btn.setToolTip("Show clips that are not in any bin.")
+        self._bin_group = QButtonGroup(self)
+        self._bin_group.setExclusive(True)
+        self._bin_group.addButton(self._all_bin_btn)
+        self._bin_group.addButton(self._unsorted_bin_btn)
+        bins_layout.addWidget(self._all_bin_btn)
+        bins_layout.addWidget(self._unsorted_bin_btn)
+        main_layout.addWidget(bins_frame)
+        self._update_bin_counts()
+
         # Clip list (drag mime carries file URLs via _ClipListWidget)
         self._clip_list = _ClipListWidget(self._clip_by_id)
-        self._clip_list.setSelectionMode(QListWidget.SingleSelection)
+        # MultiSelection (not ExtendedSelection): Ctrl+click toggles one item,
+        # Shift+click extends a range — same user behaviour — but in this
+        # PySide6/Qt Windows build ExtendedSelection never starts an item drag
+        # from real OS mouse events (press-move stays in rubber-band selection
+        # state; verified on the built EXE, mimeData never fired). MultiSelection
+        # starts drags normally (Bug 3 contract: _ClipListWidget.mimeData).
+        self._clip_list.setSelectionMode(QListWidget.MultiSelection)
+        self._clip_list.setViewMode(QListView.ListMode)
         self._clip_list.setDragEnabled(True)
         self._clip_list.itemClicked.connect(self._on_clip_clicked)
+        self._clip_list.itemSelectionChanged.connect(self._on_selection_changed)
         self._clip_list.setMinimumHeight(200)
         self._clip_list.setToolTip(
             "Imported media. Drag a clip onto the timeline to add it."
@@ -191,22 +404,255 @@ class MediaBinPanel(BasePanel):
         main_layout.addWidget(self._details_frame)
 
     def connect_signals(self) -> None:
-        """Wire up internal signals.
-        """
-        # Connect to project updates when available
-        pass
+        """Wire up internal signals."""
+        self._search_edit.textChanged.connect(self._on_search_changed)
+        self._sort_combo.currentIndexChanged.connect(self._on_sort_changed)
+        self._list_view_btn.toggled.connect(
+            lambda checked: self._on_view_toggled(checked, _VIEW_LIST)
+        )
+        self._icon_view_btn.toggled.connect(
+            lambda checked: self._on_view_toggled(checked, _VIEW_ICON)
+        )
+        self._icon_size_slider.valueChanged.connect(self._on_icon_size_changed)
+        self._all_bin_btn.toggled.connect(
+            lambda checked: self._on_bin_toggled(checked, _BIN_ALL)
+        )
+        self._unsorted_bin_btn.toggled.connect(
+            lambda checked: self._on_bin_toggled(checked, _BIN_UNSORTED)
+        )
 
     def set_clips(self, clips: List[MediaClip]) -> None:
-        """Set the clips to display in the bin.
+        """Set the master clip list; the view is rebuilt from it."""
+        self._clips = list(clips)
+        self._rebuild_view()
+
+    def _visible_clips(self) -> List[MediaClip]:
+        """Master clips after bin/search filters, in the chosen sort order.
+
+        Only the view is filtered/sorted — ``self._clips`` order (the saved
+        order) is never mutated.
         """
-        self._clips = clips
-        self._clip_list.clear()
-        for clip in clips:
-            item = QListWidgetItem(f"{clip.name} ({clip.format})")
-            item.setData(Qt.UserRole, clip.id)
-            item.setFlags(item.flags() | Qt.ItemIsDragEnabled)
-            self._clip_list.addItem(item)
+        clips = list(self._clips)
+        if self._bin_filter == _BIN_UNSORTED:
+            clips = [
+                clip for clip in clips if getattr(clip, "bin_id", None) is None
+            ]
+        needle = self._search_text.strip().casefold()
+        if needle:
+            clips = [
+                clip
+                for clip in clips
+                if needle in _clip_label(clip).casefold()
+                or needle in str(getattr(clip, "name", "") or "").casefold()
+            ]
+
+        def name_key(clip):
+            return (
+                _clip_label(clip).casefold(),
+                str(getattr(clip, "name", "") or "").casefold(),
+            )
+
+        keys = {
+            "name": (name_key, False),
+            "duration_asc": (lambda c: _float_or_0(getattr(c, "duration", 0)), False),
+            "duration_desc": (lambda c: _float_or_0(getattr(c, "duration", 0)), True),
+            "size": (lambda c: _int_or_0(getattr(c, "size", 0)), False),
+            "fps": (lambda c: _float_or_0(getattr(c, "fps", 0)), False),
+            "date": (_date_key, False),
+        }
+        key_func, reverse = keys.get(self._sort_mode, keys["name"])
+        return sorted(clips, key=key_func, reverse=reverse)
+
+    def _rebuild_view(self) -> None:
+        """Rebuild list items from the filtered/sorted view.
+
+        Selected clip ids, the current item and the scroll position are
+        preserved across the rebuild; ``clip_selected`` is never emitted
+        here (only a genuine single click emits it).
+        """
+        lst = self._clip_list
+        selected_ids: List[str] = []
+        current_id = None
+        for row in range(lst.count()):
+            item = lst.item(row)
+            if item is None:
+                continue
+            if item.isSelected():
+                selected_ids.append(item.data(Qt.UserRole))
+            if item is lst.currentItem():
+                current_id = item.data(Qt.UserRole)
+        scroll_bar = lst.verticalScrollBar()
+        scroll_value = scroll_bar.value() if scroll_bar is not None else 0
+
+        icon_mode = self._view_mode == _VIEW_ICON
+        lst.blockSignals(True)
+        try:
+            lst.clear()
+            by_id = {}
+            for clip in self._visible_clips():
+                if icon_mode:
+                    item = QListWidgetItem(_clip_label(clip))
+                else:
+                    item = QListWidgetItem(_list_item_text(clip))
+                item.setData(Qt.UserRole, clip.id)
+                item.setFlags(item.flags() | Qt.ItemIsDragEnabled)
+                item.setToolTip(f"{_clip_label(clip)}\n{clip.path}")
+                lst.addItem(item)
+                by_id[clip.id] = item
+                if icon_mode:
+                    self._apply_item_icon(item, clip)
+            restored_current = by_id.get(current_id) if current_id else None
+            if restored_current is None and selected_ids:
+                for clip_id in selected_ids:
+                    if clip_id in by_id:
+                        restored_current = by_id[clip_id]
+                        break
+            if restored_current is not None:
+                lst.setCurrentItem(restored_current)
+            for clip_id in selected_ids:
+                restored_item = by_id.get(clip_id)
+                if restored_item is not None:
+                    restored_item.setSelected(True)
+        finally:
+            lst.blockSignals(False)
+        if scroll_bar is not None:
+            scroll_bar.setValue(scroll_value)
+
+        selected = self.get_selected_clips()
+        current = self.get_selected_clip()
+        self._selected_clip = current or (selected[0] if selected else None)
+        self._update_bin_counts()
         self._update_details()
+
+    def _apply_item_icon(self, item: QListWidgetItem, clip: MediaClip) -> None:
+        """Show the cached thumbnail icon on *item*, or queue generation."""
+        key = str(clip.path)
+        if key in self._thumb_cache:
+            cached = self._thumb_cache[key]
+            if cached is not None:
+                self._set_item_icon(item, cached)
+            return
+        self._queue_thumbnail(key)
+
+    def _set_item_icon(self, item: QListWidgetItem, path: Path) -> None:
+        pixmap = QPixmap(str(path))
+        if not pixmap.isNull():
+            item.setIcon(QIcon(pixmap))
+
+    def _update_bin_counts(self) -> None:
+        total = len(self._clips)
+        unsorted = sum(
+            1 for clip in self._clips if getattr(clip, "bin_id", None) is None
+        )
+        self._all_bin_btn.setText(f"All Clips ({total})")
+        self._unsorted_bin_btn.setText(f"Unsorted ({unsorted})")
+
+    def _apply_view_controls(self) -> None:
+        """Sync toggle buttons, list view mode and slider from state."""
+        icon_mode = self._view_mode == _VIEW_ICON
+        self._list_view_btn.setChecked(not icon_mode)
+        self._icon_view_btn.setChecked(icon_mode)
+        self._clip_list.setViewMode(
+            QListView.IconMode if icon_mode else QListView.ListMode
+        )
+        self._clip_list.setIconSize(QSize(self._icon_size, self._icon_size))
+        if icon_mode:
+            self._clip_list.setGridSize(
+                QSize(self._icon_size + 12, self._icon_size + 42)
+            )
+            self._clip_list.setWordWrap(True)
+        else:
+            self._clip_list.setGridSize(QSize())
+            self._clip_list.setWordWrap(False)
+        self._icon_size_slider.setEnabled(icon_mode)
+        self._icon_size_slider.setValue(self._icon_size)
+        self._icon_size_label.setEnabled(icon_mode)
+
+    def _on_search_changed(self, text: str) -> None:
+        self._search_text = text
+        self._rebuild_view()
+
+    def _on_sort_changed(self, index: int) -> None:
+        data = self._sort_combo.itemData(index)
+        if data is None:
+            return
+        self._sort_mode = str(data)
+        self._rebuild_view()
+
+    def _on_view_toggled(self, checked: bool, mode: str) -> None:
+        if not checked or mode == self._view_mode:
+            return
+        self._view_mode = mode
+        self._apply_view_controls()
+        self._rebuild_view()
+
+    def _on_bin_toggled(self, checked: bool, bin_filter: str) -> None:
+        if not checked or bin_filter == self._bin_filter:
+            return
+        self._bin_filter = bin_filter
+        self._rebuild_view()
+
+    def _on_icon_size_changed(self, value: int) -> None:
+        self._icon_size = int(value)
+        if self._view_mode == _VIEW_ICON:
+            self._clip_list.setIconSize(QSize(self._icon_size, self._icon_size))
+            self._clip_list.setGridSize(
+                QSize(self._icon_size + 12, self._icon_size + 42)
+            )
+
+    def view_state(self) -> dict:
+        """Persistable panel view state for ``document.view['media_bin']``."""
+        return {
+            "mode": self._view_mode,
+            "sort": self._sort_mode,
+            "icon_size": int(self._icon_size),
+            "selected_bin_id": (
+                None if self._bin_filter == _BIN_ALL else _BIN_UNSORTED
+            ),
+        }
+
+    def apply_view_state(self, state) -> None:
+        """Apply a saved view state tolerantly (bad values fall back)."""
+        if not isinstance(state, dict):
+            return
+        mode = state.get("mode")
+        if mode in (_VIEW_LIST, _VIEW_ICON):
+            self._view_mode = mode
+        sort = state.get("sort")
+        if isinstance(sort, str) and sort in _SORT_KEYS:
+            self._sort_mode = sort
+        try:
+            icon_size = int(float(state.get("icon_size")))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            icon_size = self._icon_size
+        self._icon_size = max(_ICON_SIZE_MIN, min(_ICON_SIZE_MAX, icon_size))
+        selected_bin = state.get("selected_bin_id")
+        self._bin_filter = (
+            _BIN_UNSORTED if selected_bin == _BIN_UNSORTED else _BIN_ALL
+        )
+
+        controls = [
+            self._sort_combo,
+            self._icon_size_slider,
+            self._list_view_btn,
+            self._icon_view_btn,
+            self._all_bin_btn,
+            self._unsorted_bin_btn,
+        ]
+        for control in controls:
+            control.blockSignals(True)
+        try:
+            sort_index = self._sort_combo.findData(self._sort_mode)
+            if sort_index >= 0:
+                self._sort_combo.setCurrentIndex(sort_index)
+            self._icon_size_slider.setValue(self._icon_size)
+            self._all_bin_btn.setChecked(self._bin_filter == _BIN_ALL)
+            self._unsorted_bin_btn.setChecked(self._bin_filter == _BIN_UNSORTED)
+        finally:
+            for control in controls:
+                control.blockSignals(False)
+        self._apply_view_controls()
+        self._rebuild_view()
 
     def _clip_by_id(self, clip_id) -> Optional[MediaClip]:
         """Return the bin clip with *clip_id*, or None."""
@@ -223,18 +669,51 @@ class MediaBinPanel(BasePanel):
             return self._clip_by_id(item.data(Qt.UserRole))
         return None
 
+    def get_selected_clips(self) -> List[MediaClip]:
+        """Return every selected clip, in row order (Step 2 multi-select)."""
+        selected: List[MediaClip] = []
+        for row in range(self._clip_list.count()):
+            item = self._clip_list.item(row)
+            if item is not None and item.isSelected():
+                clip = self._clip_by_id(item.data(Qt.UserRole))
+                if clip is not None:
+                    selected.append(clip)
+        return selected
+
+    def _on_selection_changed(self) -> None:
+        """Sync the tracked clip from the view selection (no source load)."""
+        selected = self.get_selected_clips()
+        current = self.get_selected_clip()
+        self._selected_clip = current or (selected[0] if selected else None)
+        self._update_details()
+
     def _on_clip_clicked(self, item: QListWidgetItem) -> None:
         """Handle clip selection.
+
+        A plain (single) click still emits ``clip_selected`` so the source
+        monitor loads the clip, exactly as before Step 2. Ctrl/Shift clicks
+        that leave a multi-selection never emit it.
         """
         clip = self._clip_by_id(item.data(Qt.UserRole))
         if clip is not None:
             self._selected_clip = clip
-            self.clip_selected.emit(clip.to_dict())
+            if len(self.get_selected_clips()) <= 1:
+                self.clip_selected.emit(clip.to_dict())
             self._update_details()
 
     def _update_details(self) -> None:
         """Update the details panel based on selected clip.
         """
+        selected = self.get_selected_clips()
+        if len(selected) > 1:
+            self._detail_name.setText(f"{len(selected)} clips selected")
+            self._detail_info.setText(
+                "\n".join(_clip_label(clip) for clip in selected)
+            )
+            self._detail_thumbnail.setPixmap(QPixmap())
+            self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
+            return
+
         clip = self._selected_clip
         if not clip:
             self._detail_name.setText("Select a clip to view details")
@@ -243,7 +722,7 @@ class MediaBinPanel(BasePanel):
             self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
             return
 
-        self._detail_name.setText(f"{clip.name}")
+        self._detail_name.setText(_clip_label(clip))
         self._detail_info.setText(
             f"Duration: {clip.duration:.2f}s\n"
             f"Resolution: {clip.resolution}\n"
@@ -264,6 +743,18 @@ class MediaBinPanel(BasePanel):
         while len(self._thumb_cache) > _THUMB_CACHE_MAX:
             self._thumb_cache.popitem(last=False)
 
+    def _queue_thumbnail(self, key: str) -> None:
+        """Queue thumbnail generation for *key* unless cached/pending."""
+        if key in self._thumb_cache or key in self._thumb_pending:
+            return
+        if not Path(key).is_file():
+            self._store_thumb_cache(key, None)
+            return
+        self._thumb_pending.add(key)
+        self._thumb_pool.start(
+            _ThumbnailWorker(self._asset_cache, key, self._thumb_signals)
+        )
+
     def _request_thumbnail(self, clip: MediaClip) -> None:
         """Show the cached thumbnail for *clip*, or queue its generation."""
         key = str(clip.path)
@@ -273,15 +764,7 @@ class MediaBinPanel(BasePanel):
             if cached is not None:
                 self._apply_thumbnail(cached)
             return
-        if key in self._thumb_pending:
-            return
-        if not Path(key).is_file():
-            self._store_thumb_cache(key, None)
-            return
-        self._thumb_pending.add(key)
-        self._thumb_pool.start(
-            _ThumbnailWorker(self._asset_cache, key, self._thumb_signals)
-        )
+        self._queue_thumbnail(key)
 
     def _apply_thumbnail(self, path: Path) -> None:
         """Apply a generated thumbnail file to the Details well."""
@@ -301,6 +784,14 @@ class MediaBinPanel(BasePanel):
         self._thumb_pending.discard(key)
         result = Path(paths[0]) if paths else None  # type: ignore[index]
         self._store_thumb_cache(key, result)
+        if result is not None and self._view_mode == _VIEW_ICON:
+            for row in range(self._clip_list.count()):
+                item = self._clip_list.item(row)
+                if item is None:
+                    continue
+                clip = self._clip_by_id(item.data(Qt.UserRole))
+                if clip is not None and str(clip.path) == key:
+                    self._set_item_icon(item, result)
         selected = self._selected_clip
         if result is not None and selected is not None and str(selected.path) == key:
             self._apply_thumbnail(result)

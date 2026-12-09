@@ -1882,3 +1882,114 @@ Known: import ab bhi ek-ek file per dialog hai (multi-select
 unchange); locked track par append reject hoga (existing locked
 behavior); batch proxy synchronous hai (UI block) - single proxy
 bhi pehle aisa hi tha.
+
+---
+
+## Project Panel Step 2 - panel shell (DONE)
+
+Plan: PROJECT_PANEL_PLAN.md Step 2. Bass panel shell - bins CRUD
+(Step 3) nahi. Step 1 data model/persistence (project.py,
+project_file.py, media_bin save/restore blocks) UNTOUCHED; Bug 3
+`_ClipListWidget.mimeData` contract bhi untouched.
+
+Kya bana (`src/ui/panels/media_bin.py`):
+- Header ke neeche toolbar: Search box (naam/label substring,
+  case-insensitive, clear button), Sort combo (Name A-Z,
+  Duration up/down, Size, FPS, Date Imported), List/Icon toggle
+  buttons, icon-size slider (48-192px, sirf icon mode mein enabled).
+- Bins strip (read-only, Step 3 tak): `All Clips (n)` /
+  `Unsorted (n)` count rows. Unsorted = bin_id None filter.
+- Multi-select: Ctrl+click / Shift+click. Nayi
+  `get_selected_clips()` API (row order); `get_selected_clip()`
+  compat rakhi. Plain single click par `clip_selected` (source
+  monitor load) pehle jaisa; multi-selection par signal nahi
+  emit hota, Details mein "N clips selected" + labels.
+- `_rebuild_view()`: bin filter + search + sort sirf VIEW par
+  (master `_clips` order kabhi mutate nahi); selection ids +
+  scroll rebuild ke baad restore. List item text:
+  `label • 12.50s • 30fps • 1920x1080 • 4.2 MB`. Icon mode mein
+  worker thumbnails item icons par (queue sirf filtered clips,
+  `_thumb_pending` dedupe pehle jaisi).
+- View state `document.view["media_bin"]`
+  {mode, sort, icon_size, selected_bin_id} mein save/restore
+  (main_window.py mein 2 chhote wiring spots; Step 1 blocks
+  untouched).
+- Nayi cheezein theme tokens (expand()/var(--...)) se, dark;
+  toolbar/bins frames par `QPushButton:checked` local token CSS.
+
+Naya test file: `tests/test_ui/test_media_bin_project_panel.py`
+(12 tests). Targeted (project_panel + drag + thumbnail +
+persistence_restore + wiring + colors): **47 passed** post-CSS-fix.
+Poora suite sequential post-CSS-fix: **710 passed, 16 skipped**
+(82.23s); baseline HEAD 1895acd par 698/16 tha (+12 naye).
+Honest note: ek parallel run (build + pytest saath) mein 709
+passed + 1 failed hua - `test_detect_missing_reports_actionable_error`
+build ke `bin\ffmpeg.exe` copy se race; akela rerun **1 passed**
+(0.07s), sequential poora suite clean 710/16.
+
+### Drag saga (is Step ki sabse badi rukawat)
+
+Plan mein ExtendedSelection likha tha. Final jaisi build par
+asli EXE mein OS mouse drag kabhi start hi nahi hua: 6 synthetic
+techniques (pyautogui moveTo segments, fine ~5px steps, dragTo,
+win32api mouse_event, pywinauto, SendInput) + Bug 3 wali exact
+f3-replica pattern (maximized window, mouseDown, moveTo
+duration=1.6) - sab fail: press-move rubber-band selection
+extension karta raha, drag kabhi initiate nahi. Bisect probe
+(bare visible panel, `mimeData` monkeypatch-log): SingleSelection
+= MIMEDATA logged, MultiSelection = MIMEDATA logged,
+ExtendedSelection = kabhi nahi. QTest offscreen probe ne pehle
+galat relax kiya tha (widget-level events drag karte hain, OS
+events ExtendedSelection ke saath nahi).
+
+FIX: `ExtendedSelection` -> `MultiSelection` (code mein comment
+ke saath). User behaviour same: Ctrl+click = toggle (add/remove),
+Shift+click = range. Bug 3 mimeData contract untouched (multi
+mime mein saare selected paths ke URLs + x-talib-clip pehla path).
+
+### CSS bug (verify ke dauraan mila)
+
+Toolbar/bins frames par bare declarations + `QPushButton:checked`
+selector mix tha - Qt parser ne reject kiya ("Could not parse
+stylesheet", 7 warnings error log mein). Fix: base ko
+`QFrame { ... }` selector mein wrap kiya. Offscreen probe 0
+warnings; final EXE smoke mein `talib_video_studio_error.log`
+bana hi nahi (faulthandler sirf enable-line). Repo-root error.log
+mein ek historical mimeData traceback hai - purani build ki
+pre-existing entry, is session ki nahi.
+
+### Asli EXE verify (real mouse, bundled FFmpeg)
+
+Build: `.venv\Scripts\python.exe scripts/build_exe.py
+--copy-ffmpeg-from <winget ffmpeg-9.1 bin>` - FFmpeg bundled
+(status bar: FFmpeg 9.1 / ffprobe 9.1). 6 scratch clips
+(alpha_beach 3s blue, bravo_city 2s green, charlie_forest 5s red,
+delta_desert 1.5s orange, echo_river 4s purple, foxtrot_hill 2.5s
+teal) custom Import dialog se import kiye. Screenshots
+`MasterWorkspace\scratch\talib_panel_step2\`:
+
+- `05` search: "forest" type kiya - sirf charlie_forest filter
+  hua (case-insensitive ✓), clear-X se sab wapas.
+- `06` sort menu open; `07` Duration-down order (5.00 charlie,
+  4.00 echo, 3.00 alpha, 2.50 foxtrot, 2.00 bravo, 1.50 delta) ✓.
+- `08` Icon view: real color thumbnails grid mein;
+  `09` slider drag - icons bade hue ✓.
+- `10` Ctrl/Shift se 4 clips selected, Details "4 clips
+  selected", plain click par source load status mein dikha.
+- `13a-13h` final MultiSelection build: `13c` 3 clips selected +
+  "Source: alpha_beach.mp4"; `13e` ek clip drag karke V2 par
+  drop - teeno selected clips sequential land, Timeline
+  12 -> 15 clip(s) ✓ (Bug 3 contract final build par proven);
+  `13f` search final build par, `13g` icon final build par.
+- `14c` final CSS-fix build: toolbar saaf dikha, clean X exit
+  (Discard) code 0, zero stylesheet warnings.
+
+Honest nuance: shots 05-10 pre-fix (ExtendedSelection) build ke
+hain - fix ne sirf selection-mode enum badla, search/sort/icon
+code untouched, isliye valid; phir bhi multi/drag/source-load/
+search/icon final build par dobara verify hua (13c-13g).
+Sort + slider ka final build par dobara EXE re-shot nahi
+(pre-fix shots 07/09 + tests par hain). view_state save/reopen
+persistence EXE par test nahi hua - tests mein round-trip
+covered hai. Bins strip sirf All/Unsorted read-only hai;
+CRUD Step 3 ka kaam hai.

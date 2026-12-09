@@ -1,0 +1,377 @@
+"""Project-panel Step 2: search, sort, List/Icon views, multi-select.
+
+Covers the panel shell from PROJECT_PANEL_PLAN Step 2: toolbar filters
+are view-only (master clip order untouched), MultiSelection works
+with Ctrl/Shift mouse clicks, the Details pane summarizes a
+multi-selection, plain single clicks still emit ``clip_selected`` (the
+source-monitor load), icon mode shows real thumbnails, and the view
+state round-trips through ``view_state``/``apply_view_state``. The
+multi-select mime test pins the Bug 3 drag contract.
+"""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+try:
+    from PySide6.QtWidgets import QApplication
+
+    HAS_QT = hasattr(QApplication, "exec")
+except Exception:
+    HAS_QT = False
+
+HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
+MB = 1024 * 1024
+
+
+def _make_red_clip(path: Path) -> None:
+    subprocess.run(
+        [
+            FFMPEG, "-y", "-f", "lavfi", "-i", "color=c=red:s=160x120:r=10:d=1",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+        ],
+        capture_output=True, check=True, timeout=60,
+    )
+
+
+@unittest.skipUnless(HAS_QT, "PySide6 is not installed in this environment")
+class TestMediaBinProjectPanel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from src.app.project import MediaClip
+        from src.ui.panels.media_bin import MediaBinPanel
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="mediabin_panel2_"))
+        self._MediaClip = MediaClip
+        self.panel = MediaBinPanel()
+        self.panel.resize(360, 640)
+        self.panel.show()
+        self.clips = self._make_clips()
+        self.panel.set_clips(self.clips)
+
+    def tearDown(self):
+        self.panel._thumb_pool.waitForDone(5000)
+        self.panel.close()
+        self.panel.deleteLater()
+        self.app.processEvents()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _clip(self, clip_id, name, **overrides):
+        values = {
+            "id": clip_id,
+            "name": name,
+            "path": self.tmp / name,
+            "duration": 1.0,
+            "resolution": "1920x1080",
+            "fps": 30.0,
+            "format": "mp4",
+            "size": MB,
+            "imported_at": datetime(2026, 1, 1, 12, 0, 0),
+        }
+        values.update(overrides)
+        return self._MediaClip(**values)
+
+    def _make_clips(self):
+        return [
+            self._clip(
+                "a", "beach.mp4", duration=12.5, fps=30.0, size=int(4.2 * MB),
+                imported_at=datetime(2026, 1, 3, 12, 0, 0),
+            ),
+            self._clip(
+                "b", "city.mp4", display_name="City timelapse hero",
+                duration=3.0, fps=24.0, size=2 * MB,
+                imported_at=datetime(2026, 1, 1, 12, 0, 0),
+                bin_id="bin1",
+            ),
+            self._clip(
+                "c", "forest.mp4", duration=30.0, fps=60.0, size=9 * MB,
+                imported_at=datetime(2026, 1, 2, 12, 0, 0),
+            ),
+            self._clip(
+                "d", "desert.mp4", duration=7.25, fps=25.0, size=int(1.5 * MB),
+                imported_at=datetime(2026, 1, 4, 12, 0, 0),
+            ),
+        ]
+
+    def _visible_ids(self, panel=None):
+        from PySide6.QtCore import Qt
+
+        panel = panel or self.panel
+        return [
+            panel._clip_list.item(row).data(Qt.UserRole)
+            for row in range(panel._clip_list.count())
+        ]
+
+    def _click_row(self, panel, row, modifiers=None):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        item = panel._clip_list.item(row)
+        point = panel._clip_list.visualItemRect(item).center()
+        QTest.mouseClick(
+            panel._clip_list.viewport(),
+            Qt.LeftButton,
+            modifiers or Qt.NoModifier,
+            point,
+        )
+        self.app.processEvents()
+
+    def _set_sort(self, key):
+        combo = self.panel._sort_combo
+        combo.setCurrentIndex(combo.findData(key))
+        self.app.processEvents()
+
+    # -- list rendering -------------------------------------------------
+
+    def test_list_text_format_and_extended_selection(self):
+        from PySide6.QtWidgets import QListWidget
+
+        self.assertEqual(
+            self.panel._clip_list.selectionMode(),
+            QListWidget.MultiSelection,
+        )
+        texts = [
+            self.panel._clip_list.item(row).text()
+            for row in range(self.panel._clip_list.count())
+        ]
+        # Default sort is Name A–Z: beach, City timelapse hero, desert, forest.
+        self.assertEqual(self._visible_ids(), ["a", "b", "d", "c"])
+        self.assertIn("beach.mp4 • 12.50s • 30fps • 1920x1080 • 4.2 MB", texts)
+
+    def test_search_filters_by_label_and_name_case_insensitive(self):
+        self.panel._search_edit.setText("CITY")
+        self.app.processEvents()
+        self.assertEqual(self._visible_ids(), ["b"])
+
+        self.panel._search_edit.setText("timelapse")
+        self.app.processEvents()
+        self.assertEqual(self._visible_ids(), ["b"])
+
+        self.panel._search_edit.setText("FOR")
+        self.app.processEvents()
+        self.assertEqual(self._visible_ids(), ["c"])
+
+        self.panel._search_edit.setText("")
+        self.app.processEvents()
+        self.assertEqual(
+            sorted(self._visible_ids()), ["a", "b", "c", "d"], "clear restores all"
+        )
+
+    # -- sorting ---------------------------------------------------------
+
+    def test_sort_orders_and_master_order_untouched(self):
+        self._set_sort("duration_asc")
+        self.assertEqual(self._visible_ids(), ["b", "d", "a", "c"])
+        self._set_sort("duration_desc")
+        self.assertEqual(self._visible_ids(), ["c", "a", "d", "b"])
+        self._set_sort("size")
+        self.assertEqual(self._visible_ids(), ["d", "b", "a", "c"])
+        self._set_sort("fps")
+        self.assertEqual(self._visible_ids(), ["b", "d", "a", "c"])
+        self._set_sort("date")
+        self.assertEqual(self._visible_ids(), ["b", "c", "a", "d"])
+        self._set_sort("name")
+        self.assertEqual(self._visible_ids(), ["a", "b", "d", "c"])
+        # Master order (saved order) is never mutated by view sorting.
+        self.assertEqual(
+            [clip.id for clip in self.panel._clips], ["a", "b", "c", "d"]
+        )
+
+    # -- multi-select -----------------------------------------------------
+
+    def test_ctrl_shift_mouse_multiselect_and_details(self):
+        from PySide6.QtCore import Qt
+
+        self._click_row(self.panel, 0)
+        self._click_row(self.panel, 2, Qt.ControlModifier)
+        self._click_row(self.panel, 3, Qt.ShiftModifier)
+
+        selected = self.panel.get_selected_clips()
+        self.assertEqual([clip.id for clip in selected], ["a", "d", "c"])
+        self.assertEqual(
+            self.panel._detail_name.text(), "3 clips selected"
+        )
+        # Compat API stays: get_selected_clip() follows the current item.
+        self.assertEqual(self.panel.get_selected_clip().id, "c")
+
+    def test_plain_click_emits_but_ctrl_click_does_not_remit(self):
+        from PySide6.QtCore import Qt
+
+        emitted = []
+        self.panel.clip_selected.connect(lambda data: emitted.append(data["id"]))
+        self._click_row(self.panel, 0)
+        self.assertEqual(emitted, ["a"], "plain click loads source monitor")
+        self._click_row(self.panel, 2, Qt.ControlModifier)
+        self.assertEqual(emitted, ["a"], "ctrl-click must not reload source")
+        self.assertEqual(len(self.panel.get_selected_clips()), 2)
+
+    def test_selection_preserved_across_set_clips_and_sort_change(self):
+        from PySide6.QtCore import Qt
+
+        self._click_row(self.panel, 0)
+        self._click_row(self.panel, 1, Qt.ControlModifier)
+        self.assertEqual(
+            [c.id for c in self.panel.get_selected_clips()], ["a", "b"]
+        )
+
+        self.panel.set_clips(list(self.clips))
+        self.assertEqual(
+            [c.id for c in self.panel.get_selected_clips()], ["a", "b"],
+            "set_clips rebuild must preserve selection ids",
+        )
+
+        self._set_sort("duration_desc")
+        self.assertEqual(
+            [c.id for c in self.panel.get_selected_clips()], ["a", "b"]
+        )
+
+    # -- bins strip ---------------------------------------------------------
+
+    def test_bins_strip_counts_and_unsorted_filter(self):
+        self.assertEqual(self.panel._all_bin_btn.text(), "All Clips (4)")
+        self.assertEqual(self.panel._unsorted_bin_btn.text(), "Unsorted (3)")
+
+        self.panel._unsorted_bin_btn.click()
+        self.app.processEvents()
+        self.assertEqual(sorted(self._visible_ids()), ["a", "c", "d"])
+
+        self.panel._all_bin_btn.click()
+        self.app.processEvents()
+        self.assertEqual(len(self._visible_ids()), 4)
+
+    # -- icon mode ----------------------------------------------------------
+
+    def test_icon_mode_toggle_and_slider(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QListView
+
+        self.assertFalse(self.panel._icon_size_slider.isEnabled())
+        self.panel._icon_view_btn.click()
+        self.app.processEvents()
+
+        self.assertEqual(self.panel._clip_list.viewMode(), QListView.IconMode)
+        self.assertTrue(self.panel._icon_size_slider.isEnabled())
+        # Icon-mode item text is the label only.
+        self.assertEqual(self.panel._clip_list.item(0).text(), "beach.mp4")
+
+        self.panel._icon_size_slider.setValue(160)
+        self.app.processEvents()
+        self.assertEqual(self.panel._clip_list.iconSize(), self.panel._clip_list.iconSize())
+        self.assertEqual(self.panel._clip_list.iconSize().width(), 160)
+        self.assertEqual(self.panel._clip_list.iconSize().height(), 160)
+
+        self.panel._list_view_btn.click()
+        self.app.processEvents()
+        self.assertEqual(self.panel._clip_list.viewMode(), QListView.ListMode)
+        self.assertFalse(self.panel._icon_size_slider.isEnabled())
+        self.assertEqual(Qt.Horizontal, self.panel._icon_size_slider.orientation())
+
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg/ffprobe not available")
+    def test_icon_mode_shows_real_thumbnail(self):
+        from src.core.media_cache import MediaAssetCache
+
+        clip_path = self.tmp / "red.mp4"
+        _make_red_clip(clip_path)
+        clip = self._clip(
+            "r", "red.mp4", duration=1.0, fps=10.0, resolution="160x120",
+            size=clip_path.stat().st_size,
+        )
+        self.panel._asset_cache = MediaAssetCache(folder=self.tmp / "cache")
+        self.panel.set_clips([clip])
+        self.panel._icon_view_btn.click()
+        self.app.processEvents()
+
+        self.assertTrue(self.panel._thumb_pool.waitForDone(30000))
+        self.app.processEvents()
+
+        item = self.panel._clip_list.item(0)
+        self.assertFalse(item.icon().isNull(), "icon-mode item has no thumbnail")
+
+    # -- view state ---------------------------------------------------------
+
+    def test_view_state_round_trip(self):
+        from PySide6.QtWidgets import QListView
+
+        self.panel._unsorted_bin_btn.click()
+        self._set_sort("duration_desc")
+        self.panel._icon_view_btn.click()
+        self.panel._icon_size_slider.setValue(144)
+        self.app.processEvents()
+
+        state = self.panel.view_state()
+        self.assertEqual(
+            state,
+            {
+                "mode": "icon",
+                "sort": "duration_desc",
+                "icon_size": 144,
+                "selected_bin_id": "unsorted",
+            },
+        )
+
+        from src.ui.panels.media_bin import MediaBinPanel
+
+        other = MediaBinPanel()
+        self.addCleanup(other.deleteLater)
+        other.set_clips(list(self.clips))
+        other.apply_view_state(state)
+        self.app.processEvents()
+
+        self.assertEqual(other._view_mode, "icon")
+        self.assertEqual(other._sort_mode, "duration_desc")
+        self.assertEqual(other._icon_size, 144)
+        self.assertEqual(other._bin_filter, "unsorted")
+        self.assertEqual(other._clip_list.viewMode(), QListView.IconMode)
+        self.assertEqual(other._icon_size_slider.value(), 144)
+        self.assertEqual(other._sort_combo.currentData(), "duration_desc")
+        self.assertEqual(self._visible_ids(other), ["c", "a", "d"])
+
+    def test_apply_view_state_tolerates_bad_values(self):
+        self.panel.apply_view_state(None)
+        self.panel.apply_view_state("junk")
+        self.panel.apply_view_state(
+            {"mode": "grid", "sort": "nope", "icon_size": "abc",
+             "selected_bin_id": "xyz"}
+        )
+        self.assertEqual(self.panel._view_mode, "list")
+        self.assertEqual(self.panel._sort_mode, "name")
+        self.assertEqual(self.panel._bin_filter, "all")
+
+        self.panel.apply_view_state({"icon_size": 9999})
+        self.assertEqual(self.panel._icon_size, 192)
+
+    # -- Bug 3 drag contract with multi-select ------------------------------
+
+    def test_multi_select_mime_carries_all_urls(self):
+        from PySide6.QtCore import Qt
+
+        lst = self.panel._clip_list
+        lst.setCurrentItem(lst.item(0))
+        for row in (0, 1):
+            lst.item(row).setSelected(True)
+
+        mime = lst.mimeData(lst.selectedIndexes())
+        urls = [Path(url.toLocalFile()).as_posix() for url in mime.urls()]
+        expected = [
+            (self.tmp / name).resolve().as_posix()
+            for name in ("beach.mp4", "city.mp4")
+        ]
+        self.assertEqual(urls, expected)
+        self.assertEqual(
+            Path(bytes(mime.data("application/x-talib-clip")).decode("utf-8")).as_posix(),
+            expected[0],
+        )
+        self.assertTrue(lst.dragEnabled())
+
+
+if __name__ == "__main__":
+    unittest.main()

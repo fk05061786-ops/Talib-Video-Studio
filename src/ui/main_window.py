@@ -1449,6 +1449,12 @@ class MainWindow(QMainWindow):
                     else {}
                 ),
                 "workspace": self.workspace_state(),
+                # Project-panel view state (Step 2): mode/sort/icon size/bin.
+                "media_bin": (
+                    self._media_bin_panel.view_state()
+                    if self._media_bin_panel
+                    else {}
+                ),
             },
             # Project-panel state: bins + every bin clip in saved order
             # (including clips never placed on the timeline and clips whose
@@ -1677,6 +1683,10 @@ class MainWindow(QMainWindow):
                 )
         self._project.media_clips = restored
         self._media_bin_panel.set_clips(restored)
+        # Apply the saved Project-panel view state (Step 2) if present.
+        mb_view = document.view.get("media_bin") if isinstance(document.view, dict) else None
+        if isinstance(mb_view, dict):
+            self._media_bin_panel.apply_view_state(mb_view)
         # Proxy settings always end up in panel + manager + toolbar action
         # together. Old projects without a "proxy" key (or with partial
         # sub-keys) get normalize_proxy's defaults instead of leaking the
