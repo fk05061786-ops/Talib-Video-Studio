@@ -2,9 +2,10 @@
 """PyInstaller spec file for Talib Video Studio (Windows GUI executable).
 
 Entry point: src/main.py. Bundles PySide6, all ``src`` packages, the Qt
-stylesheet and ``.env.hub``. If optional ``bin/ffmpeg.exe`` /
-``bin/ffprobe.exe`` files exist they are bundled under ``bin/`` and take
-precedence over PATH at runtime.
+stylesheet and ``.env.hub``. ``bin/ffmpeg.exe`` / ``bin/ffprobe.exe`` are
+bundled under ``bin/`` and take precedence over PATH at runtime; the
+build script (scripts/build_exe.py) refuses to build without them unless
+``--allow-no-ffmpeg`` is passed.
 """
 
 from pathlib import Path
