@@ -554,6 +554,14 @@ class TestMediaBinPersistenceRestore(unittest.TestCase):
                 window._video_player, "load_media", return_value=None
             ):
                 window.handle_import_files()
+                # Single import now probes on a pool worker; pump inside
+                # the patch context until the GUI-thread finish lands.
+                import time as _time
+
+                deadline = _time.monotonic() + 10
+                while window._import_pending and _time.monotonic() < deadline:
+                    self.app.processEvents()
+                    _time.sleep(0.02)
             self.app.processEvents()
             after = window._timeline_panel.snapshot().clips
             self.assertEqual(len(after), len(before) + 2)

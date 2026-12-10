@@ -73,10 +73,11 @@ class _FFmpegSourcePlayer:
             QMediaPlayer.PlayingState if playing else QMediaPlayer.PausedState,
         )
 
-    def setSource(self, source) -> None:  # noqa: N802 - QMediaPlayer-shaped API
+    def setSource(self, source, info=None) -> None:  # noqa: N802 - QMediaPlayer-shaped API
         path = source.toLocalFile() if hasattr(source, "toLocalFile") else str(source or "")
         self._path = str(path or "")
-        info = get_media_info(self._path) if self._path else {}
+        if info is None:
+            info = get_media_info(self._path) if self._path else {}
         try:
             seconds = float(info.get("duration", 0) or 0)
         except (TypeError, ValueError):
@@ -500,11 +501,17 @@ class MonitorPanel(BasePanel):
         self._fps = value if value > 0 else 30.0
         self._update_timecode(self._last_position)
 
-    def set_source_media(self, path: str) -> None:
+    def set_source_media(self, path: str, info=None) -> None:
         """Load source media into the source monitor and select it."""
         self._source_path = str(path)
-        self._source_player.setSource(QUrl.fromLocalFile(self._source_path))
-        info = get_media_info(self._source_path)
+        if info is None:
+            info = get_media_info(self._source_path)
+        if isinstance(self._source_player, _FFmpegSourcePlayer):
+            self._source_player.setSource(
+                QUrl.fromLocalFile(self._source_path), info=info
+            )
+        else:
+            self._source_player.setSource(QUrl.fromLocalFile(self._source_path))
         self.set_fps(info.get("fps", 30.0))
         duration = info.get("duration", 0.0)
         if duration:
@@ -514,11 +521,17 @@ class MonitorPanel(BasePanel):
         self.set_active_monitor("source")
         self._update_timecode(0)
 
-    def set_program_media(self, path: str) -> None:
+    def set_program_media(self, path: str, info=None) -> None:
         """Load program media into the program monitor and select it."""
         self._program_path = str(path)
-        self._program_player.setSource(QUrl.fromLocalFile(self._program_path))
-        info = get_media_info(self._program_path)
+        if info is None:
+            info = get_media_info(self._program_path)
+        if isinstance(self._program_player, _FFmpegSourcePlayer):
+            self._program_player.setSource(
+                QUrl.fromLocalFile(self._program_path), info=info
+            )
+        else:
+            self._program_player.setSource(QUrl.fromLocalFile(self._program_path))
         self.set_fps(info.get("fps", 30.0))
         duration = info.get("duration", 0.0)
         if duration:

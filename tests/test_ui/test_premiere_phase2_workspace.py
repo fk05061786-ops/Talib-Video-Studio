@@ -282,11 +282,17 @@ class TestPhase2MainWindow(unittest.TestCase):
         # Same-row tab groups only.
         self.assertIn(properties, self.window.tabifiedDockWidgets(source))
         self.assertIn(effects, self.window.tabifiedDockWidgets(media))
-        self.assertIn(export, self.window.tabifiedDockWidgets(color))
         # Top-left quadrant sits above bottom-left quadrant.
         self.assertLess(source.geometry().top(), media.geometry().top())
         self.assertEqual(self.window._active_workspace, "editing")
         self.assertTrue(self.window._workspace_actions["editing"].isChecked())
+        # Right column starts hidden in Editing (polish: single Color
+        # panel only in Color workspace); show it to query the tab group
+        # (last, since showing it diverges from the Editing preset).
+        color.setVisible(True)
+        export.setVisible(True)
+        self.app.processEvents()
+        self.assertIn(export, self.window.tabifiedDockWidgets(color))
 
     def test_switcher_presets_and_exclusive_checks(self):
         color_action = self.window._workspace_actions["color"]
@@ -313,7 +319,9 @@ class TestPhase2MainWindow(unittest.TestCase):
     def test_manual_dock_change_clears_active_workspace(self):
         self.window.apply_workspace_preset("editing")
         self.assertEqual(self.window._active_workspace, "editing")
-        self._dock("color_dock").setVisible(False)
+        # Editing preset: color/export docks start hidden (single right
+        # column only in Color workspace), so diverge on a visible dock.
+        self._dock("source_monitor_dock").setVisible(False)
         self.app.processEvents()
         self.assertIsNone(self.window._active_workspace)
         for action in self.window._workspace_actions.values():

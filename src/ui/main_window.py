@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from typing import Any
-from PySide6.QtCore import Qt, Signal, QObject, QEvent, QByteArray
+from PySide6.QtCore import Qt, Signal, QObject, QEvent, QByteArray, QRunnable, QThreadPool
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -85,6 +85,92 @@ from src.ui.preview_engine import PreviewEngine
 logger = logging.getLogger(__name__)
 
 
+class _ImportSignals(QObject):
+    """Signals emitted by background media-probe workers."""
+
+    probe_ready = Signal(str, object)
+    probe_failed = Signal(str, str)
+    bulk_progress = Signal(int, int, str)
+    bulk_finished = Signal(object, int, int)
+
+
+class _MediaProbeWorker(QRunnable):
+    """Probe one file with ffprobe off the GUI thread."""
+
+    def __init__(self, path, signals: _ImportSignals) -> None:
+        super().__init__()
+        self._path = str(path)
+        self._signals = signals
+
+    def run(self) -> None:
+        try:
+            info = get_media_info(self._path)
+        except Exception as exc:
+            self._signals.probe_failed.emit(self._path, str(exc))
+            return
+        self._signals.probe_ready.emit(self._path, info)
+
+
+class _BulkProbeWorker(QRunnable):
+    """Probe many files off the GUI thread.
+
+    Only returns plain record dicts; the GUI thread owns every
+    ``Project`` mutation when the finished signal lands.
+    """
+
+    def __init__(self, paths, existing_keys, signals: _ImportSignals) -> None:
+        super().__init__()
+        self._paths = list(paths or [])
+        self._existing = set(existing_keys or set())
+        self._signals = signals
+
+    def run(self) -> None:
+        records: list = []
+        skipped = failed = 0
+        seen: set = set()
+        total = len(self._paths)
+        for index, raw in enumerate(self._paths, 1):
+            p = Path(raw)
+            try:
+                key = str(p.resolve())
+            except Exception:
+                key = str(p)
+            if key in self._existing or key in seen:
+                skipped += 1
+                continue
+            seen.add(key)
+            self._signals.bulk_progress.emit(index, total, p.name)
+            if not p.is_file():
+                failed += 1
+                continue
+            try:
+                info = get_media_info(str(p))
+                duration = float(info.get("duration", 0) or 0)
+            except Exception:
+                failed += 1
+                continue
+            if duration <= 0:
+                failed += 1
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            records.append(
+                {
+                    "key": key,
+                    "name": p.name,
+                    "path": str(p),
+                    "duration": duration,
+                    "resolution": str(info.get("resolution") or ""),
+                    "fps": float(info.get("fps", 0) or 0),
+                    "format": str(info.get("format") or p.suffix.lstrip(".")),
+                    "size": size,
+                }
+            )
+        self._signals.bulk_finished.emit(records, skipped, failed)
+
+
 class MainWindow(QMainWindow):
     """Main application window for Talib Video Studio.
 
@@ -112,6 +198,15 @@ class MainWindow(QMainWindow):
         self._timeline_panel: Optional[TimelinePanel] = None
         self._export_panel: Optional[ExportPanel] = None
         self._import_seq = 0
+        self._import_pool = QThreadPool(self)
+        self._import_pool.setMaxThreadCount(2)
+        self._import_signals = _ImportSignals(self)
+        self._import_signals.probe_ready.connect(self._on_import_probe_ready)
+        self._import_signals.probe_failed.connect(self._on_import_probe_failed)
+        self._import_signals.bulk_progress.connect(self._on_bulk_progress)
+        self._import_signals.bulk_finished.connect(self._on_bulk_finished)
+        self._import_pending = False
+        self._import_bin_id = None
         self._main_splitter: Optional[QSplitter] = None
         self._project = Project()
         self._session = Session()
@@ -224,26 +319,19 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         self.export_btn = tool("Export Video", self.handle_export, enabled=False)
 
+        # Duplicate status widgets kept off the toolbar (Premiere-style
+        # clean top bar): the file name lives in the window title/status
+        # bar and the timecode in the Program Monitor. The widgets stay
+        # alive (hidden, unparented from the toolbar) because existing
+        # setText callers write to them; the preview-resolution combo
+        # moved into the Program Monitor (assigned after it is built).
         self.file_status = QLabel("No file loaded")
         self.file_status.setObjectName("file-status")
-        status_action = QWidgetAction(self)
-        status_action.setDefaultWidget(self.file_status)
-        toolbar.addSeparator()
-        toolbar.addAction(status_action)
+        self.file_status.setVisible(False)
         self._timecode_label = QLabel("00:00:00:00")
         self._timecode_label.setObjectName("timecode-display")
-        tc_action = QWidgetAction(self)
-        tc_action.setDefaultWidget(self._timecode_label)
-        toolbar.addAction(tc_action)
-
-        self._preview_mode_combo = QComboBox()
-        self._preview_mode_combo.setObjectName("preview_mode")
-        self._preview_mode_combo.addItems(["Full", "Half", "Quarter"])
-        self._preview_mode_combo.setToolTip("Program Monitor preview resolution")
-        self._preview_mode_combo.currentTextChanged.connect(self._set_preview_mode)
-        preview_action = QWidgetAction(self)
-        preview_action.setDefaultWidget(self._preview_mode_combo)
-        toolbar.addAction(preview_action)
+        self._timecode_label.setVisible(False)
+        self._preview_mode_combo = None  # alias of the player's combo
 
         # Phase 2 (Step 2.2 / D6): exclusive workspace switcher.
         toolbar.addSeparator()
@@ -268,6 +356,7 @@ class MainWindow(QMainWindow):
             self._workspace_actions[ws_name] = ws_action
             toolbar.addAction(ws_action)
         self._workspace_actions["editing"].setChecked(True)
+        self._main_toolbar = toolbar
         self.addToolBar(toolbar)
 
         # ------------------------------------------------------------------
@@ -277,6 +366,8 @@ class MainWindow(QMainWindow):
 
         self._video_player = VideoPlayerWidget()
         self._program_monitor = self._video_player
+        self._preview_mode_combo = self._video_player.preview_mode_combo
+        self._video_player.preview_mode_changed.connect(self._set_preview_mode)
         self._timeline_panel = TimelinePanel(self)
         self._main_splitter = QSplitter(Qt.Vertical)
         self._main_splitter.setObjectName("workspace-splitter")
@@ -349,8 +440,9 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self._color_dock, self._export_dock)
         self._source_monitor_dock.raise_()
         self._media_bin_dock.raise_()
-        # Keep Color reachable on-screen by default (Windows dock tabs can hide it).
-        self._color_dock.raise_()
+        # Editing workspace (default): right Color/Export column stays
+        # closed so the Program Monitor gets the full center width and
+        # Color Grade is not duplicated (Effect Controls also has it).
 
         if hasattr(self, "resizeDocks"):
             self.resizeDocks(
@@ -376,6 +468,15 @@ class MainWindow(QMainWindow):
             _dock.dockLocationChanged.connect(self._on_dock_location_changed)
         self._applying_workspace = False
         self._set_active_workspace("editing")
+        # Fresh launch = Editing preset: right column closed (see the
+        # preset definition). Guarded so the intermediate state (one
+        # dock still visible) does not drop the name to custom.
+        self._applying_workspace = True
+        try:
+            self._color_dock.setVisible(False)
+            self._export_dock.setVisible(False)
+        finally:
+            self._applying_workspace = False
 
         self._build_menu_bar()
 
@@ -498,9 +599,9 @@ class MainWindow(QMainWindow):
         "editing": {
             "visible": {
                 "media_bin_dock", "source_monitor_dock", "effects_dock",
-                "properties_dock", "color_dock", "export_dock",
+                "properties_dock",
             },
-            "raise": ["source_monitor_dock", "media_bin_dock", "color_dock"],
+            "raise": ["source_monitor_dock", "media_bin_dock"],
             "splitter_frac": 0.6,
             "meter_expanded": False,
             "dock_sizes": ([320, 300], Qt.Horizontal),
@@ -2266,18 +2367,100 @@ class MainWindow(QMainWindow):
         path = show_import_dialog(self)
         if path is None:
             return
-        self._import_single_file(path)
+        self._start_import_single(path)
 
-    def _import_single_file(self, path) -> None:
-        """Single-file import (D5): player side-effects + V+A append."""
+    # -- non-blocking import (ffprobe runs on a pool worker) ----------
+    def _set_import_busy(self, busy: bool) -> None:
+        self._import_pending = bool(busy)
+        btn = getattr(self, "import_btn", None)
+        if btn is not None:
+            btn.setEnabled(not busy)
+
+    def _start_import_single(self, path) -> None:
+        """Probe *path* in the background, then finish on the GUI thread."""
+        path = Path(path)
+        if self._import_pending:
+            self.status_bar.showMessage("Import already in progress…", 3000)
+            return
+        self._set_import_busy(True)
+        self.status_bar.showMessage(f"Importing {path.name}…", 3000)
+        self._import_pool.start(_MediaProbeWorker(path, self._import_signals))
+
+    def _on_import_probe_ready(self, path_str: str, info) -> None:
+        self._set_import_busy(False)
+        self._import_single_file(Path(path_str), info=info)
+
+    def _on_import_probe_failed(self, _path_str: str, message: str) -> None:
+        self._set_import_busy(False)
+        self.status_bar.showMessage(f"Error loading media: {message}", 5000)
+
+    def _start_bulk_import(self, paths) -> None:
+        paths = list(paths or [])
+        if not paths:
+            return
+        if self._import_pending:
+            self.status_bar.showMessage("Import already in progress…", 3000)
+            return
+        existing = set()
+        for clip in self._project.media_clips:
+            try:
+                existing.add(str(Path(clip.path).resolve()))
+            except Exception:
+                existing.add(str(clip.path))
+        self._import_bin_id = self._media_bin_panel.active_bin_id()
+        self._set_import_busy(True)
+        self.status_bar.showMessage("Importing…", 3000)
+        self._import_pool.start(
+            _BulkProbeWorker(paths, existing, self._import_signals)
+        )
+
+    def _on_bulk_progress(self, index: int, total: int, name: str) -> None:
+        self.status_bar.showMessage(f"Importing {index}/{total} — {name}", 3000)
+
+    def _on_bulk_finished(self, records, skipped: int, failed: int) -> None:
+        self._set_import_busy(False)
+        imported = 0
+        for rec in records or []:
+            self._import_seq += 1
+            self._project.add_clip(
+                MediaClip(
+                    id=f"m{self._import_seq}",
+                    name=rec["name"],
+                    path=Path(rec["path"]),
+                    duration=rec["duration"],
+                    resolution=rec["resolution"],
+                    fps=rec["fps"],
+                    format=rec["format"],
+                    size=rec["size"],
+                    imported_at=datetime.now(),
+                    bin_id=self._import_bin_id,
+                )
+            )
+            imported += 1
+        if imported:
+            self._media_bin_panel.set_clips(self._project.media_clips)
+            self.mark_dirty()
+        self.status_bar.showMessage(
+            f"Imported {imported}, skipped {skipped} (already in project), failed {failed}",
+            8000,
+        )
+
+    def _import_single_file(self, path, info=None) -> None:
+        """Single-file import (D5): player side-effects + V+A append.
+
+        ``info`` carries an already-probed result dict (async path);
+        without it this probes synchronously (programmatic/test use).
+        """
+        path = Path(path)
         self.file_status.setText(f"File: {path.name}")
         self.export_btn.setEnabled(True)
         # Load the chosen media into the player and the source monitor
         try:
             self._video_player.load_media(path)
             if self._monitor_panel is not None:
-                self._monitor_panel.set_source_media(str(path))
-            info = get_media_info(str(path))
+                self._monitor_panel.set_source_media(str(path), info=info)
+            if info is None:
+                info = get_media_info(str(path))
             media_fps = float(info.get("fps", 30.0) or 30.0)
             self._project.settings["fps"] = media_fps
             if self._timeline_panel is not None:
@@ -2361,15 +2544,15 @@ class MainWindow(QMainWindow):
         if not paths:
             return
         if len(paths) == 1:
-            self._import_single_file(paths[0])
+            self._start_import_single(paths[0])
             return
-        self.import_files(paths)
+        self._start_bulk_import(paths)
 
     def handle_import_folder(self) -> None:
         """File menu Import Folder…: bin-only folder import (D5)."""
         paths = show_import_folder_dialog(self)
         if paths:
-            self.import_files(paths)
+            self._start_bulk_import(paths)
 
     def import_files(self, paths) -> tuple[int, int, int]:
         """Bulk-import *paths* into the bin only (Step 6, D5).
@@ -2399,7 +2582,6 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(
                 f"Importing {index}/{total} — {p.name}", 3000
             )
-            QApplication.processEvents()
             if not p.is_file():
                 failed += 1
                 continue
@@ -2581,6 +2763,10 @@ class MainWindow(QMainWindow):
             self._timeline_panel.shutdown()
         if self._preview_engine is not None:
             self._preview_engine.shutdown()
+        import_pool = getattr(self, "_import_pool", None)
+        if import_pool is not None:
+            import_pool.clear()
+            import_pool.waitForDone(2000)
         # Stop media playback
         if self._video_player:
             self._video_player._media_player.stop()

@@ -97,10 +97,10 @@ def extract_waveform_peaks(
     cmd.extend(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
     try:
         result = subprocess.run(
-            cmd, capture_output=True, check=False,
+            cmd, capture_output=True, check=False, timeout=30,
             creationflags=no_window_creationflags(),
         )
-    except (OSError, FileNotFoundError):
+    except (OSError, FileNotFoundError, subprocess.TimeoutExpired):
         return []
     if result.returncode != 0:
         return []

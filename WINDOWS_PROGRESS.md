@@ -2955,3 +2955,158 @@ Files touched: `src/ui/panels/monitor.py`, `src/ui/main_window.py`,
 `tests/test_core/test_preview_timeline.py`,
 `tests/test_ui/test_premiere_gaps.py` (new), `WINDOWS_PROGRESS.md`,
 `FINAL_REPORT.md`.
+
+## UI Polish Pass — workspace/monitor/import/timeline/toolbar — DONE
+
+Visual/layout flaws + import freeze reported from the Premiere Pro
+UI screenshot, fixed on top of `558e024` (push nahi kiya). All
+Phase 1-4 and gap-fix behaviour preserved.
+
+### 1. Editing workspace: single (no) Color dock
+
+- `src/ui/main_window.py` Editing preset: `color_dock` and
+  `export_dock` removed from the visible and raise sets (tabified
+  right column also hosted Export, so hiding only Color would
+  have left a 220px column and the Program Monitor would not
+  widen). Color/Effects/Audio/Export presets unchanged — the
+  Color preset still re-shows the dock. Init hides both docks
+  under the `_applying_workspace` guard (unguarded hides dropped
+  the preset to custom mid-init; caught by the new test).
+
+### 2. Program Monitor framing + scrubber
+
+- `src/ui/player.py`: middle layout `QHBoxLayout` ->
+  `QVBoxLayout` (margins 0, spacing 4): video + preview widgets
+  stretch 1 above, the timeline slider full-width directly
+  underneath the video — no more left-hugging canvas with gray
+  space and a floating side slider.
+
+### 3. Effect Controls 'Fades & Opacity' + top clipping
+
+- `src/ui/panels/workspace.py`: group title
+  `'Fades & Opacity'` -> `'Fades && Opacity'` (single `&` is a
+  Qt mnemonic, rendered as `_Opacity`); EFFECT_TARGETS key
+  unchanged (list text, no mnemonic).
+- EC scroll form margins `0,0,0,0` -> `(6,8,6,6)` so the first
+  group header is never clipped at the top of the scroll area.
+
+### 4. Non-blocking import (UI freeze fix)
+
+Root cause: a single import probed ffprobe **3x on the UI
+thread** (import handler + Source Monitor + again in the
+handler), bulk import probed per file with `processEvents()`
+band-aid, timeline drop probed synchronously per file.
+
+- `src/core/media.py`: `get_media_info` gains `timeout=15` and a
+  bounded LRU cache keyed `(path, mtime_ns, size)` (returns
+  copies; only successful probes cached).
+- `src/core/audio.py`: waveform extraction `timeout=30` +
+  `TimeoutExpired` caught.
+- `src/ui/panels/monitor.py`: `setSource` / `set_source_media` /
+  `set_program_media` accept `info=` and skip probing when given.
+- `src/ui/main_window.py`: `_MediaProbeWorker` (single) and
+  `_BulkProbeWorker` (multi/folder) `QRunnable`s on a max-2
+  `QThreadPool` with `_ImportSignals`; workers never touch the
+  Project — GUI-thread finish handlers add clips (active bin
+  captured at start), live `Importing i/total` status, import
+  button disabled + re-entry guard while pending.
+  `handle_import` / single-file / folder paths are async;
+  `_import_single_file(path, info=None)` and `import_files()`
+  stay synchronous for programmatic/test callers. `closeEvent`
+  bounded-waits the pool (2000ms).
+- `src/ui/panels/timeline.py`: drop probes serialized off-thread
+  (`_DropProbeWorker`, pool max 2), adds preserve drop order and
+  position advance; pool shut down bounded in `shutdown()`.
+
+### 5. Timeline V1/A1 clip rendering
+
+- `timeline.py`: clip kind is now derived **live** from
+  `is_audio_track(track_index)` in paint / asset request / asset
+  apply (cached `is_audio` flag only as fallback), so a clip
+  moved between tracks can no longer keep the wrong kind.
+  New `_sync_clip_kind` clears the opposite asset and re-requests
+  assets; called from drag commit, `move_clip`, and track-removal
+  data replacement. `set_clip_waveform` gated to audio tracks.
+  Result: video clips render without waveforms on V1/V2, linked
+  audio renders green waveforms on A1/A2.
+
+### 6. Top toolbar cleanup
+
+- Removed from `main_toolbar`: the `File: ...` status label, the
+  duplicate timecode box, and all three `QWidgetAction`s.
+  `file_status` / `_timecode_label` widgets still exist (hidden)
+  for existing `setText` callers.
+- The Full/Half/Quarter preview-quality combo moved to the
+  Program Monitor top row (`player.preview_mode_combo`, emits
+  `preview_mode_changed` -> `MainWindow._set_preview_mode`);
+  `window._preview_mode_combo` is that same combo (alias) and
+  `_main_toolbar` is retained as an attribute.
+
+### Tests
+
+- New `tests/test_ui/test_ui_polish_gaps2.py` (10 tests):
+  Editing hides color+export / Color preset shows color;
+  toolbar has no file-status/timecode/preview_mode widgets and
+  the player combo is the aliased combo; combo drives engine
+  `set_mode`; player middle layout is VBox with the slider last
+  (below both video widgets); EC toggle text is literally
+  `'Fades && Opacity'` and scroll top margin >= 8; waveform
+  attaches on A1, clears on move to V1, and `set_clip_waveform`
+  is a no-op on video tracks; `_import_single_file(info=...)`
+  skips probing; async single + bulk import complete on the GUI
+  thread with the identical final status text; zero QSS parse
+  warnings under the expanded sheet.
+- Existing-test updates for intentional behaviour:
+  `test_premiere_phase2_workspace.py` (manual-change test hides
+  the source dock instead of the already-hidden color dock;
+  four-quadrant test shows color+export before the tab-group
+  assert), `test_workspace_ui.py` (reset now closes the right
+  column), `test_media_bin_persistence_restore.py` (single-flow
+  import now pumps the async probe inside the patch context).
+- Full suite: **809 passed, 16 skipped, 8 warnings** (799 at
+  `558e024` + 10 new, zero regressions; warnings pre-existing).
+  QSS explicit: 7 tests passed, zero `Could not parse
+  stylesheet` warnings.
+
+### Real-EXE check
+
+- Rebuilt with `scripts\build_exe.py --copy-ffmpeg-from` the old
+  bundled bins; EXE 2143234 B, `bin\` back to `.gitkeep` only.
+- Scratch `talib_polish_recheck` (crafted `recheck.tvs`: red V1
+  fades 1000/1000 + green V2 hidden, 3 clips), real mouse:
+  - `s00_fresh_launch.png` / `t02_editing_opened.png`: Editing
+    highlighted, **no right Color/Export dock**, centered red
+    Program Monitor (symmetric pillarbox), full-width slider
+    directly under the video, clean top toolbar with the
+    quality combo in the Program Monitor row.
+  - `t08_ec_scrolled.png`: Effect Controls raised for the red
+    clip, checkbox renders **`Fades & Opacity`** (correct
+    ampersand), Fade in/out 1000 ms visible; `t06_ec_top.png`
+    shows the first groups unclipped.
+  - `s07_after_import.png`: Import Media run in the EXE added
+    red.mp4 without freezing — timeline 3 -> 5 clips, appended
+    V1 solid red (no waveform) + A1 green waveform. (That run
+    ended via driver kill rc1 on the unsaved-changes prompt
+    after the import; the later runs exit rc0 clean.)
+
+### UNVERIFIED (honest)
+
+- Bin-selection preview (`_on_media_selected`) still probes on
+  the GUI thread, but `get_media_info` is now cached by
+  (path, mtime, size) with a 15s timeout, so the repeated-probe
+  cost is gone; making selection fully async is left open.
+- EC Fades dials were screenshot-verified (label + 1000 ms
+  values from the crafted project), not mouse-redriven against
+  new values in this pass; wiring remains the Phase 4 tests.
+- Timeline drops are serialized async (one probe at a time per
+  drop batch) to preserve order — a very large multi-drop takes
+  the sum of probe times on the worker, never on the UI thread.
+
+Files touched: `src/ui/main_window.py`, `src/ui/player.py`,
+`src/ui/panels/workspace.py`, `src/ui/panels/timeline.py`,
+`src/ui/panels/monitor.py`, `src/core/media.py`,
+`src/core/audio.py`, `tests/test_ui/test_ui_polish_gaps2.py`
+(new), `tests/test_ui/test_premiere_phase2_workspace.py`,
+`tests/test_ui/test_workspace_ui.py`,
+`tests/test_ui/test_media_bin_persistence_restore.py`,
+`WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.

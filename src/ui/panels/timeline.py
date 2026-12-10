@@ -156,6 +156,30 @@ class _AssetWorker(QRunnable):
         self._signals.ready.emit(self._key, self._kind, result, self._epoch)
 
 
+class _DropProbeSignals(QObject):
+    """Signals emitted by a background drop-probe worker."""
+
+    ready = Signal(str, object)
+
+
+class _DropProbeWorker(QRunnable):
+    """Probe a dropped file with ffprobe off the GUI thread."""
+
+    def __init__(self, path: str, signals: _DropProbeSignals) -> None:
+        super().__init__()
+        self._path = str(path)
+        self._signals = signals
+
+    def run(self) -> None:
+        try:
+            from src.core.media import get_media_info
+
+            info = get_media_info(self._path)
+        except Exception:
+            info = {}
+        self._signals.ready.emit(self._path, info)
+
+
 def _bounded_store(cache: "OrderedDict[str, Any]", key: str, value: Any, max_size: int) -> None:
     """Store ``value`` in an LRU dict, evicting oldest entries past ``max_size``."""
     cache[key] = value
@@ -216,9 +240,18 @@ class VisualClipItem(QGraphicsItem):
         self.update()
 
     def paint(self, painter: QPainter, option, widget) -> None:
+        # Live gate: a clip's kind follows its CURRENT track, not the
+        # flag cached at creation (a clip dragged/moved across the
+        # video/audio boundary must re-render as the new kind).
+        if self.panel is not None:
+            is_audio = self.panel.is_audio_track(
+                int(self.clip_data.get("track_index", 0))
+            )
+        else:
+            is_audio = self.is_audio
         if self.isSelected():
             color = QColor(PALETTE["selected"])
-        elif self.is_audio:
+        elif is_audio:
             color = QColor(PALETTE["track-audio"])
         else:
             color = QColor(PALETTE["track-video"])
@@ -245,17 +278,17 @@ class VisualClipItem(QGraphicsItem):
                     pixmap,
                     QRectF(crop_x, crop_y, crop_w, crop_h),
                 )
-        elif not self.is_audio:
+        elif not is_audio:
             painter.setPen(QPen(QColor(PALETTE["track-video"]).lighter(140), 1))
             painter.drawLine(4, 32, max(4, self.w - 4), 32)
 
-        if self.is_audio and self.waveform:
+        if is_audio and self.waveform:
             buckets = min(len(self.waveform), max(8, int(self.w) // 2))
             peaks = resample_peaks(self.waveform, buckets)
             painter.setPen(QPen(QColor(PALETTE["track-audio"]).lighter(230), 1))
             for x, top, bottom in peaks_to_bars(peaks, self.w - 8, self.h - 22):
                 painter.drawLine(4 + x, 18 + top, 4 + x, 18 + bottom)
-        elif self.is_audio:
+        elif is_audio:
             painter.setPen(QPen(QColor(PALETTE["track-audio"]).lighter(185), 1))
             painter.drawLine(4, 18 + self.h / 2, 4 + self.w - 8, 18 + self.h / 2)
 
@@ -507,28 +540,13 @@ class TimelineView(QGraphicsView):
             position_ms = snap_position(
                 position_ms, panel._snap_points(), panel._snap_threshold_ms()
             )
-        from src.core.media import get_media_info
-
-        for path in paths:
-            if not Path(path).is_file():
-                continue
-            info = get_media_info(path)
-            duration = int(float(info.get("duration", 0) or 0) * 1000)
-            if duration <= 0:
-                continue
-            data = {
-                "id": f"clip_{Path(path).stem}_{int(position_ms)}",
-                "name": Path(path).name,
-                "path": path,
-                "duration": duration,
-                "source_duration_ms": duration,
-                "in_point_ms": 0,
-                "out_point_ms": duration,
-                "speed": 1.0,
-            }
-            item = panel.add_clip_to_timeline(data, track_index, position_ms)
-            if item is not None:
-                position_ms += duration
+        dropped = [p for p in paths if Path(p).is_file()]
+        if dropped:
+            if not panel._drop_queue and not panel._drop_in_flight:
+                panel._drop_track_index = track_index
+                panel._drop_position_ms = position_ms
+            panel._drop_queue.extend(dropped)
+            panel._schedule_drop_probe()
         event.acceptProposedAction()
 
     def wheelEvent(self, event) -> None:
@@ -769,6 +787,14 @@ class TimelinePanel(BasePanel):
         self._asset_pool.setMaxThreadCount(2)
         self._asset_signals = _AssetWorkerSignals(self)
         self._asset_signals.ready.connect(self._on_asset_ready)
+        self._drop_pool = QThreadPool(self)
+        self._drop_pool.setMaxThreadCount(2)
+        self._drop_signals = _DropProbeSignals(self)
+        self._drop_signals.ready.connect(self._on_drop_probe_ready)
+        self._drop_queue: List[str] = []
+        self._drop_track_index = 0
+        self._drop_position_ms = 0
+        self._drop_in_flight = False
 
     # ------------------------------------------------------------------
     # UI construction
@@ -1123,6 +1149,9 @@ class TimelinePanel(BasePanel):
         if not path or not Path(path).is_file():
             return None
         data = item.clip_data
+        item.is_audio = self.is_audio_track(
+            int(data.get("track_index", 0))
+        )
         if item.is_audio:
             in_ms = int(data.get("in_point_ms", 0))
             out_ms = int(data.get("out_point_ms", data.get("duration", 0)))
@@ -1184,10 +1213,17 @@ class TimelinePanel(BasePanel):
     ) -> None:
         """Apply a ready asset to one clip in the GUI thread."""
         try:
+            kind_is_audio = self.is_audio_track(
+                int(item.clip_data.get("track_index", 0))
+            )
             if kind == "waveform":
+                if not kind_is_audio:
+                    return  # clip moved to a video track meanwhile
                 item.waveform = list(result)
                 item.update()
             else:
+                if kind_is_audio:
+                    return  # clip moved to an audio track meanwhile
                 pixmaps = list(result)
                 if pixmaps and not isinstance(pixmaps[0], QPixmap):
                     pixmaps = [QPixmap(str(file)) for file in pixmaps]
@@ -1234,6 +1270,43 @@ class TimelinePanel(BasePanel):
         self._waveform_cache.clear()
         self._thumbnail_pixmaps.clear()
 
+    def _schedule_drop_probe(self) -> None:
+        """Start probing the next queued dropped file, if idle."""
+        if self._drop_in_flight or not self._drop_queue:
+            return
+        self._drop_in_flight = True
+        self._drop_pool.start(
+            _DropProbeWorker(self._drop_queue[0], self._drop_signals)
+        )
+
+    def _on_drop_probe_ready(self, path: str, info) -> None:
+        """Add one probed dropped clip (GUI thread), then probe the next."""
+        self._drop_in_flight = False
+        if self._drop_queue and self._drop_queue[0] == path:
+            self._drop_queue.pop(0)
+        try:
+            duration = int(float((info or {}).get("duration", 0) or 0) * 1000)
+        except (TypeError, ValueError):
+            duration = 0
+        if duration > 0:
+            position_ms = int(self._drop_position_ms)
+            data = {
+                "id": f"clip_{Path(path).stem}_{position_ms}",
+                "name": Path(path).name,
+                "path": path,
+                "duration": duration,
+                "source_duration_ms": duration,
+                "in_point_ms": 0,
+                "out_point_ms": duration,
+                "speed": 1.0,
+            }
+            item = self.add_clip_to_timeline(
+                data, self._drop_track_index, position_ms
+            )
+            if item is not None:
+                self._drop_position_ms = position_ms + duration
+        self._schedule_drop_probe()
+
     def shutdown(self) -> None:
         """Stop background asset workers before the panel is destroyed.
 
@@ -1244,6 +1317,10 @@ class TimelinePanel(BasePanel):
         self._asset_pool.clear()
         self._asset_pending.clear()
         self._asset_pool.waitForDone(2000)
+        drop_pool = getattr(self, "_drop_pool", None)
+        if drop_pool is not None:
+            drop_pool.clear()
+            drop_pool.waitForDone(2000)
 
     def set_track_visibility(self, track_index: int, hidden: bool) -> None:
         """Hide a track visually without muting or deleting its clips."""
@@ -1520,11 +1597,33 @@ class TimelinePanel(BasePanel):
         """Return all transitions for export."""
         return [dict(transition) for transition in self._transitions]
 
+    def _sync_clip_kind(self, item: VisualClipItem) -> None:
+        """Re-derive a clip's kind from its current track.
+
+        Video tracks never carry waveforms and audio tracks never
+        carry filmstrips, so crossing the boundary clears the stale
+        asset and queues the right one off the GUI thread.
+        """
+        is_audio = self.is_audio_track(
+            int(item.clip_data.get("track_index", 0))
+        )
+        if is_audio == item.is_audio:
+            return
+        item.is_audio = is_audio
+        if is_audio:
+            item.thumbnails = []
+        else:
+            item.waveform = []
+        item.update()
+        self._ensure_assets(item)
+
     def set_clip_waveform(self, item_id: str, peaks: List[float]) -> None:
         """Attach normalized waveform peaks to a clip item and repaint it."""
         item = self._find_item(item_id)
         if item is None:
             return
+        if not self.is_audio_track(int(item.clip_data.get("track_index", 0))):
+            return  # waveforms only belong on audio tracks
         item.waveform = list(peaks)
         item.update()
         self.refresh_audio_meter()
@@ -2250,6 +2349,7 @@ class TimelinePanel(BasePanel):
         item.clip_data["start"] = start
         item.clip_data["duration"] = duration
         item.clip_data["track_index"] = track
+        self._sync_clip_kind(item)
         if len(preview) > 4:
             item.clip_data["in_point_ms"] = preview[4]
             item.clip_data["out_point_ms"] = preview[5]
@@ -2314,6 +2414,7 @@ class TimelinePanel(BasePanel):
         if item is None:
             return False
         item.clip_data = data
+        self._sync_clip_kind(item)
         item.ms_to_px = self._scale()
         item._update_geometry()
         item.setPos(
@@ -2773,5 +2874,6 @@ class TimelinePanel(BasePanel):
         )
         item.clip_data["start"] = new_start_ms
         item.clip_data["track_index"] = new_track_index
+        self._sync_clip_kind(item)
         self.clip_moved.emit(item.clip_data, new_track_index, new_start_ms)
         self._commit("Move clip", before)

@@ -35,10 +35,30 @@ def _remember_thumbnail(key: tuple, pixmap: "QPixmap") -> None:
         _thumbnail_pixmaps.popitem(last=False)
 
 
+# Bounded LRU of ffprobe results keyed by (path, mtime_ns, size) so a
+# replaced file never serves a stale entry. Importing one file used to
+# probe it up to three times on the UI thread (player, source monitor,
+# window); the cache collapses that to a single ffprobe run.
+_MEDIA_INFO_CACHE_MAX = 128
+_media_info_cache: "OrderedDict[tuple, Dict[str, Any]]" = OrderedDict()
+
+
+def _media_info_cache_key(path_obj: Path) -> Optional[tuple]:
+    try:
+        stat = path_obj.stat()
+    except OSError:
+        return None
+    return (str(path_obj), stat.st_mtime_ns, stat.st_size)
+
+
 def get_media_info(path: str | Path) -> Dict[str, Any]:
     """Inspect media file using ffprobe and return metadata dict."""
     path_obj = Path(path)
     path_str = str(path_obj)
+    cache_key = _media_info_cache_key(path_obj)
+    if cache_key is not None and cache_key in _media_info_cache:
+        _media_info_cache.move_to_end(cache_key)
+        return dict(_media_info_cache[cache_key])
     info = {
         "duration": 0.0,
         "resolution": "1920x1080",
@@ -62,7 +82,7 @@ def get_media_info(path: str | Path) -> Dict[str, Any]:
             path_str,
         ]
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=True,
+            cmd, capture_output=True, text=True, check=True, timeout=15,
             creationflags=no_window_creationflags(),
         )
         data = json.loads(result.stdout)
@@ -89,6 +109,11 @@ def get_media_info(path: str | Path) -> Dict[str, Any]:
         # Fallback defaults if ffprobe is unavailable or fails
         pass
 
+    if cache_key is not None and info.get("duration", 0) > 0:
+        _media_info_cache[cache_key] = dict(info)
+        _media_info_cache.move_to_end(cache_key)
+        while len(_media_info_cache) > _MEDIA_INFO_CACHE_MAX:
+            _media_info_cache.popitem(last=False)
     return info
 
 

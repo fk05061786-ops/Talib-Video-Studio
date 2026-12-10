@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QFrame,
     QSizePolicy,
+    QComboBox,
 )
 
 from src.core.timeline_ops import frame_from_ms, ms_from_frame
@@ -52,6 +53,8 @@ class VideoPlayerWidget(QWidget):
     trim_changed = Signal(int, int)
     #: User-facing status text (e.g. invalid typed timecode).
     message_requested = Signal(str)
+    #: Preview resolution label changed (Full/Half/Quarter).
+    preview_mode_changed = Signal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -152,21 +155,32 @@ class VideoPlayerWidget(QWidget):
         self._timecode_entry.setFixedWidth(112)
         self._timecode_entry.editingFinished.connect(self._on_timecode_entry)
         top_controls.addWidget(self._timecode_entry)
+        self.preview_mode_combo = QComboBox()
+        self.preview_mode_combo.setObjectName("preview_mode")
+        self.preview_mode_combo.addItems(["Full", "Half", "Quarter"])
+        self.preview_mode_combo.setToolTip("Preview resolution")
+        self.preview_mode_combo.currentTextChanged.connect(
+            self.preview_mode_changed.emit
+        )
+        top_controls.addWidget(self.preview_mode_combo)
         top_controls.addWidget(self.fullscreen_btn)
         for button in (self.play_btn, self.pause_btn, self.stop_btn):
             button.setToolTip(button.text())
         main_layout.addLayout(top_controls)
 
-        # Middle: Video widget + timeline slider
-        middle_layout = QHBoxLayout()
+        # Middle: video canvas centered in the viewport, scrubber
+        # full-width directly underneath it (Premiere style).
+        middle_layout = QVBoxLayout()
+        middle_layout.setContentsMargins(0, 0, 0, 0)
+        middle_layout.setSpacing(4)
         self._video_widget = QVideoWidget()
         self._video_widget.setObjectName("video_widget")
         self._video_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        middle_layout.addWidget(self._video_widget)
+        middle_layout.addWidget(self._video_widget, 1)
 
         self._preview_widget = FrameDisplayWidget()
         self._preview_widget.setVisible(False)
-        middle_layout.addWidget(self._preview_widget)
+        middle_layout.addWidget(self._preview_widget, 1)
 
         self._timeline_slider = QSlider(Qt.Horizontal)
         self._timeline_slider.setObjectName("timeline_slider")
@@ -175,7 +189,7 @@ class VideoPlayerWidget(QWidget):
         self._timeline_slider.setTickPosition(QSlider.TicksBelow)
         self._timeline_slider.setTickInterval(10)
         middle_layout.addWidget(self._timeline_slider)
-        main_layout.addLayout(middle_layout)
+        main_layout.addLayout(middle_layout, 1)
 
         # Bottom: Time labels + trim controls
         bottom_layout = QHBoxLayout()

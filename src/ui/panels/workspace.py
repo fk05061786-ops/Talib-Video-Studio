@@ -198,7 +198,7 @@ class EffectControlsPanel(BasePanel):
         scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
         form = QVBoxLayout(body)
-        form.setContentsMargins(0, 0, 0, 0)
+        form.setContentsMargins(6, 8, 6, 6)
         form.setSpacing(6)
 
         frame = QFrame()
@@ -290,7 +290,7 @@ class EffectControlsPanel(BasePanel):
 
         # Fades & opacity (consumed by renderer fade filters).
         self._fade_toggle, fade_box = self._group(
-            form, "fades", "Fades & Opacity"
+            form, "fades", "Fades && Opacity"
         )
         self._opacity, self._opacity_out = self._slider_row(
             fade_box, "Opacity", 0, 100, 100
