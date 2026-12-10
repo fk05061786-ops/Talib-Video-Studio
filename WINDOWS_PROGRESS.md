@@ -3110,3 +3110,143 @@ Files touched: `src/ui/main_window.py`, `src/ui/player.py`,
 `tests/test_ui/test_workspace_ui.py`,
 `tests/test_ui/test_media_bin_persistence_restore.py`,
 `WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.
+
+## 4K60 Playback + Batch Append — DONE
+
+Real 4K60 (3840x2160@60, ~110MB) clips hung on playback and
+multiple videos had to be added one-by-one. Fixed on top of
+`d290236` (push nahi kiya); 809-test baseline preserved.
+
+### 1. Auto scaled preview (no more raw 4K RGB24 by default)
+
+- `src/core/preview_command.py`: new pure
+  `auto_preview_mode(resolution)` — `>=3840` wide / 4K pixels ->
+  `quarter`, `>=1920x1080` -> `half`, else `full` (invalid ->
+  `full`).
+- `src/ui/preview_engine.py`: engine starts in the auto mode for
+  its resolution (default 1080p project = `half` = 960x540
+  requests) instead of hardcoded `full`.
+  `_refresh_auto_mode` runs from `set_project` and
+  `_update_context` (before dimensions are computed) and emits
+  the new `mode_changed` signal on change; an explicit
+  `set_mode` (user picked Full/Half/Quarter) sticks across
+  resolution changes. MainWindow syncs the Program Monitor
+  combo from `mode_changed` (`_sync_preview_mode_combo`,
+  blockSignals, initial sync in `_wire_signals`).
+- Honest limit: auto basis is the engine/project resolution,
+  which is never auto-changed from imported sources — 4K clips
+  in the default 1080p project preview at Half (960x540);
+  Quarter applies when the project/timeline resolution is 4K.
+  Export stays full native resolution. Chroma/grade/LUT effects
+  still run at native source resolution before the scale
+  filter in the composed chain (no hwaccel) — auto mode cuts
+  the decoded-pipe + GUI copy/paint cost, which was the hang.
+
+### 2. Bounded frame-drop display ring (clock sync)
+
+- While playing, `_on_frame` now buffers into
+  `deque(maxlen=3)` instead of emitting every decoded frame to
+  the GUI thread; a `QTimer` at the project fps
+  (`_drain_pending`) displays only the **newest** buffered
+  frame and counts the rest as dropped (`_dropped_frames`,
+  also in `cache_stats`). When decode lags the wall clock,
+  stale frames are dropped instead of queueing unbounded
+  copies on the GUI thread. Paused/single-step frames still
+  display immediately.
+- `_cancel_worker` (seek / pause / stop / shutdown all route
+  through it) clears the pending ring and stops the display
+  timer, so scrubbing cancels stale pending frames instantly
+  on top of the existing worker terminate + generation/token
+  guards. `_on_finished` drains the newest pending frame
+  before ending.
+
+### 3. Batch append: multi-select -> timeline in one undo
+
+- `src/ui/panels/media_bin.py`: new `Add to Timeline` button
+  (`media_bin_add_timeline`, third action button, enabled with
+  any selection), context-menu `Add to Timeline` /
+  `Add to Timeline (N clips)` before Generate Proxy, and
+  `add_clips_to_timeline_requested(list)` signal emitting the
+  selected clip ids in bin row order.
+- `src/ui/panels/timeline.py`:
+  `append_clips_sequentially(entries)` appends each entry at
+  its track's running end cursor under the existing `_batching`
+  guard and commits **once** — the whole batch is a single
+  undo step.
+- `src/ui/main_window.py`: `_append_project_clips(clips)`
+  builds V+A entries (unique ids via `_unique_clip_id`,
+  `duration` float-seconds -> ms) onto the active
+  `video_target()`/`audio_target()` (off-target tracks
+  skipped); `_on_add_clips_to_timeline_requested(ids)` resolves
+  project clips in emitted order and reports
+  `Added N clip(s) to timeline`. Wired in `_wire_signals`.
+- Multi-import append: File menu **Import Media and Append to
+  Timeline…** (`_handle_import_append`); the bulk flag
+  (`_start_bulk_import(..., append_to_timeline=True)`,
+  `_import_append`) appends the just-imported clips in the
+  GUI-thread finish handler and extends the status text
+  (`; added N to timeline`). Plain multi-import stays bin-only
+  (existing semantics); single import unchanged.
+
+### Tests
+
+- New `tests/test_ui/test_4k_playback_batch.py` (8 tests): core
+  auto-mode mapping + 4K preview dimensions; engine auto
+  half->quarter with `mode_changed`, explicit mode sticks;
+  frame-drop ring bounded at 3, newest frame displayed, older
+  counted dropped; seek clears pending; bin button emits
+  selected ids in row order + menu entry; MainWindow append of
+  3 clips lands sequential V1/A1 starts `[0,2000,5000]` and a
+  **single undo empties the timeline**; video-target-off
+  appends audio only; bulk import with append flag lands 4
+  timeline clips with the status suffix.
+- Updated pins: exact context-menu text list
+  (`test_media_bin_project_panel.py`, new entry), polish combo
+  test now starts from auto Half (`test_ui_polish_gaps2.py`).
+- Full suite: **817 passed, 16 skipped, 8 warnings** (809 +
+  8 new, zero regressions; warnings pre-existing). QSS
+  explicit: 7 tests, zero parse warnings.
+
+### Real-EXE check (scratch synthetic 4K60)
+
+- Rebuilt EXE (2147621 B, `bin\` .gitkeep only). Scratch
+  `talib_4kcheck` with a synthetic `uhd60.mp4` generated by the
+  bundled ffmpeg (lavfi `testsrc2` 3840x2160@60, 300 frames,
+  ~31 MB) — the user's own 110 MB clip was not available, so
+  this proves the path at true 4K60 dimensions/fps, not that
+  exact file.
+- `k00_fresh_launch.png`: Program Monitor combo already shows
+  **Half** (auto) at startup, `Add to Timeline` button visible
+  in the bin actions row.
+- Import of the 4K60 file completed responsively (polls
+  `k02_import_poll0..4`); `k04_playing.png` shows playback at
+  `00:00:04:23` advancing with testsrc frames in Program +
+  Source monitors, Half combo, V1 thumbnails + A1 waveform.
+- Batch append in the GUI: two driver attempts selected the
+  bin clip (row highlighted, button enabled in
+  `k06_bin_selected.png`) but the follow-up button click
+  missed (focus/coords flake) — timeline unchanged in
+  `k07_batch_appended.png`. The append semantics (button emit,
+  sequential placement, single undo, bulk-append) are proven
+  by the unit tests above; the GUI click itself is **not**
+  claimed. Both runs ended via the unsaved-changes prompt
+  kill (rc1) after the work completed.
+
+### UNVERIFIED (honest)
+
+- User's actual 110 MB 4K60 file not tested (synthetic 4K60
+  used); very high-bitrate camera files may still decode-bound
+  on CPU since effects run pre-scale at native res.
+- Player slider still seeks only the QMediaPlayer side;
+  engine scrubbing goes through the timeline playhead (main
+  path), unchanged this pass.
+- Batch-append GUI button click missed in automation (see
+  above); context-menu entry likewise unit-tested only.
+
+Files touched: `src/core/preview_command.py`,
+`src/ui/preview_engine.py`, `src/ui/panels/timeline.py`,
+`src/ui/panels/media_bin.py`, `src/ui/main_window.py`,
+`tests/test_ui/test_4k_playback_batch.py` (new),
+`tests/test_ui/test_media_bin_project_panel.py`,
+`tests/test_ui/test_ui_polish_gaps2.py`,
+`WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.

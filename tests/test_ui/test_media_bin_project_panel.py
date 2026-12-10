@@ -707,6 +707,7 @@ class TestMediaBinProjectPanel(unittest.TestCase):
             [
                 "Rename…",
                 "Reveal in Explorer",
+                "Add to Timeline",
                 "Generate Proxy",
                 "Remove from Project…",
                 "Properties…",
@@ -727,6 +728,7 @@ class TestMediaBinProjectPanel(unittest.TestCase):
         targets = self.panel.get_selected_clips()
         menu2 = self.panel._build_clip_menu(clip_a, targets)
         texts2 = [a.text() for a in menu2.actions() if not a.isSeparator()]
+        self.assertIn("Add to Timeline (2 clips)", texts2)
         self.assertIn("Generate Proxy (2 clips)", texts2)
         self.assertIn("Remove from Project… (2 clips)", texts2)
         proxy_action = [

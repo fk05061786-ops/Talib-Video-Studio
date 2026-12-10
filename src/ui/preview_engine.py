@@ -8,6 +8,7 @@ in a bounded LRU cache keyed by timeline revision, frame and preview mode.
 from __future__ import annotations
 
 import math
+from collections import deque
 from functools import partial
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -25,6 +26,7 @@ from src.core.preview_audio import (
 from src.core.preview_cache import PreviewFrameCache, preview_frame_key
 from src.core.preview_command import (
     PreviewCommand,
+    auto_preview_mode,
     build_composed_preview_command,
     normalize_mode,
     preview_dimensions,
@@ -282,6 +284,7 @@ class PreviewEngine(QObject):
     position_changed = Signal(int)
     error = Signal(str)
     playing_changed = Signal(bool)
+    mode_changed = Signal(str)
     # Phase 2: live per-channel PCM peaks (linear 0..1) tapped from the
     # exact bytes written to the audio sink; (0.0, 0.0) when audio stops.
     audio_level_changed = Signal(float, float)
@@ -300,7 +303,12 @@ class PreviewEngine(QObject):
         self.ffprobe_bin = str(ffprobe_bin)
         self._fps = self._normalise_fps(fps, 30.0)
         self._resolution = str(resolution or "1920x1080")
-        self._mode = "full"
+        self._mode = auto_preview_mode(self._resolution)
+        self._explicit_mode = False
+        self._pending = deque(maxlen=3)
+        self._dropped_frames = 0
+        self._display_timer = QTimer(self)
+        self._display_timer.timeout.connect(self._drain_pending)
         self._frame = 0
         self._display_frame = 0
         self._duration_frames = 0
@@ -341,11 +349,24 @@ class PreviewEngine(QObject):
             return fallback
         return rate
 
+    def _refresh_auto_mode(self, resolution: str) -> bool:
+        """Adopt the scaled default mode for ``resolution`` when the user
+        has not explicitly chosen one; emits ``mode_changed`` on change."""
+        if self._explicit_mode:
+            return False
+        new_mode = auto_preview_mode(resolution)
+        if new_mode == self._mode:
+            return False
+        self._mode = new_mode
+        self.mode_changed.emit(new_mode)
+        return True
+
     def set_project(self, fps: float, resolution: str) -> None:
         rate = self._normalise_fps(fps, self._fps)
         if rate != self._fps or str(resolution) != self._resolution:
             self._fps = rate
             self._resolution = str(resolution or self._resolution)
+            self._refresh_auto_mode(self._resolution)
             self.invalidate_cache()
 
     def set_bins(self, ffmpeg_bin: str, ffprobe_bin: str) -> None:
@@ -354,8 +375,10 @@ class PreviewEngine(QObject):
 
     def set_mode(self, mode: str) -> None:
         mode = normalize_mode(mode)
+        self._explicit_mode = True
         if mode != self._mode:
             self._mode = mode
+            self.mode_changed.emit(mode)
             self.invalidate_cache()
 
     @property
@@ -375,7 +398,9 @@ class PreviewEngine(QObject):
         return self._playing
 
     def cache_stats(self) -> Dict[str, int]:
-        return self._cache.stats()
+        stats = self._cache.stats()
+        stats["dropped_frames"] = self._dropped_frames
+        return stats
 
     def invalidate_cache(self) -> None:
         self._cache.clear()
@@ -384,6 +409,8 @@ class PreviewEngine(QObject):
         self.seek(target)
 
     def _cancel_worker(self) -> None:
+        self._pending.clear()
+        self._display_timer.stop()
         self._generation += 1
         worker = self._worker
         if worker is not None:
@@ -578,6 +605,7 @@ class PreviewEngine(QObject):
         track_types: Dict[int, str],
         defaults: Optional[Dict[str, Any]] = None,
     ) -> None:
+        self._refresh_auto_mode(resolution)
         width, height = preview_dimensions(resolution, self._mode)
         revision = timeline_revision(state, track_types, defaults)
         self._context = (revision, width, height, self._mode, dict(track_types))
@@ -723,6 +751,22 @@ class PreviewEngine(QObject):
         if generation != frame_generation or generation != self._generation:
             return
         display_frame = start_frame + offset
+        if self._playing:
+            # Bounded prefetch ring: buffer at most 3 frames and let the
+            # display timer show the newest, dropping stale frames when
+            # decode cannot keep up with the wall clock (4K60 lag).
+            if len(self._pending) == self._pending.maxlen:
+                self._dropped_frames += 1
+            self._pending.append((display_frame, raw))
+            if not self._display_timer.isActive():
+                self._display_timer.setInterval(
+                    max(1, int(1000.0 / self._fps)) if self._fps > 0 else 33
+                )
+                self._display_timer.start()
+            return
+        self._display_raw(display_frame, raw)
+
+    def _display_raw(self, display_frame: int, raw: bytes) -> None:
         key = self._key_for(display_frame)
         if key is not None:
             self._cache.put(
@@ -736,6 +780,17 @@ class PreviewEngine(QObject):
         self._emit_position(display_frame)
         self._emit_bytes(raw)
 
+    def _drain_pending(self) -> None:
+        """Show only the newest buffered frame; discard the rest as dropped."""
+        if not self._pending:
+            self._display_timer.stop()
+            return
+        display_frame, raw = self._pending.pop()
+        if self._pending:
+            self._dropped_frames += len(self._pending)
+            self._pending.clear()
+        self._display_raw(display_frame, raw)
+
     def _on_finished(
         self,
         generation: int,
@@ -746,6 +801,9 @@ class PreviewEngine(QObject):
     ) -> None:
         if generation != job_generation or generation != self._generation:
             return
+        if self._pending:
+            self._drain_pending()
+            self._display_timer.stop()
         if message and not success:
             self.error.emit(message)
         if self._playing:

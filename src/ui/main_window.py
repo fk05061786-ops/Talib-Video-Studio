@@ -508,6 +508,11 @@ class MainWindow(QMainWindow):
 
         file_menu = menu_bar.addMenu("File")
         file_menu.addAction(self.import_btn)
+        item(
+            file_menu,
+            "Import Media and Append to Timeline…",
+            self._handle_import_append,
+        )
         item(file_menu, "Import Folder…", self.handle_import_folder)
         file_menu.addAction(self._open_action)
         file_menu.addAction(self._save_action)
@@ -964,6 +969,10 @@ class MainWindow(QMainWindow):
                 self._video_player.show_preview_frame
             )
         self._preview_engine.position_changed.connect(self._on_engine_position)
+        # Auto preview mode (4K/1080p scaling) lives in the engine; keep
+        # the Program Monitor combo mirroring the effective mode.
+        self._preview_engine.mode_changed.connect(self._sync_preview_mode_combo)
+        self._sync_preview_mode_combo(self._preview_engine.mode)
         # Phase 2 (Step 2.4): live PCM peaks drive the timeline meter
         # while previewing; the static playhead reading resumes on stop.
         self._preview_engine.audio_level_changed.connect(
@@ -1099,6 +1108,9 @@ class MainWindow(QMainWindow):
         )
         self._media_bin_panel.proxy_clips_requested.connect(
             self._on_proxy_clips_requested
+        )
+        self._media_bin_panel.add_clips_to_timeline_requested.connect(
+            self._on_add_clips_to_timeline_requested
         )
         # Step 5 clip menu: rename (display name) / reveal in Explorer.
         self._media_bin_panel.rename_clip_requested.connect(
@@ -1416,6 +1428,90 @@ class MainWindow(QMainWindow):
         if bin_btn is not None and clicked is bin_btn:
             return "bin"
         return "cancel"
+
+    def _sync_preview_mode_combo(self, mode) -> None:
+        """Mirror the engine's effective preview mode onto the combo."""
+        combo = getattr(self, "_preview_mode_combo", None)
+        if combo is None:
+            return
+        text = str(mode or "full").title()
+        if combo.currentText() == text:
+            return
+        combo.blockSignals(True)
+        try:
+            combo.setCurrentText(text)
+        finally:
+            combo.blockSignals(False)
+
+    def _append_project_clips(self, clips) -> int:
+        """Append project clips sequentially to the V/A timeline targets.
+
+        One undoable batch (``TimelinePanel.append_clips_sequentially``).
+        Returns the number of timeline clips added (V+A entries).
+        """
+        panel = self._timeline_panel
+        video_target = panel.video_target()
+        audio_target = panel.audio_target()
+        entries = []
+        for clip in clips or []:
+            try:
+                dur_ms = int(round(float(clip.duration) * 1000))
+            except (TypeError, ValueError):
+                continue
+            if dur_ms <= 0:
+                continue
+            if video_target is not None:
+                entries.append(
+                    (
+                        {
+                            "id": panel._unique_clip_id(f"v_{clip.id}"),
+                            "name": clip.name,
+                            "path": str(clip.path),
+                            "duration": dur_ms,
+                            "source_duration_ms": dur_ms,
+                            "format": clip.format,
+                            "in_point_ms": 0,
+                            "out_point_ms": dur_ms,
+                            "speed": 1.0,
+                        },
+                        video_target,
+                    )
+                )
+            if audio_target is not None:
+                entries.append(
+                    (
+                        {
+                            "id": panel._unique_clip_id(f"a_{clip.id}"),
+                            "name": clip.name,
+                            "path": str(clip.path),
+                            "duration": dur_ms,
+                            "source_duration_ms": dur_ms,
+                            "format": clip.format,
+                            "in_point_ms": 0,
+                            "out_point_ms": dur_ms,
+                            "speed": 1.0,
+                        },
+                        audio_target,
+                    )
+                )
+        if not entries:
+            return 0
+        return panel.append_clips_sequentially(entries)
+
+    def _on_add_clips_to_timeline_requested(self, clip_ids) -> None:
+        """Media Bin 'Add to Timeline': append selection in emitted order."""
+        clips = []
+        for clip_id in clip_ids or []:
+            clip = self._project.get_clip(clip_id) if self._project else None
+            if clip is not None:
+                clips.append(clip)
+        if not clips:
+            return
+        added = self._append_project_clips(clips)
+        if added:
+            self.status_bar.showMessage(
+                f"Added {added} clip(s) to timeline", 5000
+            )
 
     def _on_remove_clips_requested(self, clip_ids) -> None:
         """Remove the given bin clips (design D4), optionally everywhere."""
@@ -2394,7 +2490,7 @@ class MainWindow(QMainWindow):
         self._set_import_busy(False)
         self.status_bar.showMessage(f"Error loading media: {message}", 5000)
 
-    def _start_bulk_import(self, paths) -> None:
+    def _start_bulk_import(self, paths, append_to_timeline: bool = False) -> None:
         paths = list(paths or [])
         if not paths:
             return
@@ -2408,6 +2504,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 existing.add(str(clip.path))
         self._import_bin_id = self._media_bin_panel.active_bin_id()
+        self._import_append = bool(append_to_timeline)
         self._set_import_busy(True)
         self.status_bar.showMessage("Importing…", 3000)
         self._import_pool.start(
@@ -2419,31 +2516,39 @@ class MainWindow(QMainWindow):
 
     def _on_bulk_finished(self, records, skipped: int, failed: int) -> None:
         self._set_import_busy(False)
+        append_to_timeline = bool(getattr(self, "_import_append", False))
+        self._import_append = False
         imported = 0
+        created = []
         for rec in records or []:
             self._import_seq += 1
-            self._project.add_clip(
-                MediaClip(
-                    id=f"m{self._import_seq}",
-                    name=rec["name"],
-                    path=Path(rec["path"]),
-                    duration=rec["duration"],
-                    resolution=rec["resolution"],
-                    fps=rec["fps"],
-                    format=rec["format"],
-                    size=rec["size"],
-                    imported_at=datetime.now(),
-                    bin_id=self._import_bin_id,
-                )
+            clip = MediaClip(
+                id=f"m{self._import_seq}",
+                name=rec["name"],
+                path=Path(rec["path"]),
+                duration=rec["duration"],
+                resolution=rec["resolution"],
+                fps=rec["fps"],
+                format=rec["format"],
+                size=rec["size"],
+                imported_at=datetime.now(),
+                bin_id=self._import_bin_id,
             )
+            self._project.add_clip(clip)
+            created.append(clip)
             imported += 1
         if imported:
             self._media_bin_panel.set_clips(self._project.media_clips)
             self.mark_dirty()
-        self.status_bar.showMessage(
-            f"Imported {imported}, skipped {skipped} (already in project), failed {failed}",
-            8000,
+        message = (
+            f"Imported {imported}, skipped {skipped} "
+            f"(already in project), failed {failed}"
         )
+        if append_to_timeline and created:
+            added = self._append_project_clips(created)
+            if added:
+                message += f"; added {added} to timeline"
+        self.status_bar.showMessage(message, 8000)
 
     def _import_single_file(self, path, info=None) -> None:
         """Single-file import (D5): player side-effects + V+A append.
@@ -2538,7 +2643,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # pragma: no cover
             self.status_bar.showMessage(f"Error loading media: {exc}")
 
-    def handle_import_files(self) -> None:
+    def handle_import_files(self, append_to_timeline: bool = False) -> None:
         """Toolbar Import…: multi-file picker (D5 single/bulk split)."""
         paths = show_import_files_dialog(self)
         if not paths:
@@ -2546,7 +2651,11 @@ class MainWindow(QMainWindow):
         if len(paths) == 1:
             self._start_import_single(paths[0])
             return
-        self._start_bulk_import(paths)
+        self._start_bulk_import(paths, append_to_timeline=append_to_timeline)
+
+    def _handle_import_append(self) -> None:
+        """File menu: import the picked files and append them in order."""
+        self.handle_import_files(append_to_timeline=True)
 
     def handle_import_folder(self) -> None:
         """File menu Import Folder…: bin-only folder import (D5)."""

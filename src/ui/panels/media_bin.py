@@ -309,6 +309,7 @@ class MediaBinPanel(BasePanel):
     # Step 4 bulk intent: MainWindow confirms (remove) / generates (proxy).
     remove_clips_requested = Signal(list)
     proxy_clips_requested = Signal(list)
+    add_clips_to_timeline_requested = Signal(list)
     # Step 5 clip intent: rename (display name only) / reveal in Explorer.
     rename_clip_requested = Signal(str, str)
     reveal_clip_requested = Signal(str)
@@ -474,6 +475,13 @@ class MediaBinPanel(BasePanel):
         self._proxy_btn.setEnabled(False)
         actions_row.addWidget(self._remove_btn, 1)
         actions_row.addWidget(self._proxy_btn, 1)
+        self._add_timeline_btn = QPushButton("Add to Timeline")
+        self._add_timeline_btn.setObjectName("media_bin_add_timeline")
+        self._add_timeline_btn.setToolTip(
+            "Append the selected clip(s) to the timeline targets."
+        )
+        self._add_timeline_btn.setEnabled(False)
+        actions_row.addWidget(self._add_timeline_btn, 1)
         main_layout.addLayout(actions_row)
         self._update_bin_counts()
 
@@ -542,6 +550,7 @@ class MediaBinPanel(BasePanel):
         )
         self._remove_btn.clicked.connect(self._on_remove_clicked)
         self._proxy_btn.clicked.connect(self._on_proxy_clicked)
+        self._add_timeline_btn.clicked.connect(self._on_add_timeline_clicked)
 
     def set_clips(self, clips: List[MediaClip]) -> None:
         """Set the master clip list; the view is rebuilt from it."""
@@ -1005,12 +1014,19 @@ class MediaBinPanel(BasePanel):
         enabled = len(self.get_selected_clips()) > 0
         self._remove_btn.setEnabled(enabled)
         self._proxy_btn.setEnabled(enabled)
+        self._add_timeline_btn.setEnabled(enabled)
 
     def _on_remove_clicked(self) -> None:
         """Emit the selected clip ids (row order) for bulk removal."""
         clip_ids = [clip.id for clip in self.get_selected_clips()]
         if clip_ids:
             self.remove_clips_requested.emit(clip_ids)
+
+    def _on_add_timeline_clicked(self) -> None:
+        """Emit the selected clip ids (row order) to append to timeline."""
+        clip_ids = [clip.id for clip in self.get_selected_clips()]
+        if clip_ids:
+            self.add_clips_to_timeline_requested.emit(clip_ids)
 
     def _on_proxy_clicked(self) -> None:
         """Emit the selected clip paths (row order) for proxy generation."""
@@ -1058,6 +1074,11 @@ class MediaBinPanel(BasePanel):
         )
         menu.addSeparator()
         count = len(targets)
+        add_text = (
+            f"Add to Timeline ({count} clips)" if count > 1 else "Add to Timeline"
+        )
+        add_action = menu.addAction(add_text)
+        add_action.triggered.connect(self._on_add_timeline_clicked)
         proxy_text = (
             f"Generate Proxy ({count} clips)" if count > 1 else "Generate Proxy"
         )

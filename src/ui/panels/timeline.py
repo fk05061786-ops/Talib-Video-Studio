@@ -2252,6 +2252,35 @@ class TimelinePanel(BasePanel):
         self._commit("Add clip", before)
         return item
 
+    def append_clips_sequentially(self, entries, label: str = "Add clips to timeline") -> int:
+        """Append ``(clip_data, track_index)`` pairs end-to-end (ONE undo).
+
+        Each track's cursor starts at ``track_end_ms(track)`` and
+        advances by each added clip's duration, so a batch lands
+        sequentially after whatever is already on the track.
+        Returns the number of timeline clips added.
+        """
+        entries = list(entries or [])
+        if not entries:
+            return 0
+        before = self.snapshot()
+        cursors: dict[int, int] = {}
+        added = 0
+        self._batching = True
+        try:
+            for data, track_index in entries:
+                track_index = int(track_index)
+                cursor = cursors.setdefault(track_index, self.track_end_ms(track_index))
+                item = self.add_clip_to_timeline(dict(data), track_index, cursor)
+                if item is not None:
+                    added += 1
+                    cursors[track_index] = cursor + int(data.get("duration", 0) or 0)
+        finally:
+            self._batching = False
+        if added:
+            self._commit(label, before)
+        return added
+
     def apply_item_drag(self, item: VisualClipItem, delta: QPointF) -> None:
         """Preview a live move/trim using the pure edit helpers."""
         drag = item._drag

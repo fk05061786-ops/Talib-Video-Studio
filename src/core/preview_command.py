@@ -86,6 +86,28 @@ def preview_dimensions(resolution: str, mode: str = "full") -> Tuple[int, int]:
     return preview_w, preview_h
 
 
+def auto_preview_mode(resolution: str) -> str:
+    """Default scaled preview mode for a resolution (export stays native).
+
+    >=4K previews at quarter, >=1080p at half, smaller stays full so
+    raw 4K60 RGB24 frames never hit the GUI pipe by default.
+    """
+    try:
+        parts = str(resolution).lower().split("x")
+        if len(parts) != 2:
+            return "full"
+        width, height = int(parts[0]), int(parts[1])
+    except (TypeError, ValueError):
+        return "full"
+    if width <= 0 or height <= 0:
+        return "full"
+    if width >= 3840 or width * height >= 3840 * 2160:
+        return "quarter"
+    if width * height >= 1920 * 1080:
+        return "half"
+    return "full"
+
+
 @dataclass(frozen=True)
 class PreviewCommand:
     """A runnable FFmpeg command plus the expected raw-frame geometry."""

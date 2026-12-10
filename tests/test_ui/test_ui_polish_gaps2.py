@@ -150,12 +150,14 @@ class TestUIPolishGaps2(unittest.TestCase):
             real_engine = window._preview_engine
             window._preview_engine = _FakeEngine()
             try:
-                window._video_player.preview_mode_combo.setCurrentText("Half")
-                self.app.processEvents()
-                self.assertEqual(calls, ["half"])
+                # Combo starts at Half (auto mode for the default
+                # 1920x1080 project), so move away first.
                 window._video_player.preview_mode_combo.setCurrentText("Quarter")
                 self.app.processEvents()
-                self.assertEqual(calls, ["half", "quarter"])
+                self.assertEqual(calls, ["quarter"])
+                window._video_player.preview_mode_combo.setCurrentText("Half")
+                self.app.processEvents()
+                self.assertEqual(calls, ["quarter", "half"])
             finally:
                 window._preview_engine = real_engine
         finally:
