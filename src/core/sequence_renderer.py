@@ -84,16 +84,19 @@ def normalize_clips(
     track_types: Optional[Dict[int, str]] = None,
     ffprobe_bin: str = "ffprobe",
     solo_tracks: Sequence[int] = (),
+    hidden_tracks: Sequence[int] = (),
 ) -> Tuple[List[SequenceClip], List[str]]:
     """Validate timeline clips; return usable clips and warning messages.
 
     Solo: when ``solo_tracks`` is non-empty, audio-track clips on tracks
     outside the solo set are skipped (only soloed audio tracks sound;
-    video tracks are unaffected). Muted tracks are always skipped.
+    video tracks are unaffected). Muted and hidden tracks are always
+    skipped (a hidden track contributes neither picture nor sound).
     """
     defaults = defaults or {}
     track_types = track_types or {}
     muted = set(int(index) for index in muted_tracks)
+    hidden = set(int(index) for index in hidden_tracks)
     solo = set(int(index) for index in solo_tracks)
     fade_map: Dict[str, Tuple[int, int]] = transition_fade_map(transitions)
     xfade_map: Dict[str, Tuple[str, int]] = {}
@@ -120,6 +123,9 @@ def normalize_clips(
         track = int(_num(data.get("track_index", 0), 0))
         if track in muted:
             warnings.append(f"Skipped clip '{clip_id}': track {track} is muted")
+            continue
+        if track in hidden:
+            warnings.append(f"Skipped clip '{clip_id}': track {track} is hidden")
             continue
         if (
             solo
@@ -156,16 +162,16 @@ def normalize_clips(
             duration_ms = int(expected)
         start_ms = max(0, int(_num(data.get("start", data.get("start_ms", 0)), 0)))
         fade_in, fade_out = fade_map.get(clip_id, (0, 0))
-        fade_out = min(fade_out, duration_ms // 2)
-        fade_in = min(fade_in, duration_ms // 2)
-        # Audio keeps its own fades: clip-level fades plus the transition
-        # crossfade, so a transition no longer doubles the overlapping level.
-        audio_fade_in = min(
-            max(fade_in, int(_num(data.get("fade_in_ms", 0), 0))), duration_ms // 2
-        )
-        audio_fade_out = min(
-            max(fade_out, int(_num(data.get("fade_out_ms", 0), 0))), duration_ms // 2
-        )
+        # Video fades honor BOTH the transition crossfade and the clip-level
+        # Fade In/Fade Out (Effect Controls), clamped to half the clip.
+        clip_fade_in = max(0, int(_num(data.get("fade_in_ms", 0), 0)))
+        clip_fade_out = max(0, int(_num(data.get("fade_out_ms", 0), 0)))
+        fade_out = min(max(fade_out, clip_fade_out), duration_ms // 2)
+        fade_in = min(max(fade_in, clip_fade_in), duration_ms // 2)
+        # Audio fades use the same merged values: clip-level fades plus the
+        # transition crossfade, so a transition no longer doubles the level.
+        audio_fade_in = fade_in
+        audio_fade_out = fade_out
         xfade_to, xfade_ms = xfade_map.get(clip_id, (None, 0))
         # Per-clip title precedence (C2): an explicit clip text_style
         # wins, then the clip's text_overlay title, then the global
@@ -682,6 +688,7 @@ class SequenceRenderer:
         solo_tracks: Sequence[int] = (),
         range_in_ms: Optional[int] = None,
         range_out_ms: Optional[int] = None,
+        hidden_tracks: Sequence[int] = (),
     ) -> Tuple[Optional[List[str]], float, List[str]]:
         """Return ``(command, duration, warnings)`` or an error via warnings."""
         usable, warnings = normalize_clips(
@@ -692,6 +699,7 @@ class SequenceRenderer:
             track_types=track_types,
             ffprobe_bin=self.ffprobe_bin,
             solo_tracks=solo_tracks,
+            hidden_tracks=hidden_tracks,
         )
         if not usable:
             return None, 0.0, warnings or ["No valid timeline clips to render"]
@@ -763,12 +771,14 @@ class SequenceRenderer:
         solo_tracks: Sequence[int] = (),
         range_in_ms: Optional[int] = None,
         range_out_ms: Optional[int] = None,
+        hidden_tracks: Sequence[int] = (),
     ) -> Tuple[bool, str]:
         """Render the timeline; return ``(success, message)``."""
         command, duration, warnings = self.prepare(
             clips, output, fps, resolution, transitions, muted_tracks,
             defaults, track_types, options, solo_tracks=solo_tracks,
             range_in_ms=range_in_ms, range_out_ms=range_out_ms,
+            hidden_tracks=hidden_tracks,
         )
         if command is None:
             return False, " ".join(warnings)

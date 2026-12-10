@@ -2833,3 +2833,125 @@ Files touched: `src/ui/panels/workspace.py`,
 Project Panel Steps 1-6 (a4b231d), Phase 1 (940ff06), Phase 2
 (3f6b405) and Phase 3 (2300a22) behaviour preserved. This completes
 the Premiere Pro UI plan (Phases 1-4); no further phase follows.
+
+## Post-Phase-4 Gap Fixes — FFmpeg Source Monitor, hidden-track exclusion, video fades — DONE
+
+Three gaps left by Phases 1-4, fixed in one commit on top of
+`067bc27` (push nahi kiya). This section supersedes the Phase 4
+UNVERIFIED note "fade spins feed audio fades, video fade is
+transition-driven" above.
+
+### 1. FFmpeg-backed Source Monitor preview
+
+- `src/ui/panels/monitor.py`: new `_FFmpegSourcePlayer` adapter with
+  the same QMediaPlayer-shaped surface the panel calls, backed by
+  the existing `PreviewEngine` (`src/ui/preview_engine.py`) and a
+  `FrameDisplayWidget` (was `QVideoWidget` — bundled FFmpeg-only
+  builds have no codec packs for it). One-clip state via
+  `MonitorPanel._source_preview_state()`, `frame_from_ms` seeks,
+  shuttle through `engine.set_shuttle_rate`, reverse through
+  position stepping, clean `shutdown()` in `closeEvent`.
+- `src/ui/main_window.py`: resolved ffmpeg/ffprobe bins are pushed
+  to the monitor panel (`set_ffmpeg_bins`) in both bin-resolution
+  paths. Program Monitor keeps its `QMediaPlayer` side.
+- Test: `TestSourceMonitorFFmpeg` in
+  `tests/test_ui/test_premiere_gaps.py` — real lavfi `testsrc` clip
+  through `MonitorPanel(mode='source')`: engine created, bins set,
+  duration > 2500 ms, frame decoded, seek 1500 ms, frame step,
+  in/out (500, 2000), `shuttle_step(1) == 1.0`, pause == 0.0.
+
+### 2. Track Eye (hidden) excluded from preview and export
+
+- `src/core/preview_timeline.py`: `normalize_preview_clips` skips
+  hidden tracks (warning `track is hidden`, mirroring muted);
+  `timeline_revision()` now includes `hidden_tracks` (hidden state
+  is render-relevant).
+- `src/core/sequence_renderer.py`: `normalize_clips` / `prepare` /
+  `render` accept `hidden_tracks` and skip those clips.
+- Plumbing: `src/ui/panels/export_panel.py` passes
+  `sequence.get('hidden_tracks')`; `src/utils/ffmpeg.py`
+  `SequenceRenderWorker` forwards it to the renderer.
+- `tests/test_core/test_preview_command.py` /
+  `test_preview_timeline.py` hidden-track tests updated to the
+  exclusion semantics (red renders, green absent; preview revision
+  and cache key differ visible-vs-hidden). Phase 3's state-
+  preservation fix is unchanged — hidden state now also *acts*.
+
+### 3. Effect Controls video Fade In/Out
+
+- `src/core/sequence_renderer.py`: clip-level `fade_in_ms` /
+  `fade_out_ms` (the keys the Phase 4 Effect Controls Fades spins
+  write) now merge with the transition crossfade for the **video**
+  `fade_in`/`fade_out` filters as well as audio (`afade`), each
+  clamped to half the clip duration.
+- `src/core/preview_command.py`: `build_composed_preview_command`
+  takes `max(transition fade, clip fade)`, same clamp, so preview
+  and export agree.
+- `tests/test_ui/test_premiere_gaps.py::TestHiddenAndVideoFadesCore`:
+  clip fades 1000/500 ms render as `fade=t=in:st=0.000:d=1.000` and
+  `fade=t=out:st=2.500:d=0.500` with `afade` present; hidden-track
+  input omitted from the real sequence command; preview command
+  excludes hidden and carries `fade=t=in` d=1.000.
+
+### Tests
+
+- Targeted (gaps + preview_command + preview_timeline +
+  sequence_renderer): **88 passed**.
+- `test_premiere_gaps.py` alone: **5 passed** including the real
+  FFmpeg Source Monitor test (not skipped).
+- Full suite (`pytest -q`): **799 passed, 16 skipped, 8 warnings,
+  EXIT 0** — exactly the 794 Phase 4 baseline + 5 new tests, zero
+  regressions. The 8 warnings are pre-existing (7 ffprobe
+  RuntimeWarnings on fake test files + 1 QMouseEvent
+  DeprecationWarning).
+- QSS: explicit re-run of the 7 stylesheet-warning tests across
+  Phase 1/2/3/4 + media-bin panel files: **7 passed**, zero
+  `Could not parse stylesheet` warnings (also covered inside the
+  full suite).
+
+### Real-EXE check (scratch only, originals untouched)
+
+The bundled `dist` EXE (built 19:20:24 from this working tree,
+src mtimes 19:12-19:13, so no rebuild needed) was driven in
+`C:\Users\asus\MasterWorkspace\scratch\talib_gaps_recheck` with a
+crafted project: red.mp4 on V1 (`fade_in_ms=fade_out_ms=1000`,
+3 s, with tone audio), green.mp4 on V2, `hidden_tracks=[0]`.
+
+- Opened project in the EXE (title "Gaps Recheck", Timeline: 3
+  clips); bin double-click loaded red.mp4 into the monitor
+  (`File: red.mp4`, solid red frame, audio meters live) —
+  screenshots `r02_opened_program.png` / `r03_source_red.png`.
+  (First driver attempt lost `Ctrl+O` to the foreground OpenCode
+  window; fixed by minimizing all other windows and using the
+  Open Project toolbar button — second run clean, exit rc 0.)
+- GUI export (`exported_recheck.mp4`, 85574 B, h264+aac 3.0 s via
+  bundled ffprobe) frame means via bundled ffmpeg + PIL:
+  **t=0.1s RGB (23, 0, 0)**, **t=1.5s RGB (253, 0, 0)**,
+  **t=2.9s RGB (25, 0, 0)** — i.e. ~10% brightness at both fade
+  edges, full red mid-clip, and green channel exactly 0
+  throughout (hidden V2 excluded from export). Screenshots
+  `r05_export_ws.png` `r08_export_done.png`; the earlier
+  `talib_gaps` attempt was inconclusive (its saved `.tvs` had no
+  fade keys / empty `hidden_tracks` and identical export frames),
+  which is why this recheck was run.
+
+### UNVERIFIED (honest)
+
+- Effect Controls fade dials / Eye button were not re-driven by
+  mouse in this recheck — the crafted `.tvs` carries the same
+  `fade_in_ms`/`fade_out_ms`/`hidden_tracks` keys those controls
+  write (Phase 4 tests cover the EC wiring; the recheck proves
+  the loader -> renderer/preview consumption end-to-end in the
+  EXE).
+- Source Monitor audio is not ear-checked (the preview engine
+  path here is the video frame path the unit test asserts);
+  reverse shuttle remains frame-stepping (audio off), as in
+  Phase 3.
+
+Files touched: `src/ui/panels/monitor.py`, `src/ui/main_window.py`,
+`src/core/preview_timeline.py`, `src/core/sequence_renderer.py`,
+`src/core/preview_command.py`, `src/ui/panels/export_panel.py`,
+`src/utils/ffmpeg.py`, `tests/test_core/test_preview_command.py`,
+`tests/test_core/test_preview_timeline.py`,
+`tests/test_ui/test_premiere_gaps.py` (new), `WINDOWS_PROGRESS.md`,
+`FINAL_REPORT.md`.

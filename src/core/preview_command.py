@@ -342,8 +342,22 @@ def build_composed_preview_command(
     clip_fades: Dict[str, Tuple[int, int, int]] = {}
     for clip in video:
         clip_id = clip["id"]
-        fi = min(int(fade_in.get(clip_id, 0)), clip["duration_ms"] // 2)
-        fo = min(int(fade_out.get(clip_id, 0)), clip["duration_ms"] // 2)
+        # Video fades honor BOTH transition crossfades and the clip-level
+        # Fade In/Fade Out (Effect Controls), clamped to half the clip.
+        fi = min(
+            max(
+                int(fade_in.get(clip_id, 0)),
+                int(clip.get("fade_in_ms", 0) or 0),
+            ),
+            clip["duration_ms"] // 2,
+        )
+        fo = min(
+            max(
+                int(fade_out.get(clip_id, 0)),
+                int(clip.get("fade_out_ms", 0) or 0),
+            ),
+            clip["duration_ms"] // 2,
+        )
         if fo and source_to_target.get(clip_id) in video_ids:
             fo = 0
         clip_start_rel = clip["start_ms"] - base_ms

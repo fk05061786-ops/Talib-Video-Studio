@@ -679,6 +679,7 @@ class SequenceRenderWorker(QThread):
         solo_tracks: Optional[List[int]] = None,
         range_in_ms: Optional[int] = None,
         range_out_ms: Optional[int] = None,
+        hidden_tracks: Optional[List[int]] = None,
     ) -> None:
         super().__init__(parent)
         self.renderer = renderer
@@ -688,6 +689,7 @@ class SequenceRenderWorker(QThread):
         self.resolution = resolution
         self.transitions = transitions or []
         self.muted_tracks = muted_tracks or []
+        self.hidden_tracks = hidden_tracks or []
         self.solo_tracks = solo_tracks or []
         self.defaults = defaults or {}
         self.track_types = track_types or {}
@@ -714,6 +716,7 @@ class SequenceRenderWorker(QThread):
                 resolution=self.resolution,
                 transitions=self.transitions,
                 muted_tracks=self.muted_tracks,
+                hidden_tracks=self.hidden_tracks,
                 solo_tracks=self.solo_tracks,
                 defaults=self.defaults,
                 track_types=self.track_types,

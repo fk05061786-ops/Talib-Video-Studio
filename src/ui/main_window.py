@@ -803,6 +803,11 @@ class MainWindow(QMainWindow):
                 ffmpeg_bin,
                 self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
             )
+            if self._monitor_panel is not None:
+                self._monitor_panel.set_ffmpeg_bins(
+                    ffmpeg_bin,
+                    self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+                )
             if self._timeline_panel is not None:
                 self._timeline_panel.set_asset_bins(
                     ffmpeg_bin,
@@ -845,6 +850,10 @@ class MainWindow(QMainWindow):
             str(self._project.settings.get("resolution", "1920x1080")),
         )
         self._preview_engine.set_bins(
+            self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg",
+            self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
+        )
+        self._monitor_panel.set_ffmpeg_bins(
             self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg",
             self._ffmpeg_manager.resolve("ffprobe") or "ffprobe",
         )

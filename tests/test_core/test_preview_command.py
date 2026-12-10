@@ -439,7 +439,7 @@ class TestComposedPreview(unittest.TestCase):
         frame = self.decode_command(command, 1)[0]
         self.assertEqual(set(frame), {0})
 
-    def test_hidden_track_keeps_rendering_per_project_semantics(self):
+    def test_hidden_track_excluded_from_preview_rendering(self):
         clips = [
             self.clip("base", "red", 0, 1),
             self.clip("hidden", "green", 0, 0),
@@ -449,7 +449,10 @@ class TestComposedPreview(unittest.TestCase):
             state, 5, 10, "64x48", "full", frame_limit=1
         )
         frame = self.decode_command(command, 1)[0]
-        self.assertGreater(frame[1], 80)
+        # Only the visible red base clip renders; the hidden green track
+        # contributes nothing (previously this asserted the opposite).
+        self.assertGreater(frame[0], 80)
+        self.assertLess(max(frame[1::3]), 80)
 
     def test_transition_does_not_break_preview(self):
         clips = [

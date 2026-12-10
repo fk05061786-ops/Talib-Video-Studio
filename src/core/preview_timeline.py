@@ -195,6 +195,9 @@ def normalize_preview_clips(
         if track in muted:
             warnings.append(f"Skipped clip '{clip_id}': track {track} is muted")
             continue
+        if track in hidden:
+            warnings.append(f"Skipped clip '{clip_id}': track {track} is hidden")
+            continue
         if (
             solo
             and track not in solo
@@ -477,9 +480,10 @@ def timeline_revision(
 ) -> str:
     """Return a stable hash of render-relevant timeline state.
 
-    Hidden-track state is deliberately excluded: in this project hidden tracks
-    only dim timeline items and never affect rendered frames. Effects, spatial
-    offsets and track-type classification do affect rendering and are included.
+    Hidden tracks are excluded from rendering (their clips are skipped by
+    :func:`normalize_preview_clips`), so hidden-track state is render-relevant
+    and included here. Effects, spatial offsets and track-type classification
+    also affect rendering and are included.
     """
     clips = [
         {
@@ -533,6 +537,7 @@ def timeline_revision(
             key=lambda item: (item["from_id"], item["to_id"], item["track_index"]),
         ),
         "muted_tracks": sorted(_track_set(getattr(state, "muted_tracks", ()))),
+        "hidden_tracks": sorted(_track_set(getattr(state, "hidden_tracks", ()))),
         "solo_tracks": sorted(_track_set(getattr(state, "solo_tracks", ()))),
         "track_types": effective_types,
         "defaults": {

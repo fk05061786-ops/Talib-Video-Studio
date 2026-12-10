@@ -745,6 +745,7 @@ class ExportPanel(BasePanel):
                     resolution=resolution,
                     transitions=sequence.get("transitions"),
                     muted_tracks=sequence.get("muted_tracks"),
+                    hidden_tracks=sequence.get("hidden_tracks"),
                     solo_tracks=sequence.get("solo_tracks"),
                     track_types=sequence.get("track_types"),
                     defaults=export_kwargs(settings),

@@ -24,7 +24,9 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 
 from src.ui.panels.base_panel import BasePanel
+from src.ui.preview_engine import FrameDisplayWidget, PreviewEngine
 from src.core.media import get_media_info
+from src.core.timeline_ops import frame_from_ms
 from src.core.timecode import (
     format_timecode,
     parse_timecode,
@@ -33,6 +35,109 @@ from src.core.timecode import (
 )
 
 NO_TIMECODE = "--:--:--:--"
+
+
+class _FFmpegSourcePlayer:
+    """QMediaPlayer-shaped adapter backed by the FFmpeg preview engine.
+
+    Windows Media Foundation backends repeatedly failed to load/decode
+    files in the frozen EXE (black Source Monitor, position stuck at 0),
+    so the Source Monitor decodes through the same FFmpeg preview engine
+    as the Program Monitor, fed a one-clip timeline state for the loaded
+    file. Forward shuttle rates step frames through the engine; reverse
+    shuttle is handled by ``MonitorPanel``'s timer stepping via
+    ``setPosition`` (genuine stepping, audio off).
+    """
+
+    def __init__(self, panel: "MonitorPanel") -> None:
+        self._panel = panel
+        self._path = ""
+        self._duration_ms = 0
+        self._position_ms = 0
+        self._rate = 1.0
+        self.engine = PreviewEngine(
+            cache_bytes=64 * 1024 * 1024, parent=panel
+        )
+        self.engine.set_state_provider(panel._source_preview_state)
+        self.engine.frame_ready.connect(panel._source_video.set_frame)
+        self.engine.position_changed.connect(self._on_engine_position)
+        self.engine.playing_changed.connect(self._on_engine_playing)
+
+    def _on_engine_position(self, position_ms: int) -> None:
+        self._position_ms = int(position_ms)
+        self._panel._on_player_position(self, self._position_ms)
+
+    def _on_engine_playing(self, playing: bool) -> None:
+        self._panel._on_player_state(
+            self,
+            QMediaPlayer.PlayingState if playing else QMediaPlayer.PausedState,
+        )
+
+    def setSource(self, source) -> None:  # noqa: N802 - QMediaPlayer-shaped API
+        path = source.toLocalFile() if hasattr(source, "toLocalFile") else str(source or "")
+        self._path = str(path or "")
+        info = get_media_info(self._path) if self._path else {}
+        try:
+            seconds = float(info.get("duration", 0) or 0)
+        except (TypeError, ValueError):
+            seconds = 0.0
+        self._duration_ms = int(seconds * 1000) if seconds > 0 else 0
+        self._position_ms = 0
+        self._rate = 1.0
+        self.engine.seek(0)
+
+    def position(self) -> int:
+        return int(self._position_ms)
+
+    def duration(self) -> int:
+        return int(self._duration_ms)
+
+    def setPosition(self, position_ms: int) -> None:  # noqa: N802
+        try:
+            position = int(position_ms)
+        except (TypeError, ValueError):
+            return
+        position = max(0, position)
+        if self._duration_ms > 0:
+            position = min(position, self._duration_ms)
+        self._position_ms = position
+        fps = float(getattr(self._panel, "_fps", 30.0) or 30.0)
+        self.engine.seek(frame_from_ms(position, fps))
+
+    def play(self) -> None:
+        if self._rate > 1.0:
+            self.engine.set_shuttle_rate(float(self._rate))
+        else:
+            self.engine.play()
+
+    def pause(self) -> None:
+        self.engine.pause()
+
+    def stop(self) -> None:
+        self._rate = 1.0
+        self._position_ms = 0
+        self.engine.stop()
+
+    def setPlaybackRate(self, rate: float) -> None:  # noqa: N802
+        try:
+            value = float(rate)
+        except (TypeError, ValueError):
+            value = 1.0
+        self._rate = value
+        if value > 1.0:
+            self.engine.set_shuttle_rate(value)
+        elif self.engine.get_shuttle_rate() > 1.0:
+            self.engine.set_shuttle_rate(0.0)
+
+    def playbackState(self):
+        return (
+            QMediaPlayer.PlayingState
+            if self.engine.is_playing
+            else QMediaPlayer.PausedState
+        )
+
+    def shutdown(self) -> None:
+        self.engine.shutdown()
 
 
 class MonitorPanel(BasePanel):
@@ -55,7 +160,7 @@ class MonitorPanel(BasePanel):
         mode: Optional[str] = None,
     ):
         self._locked_mode = mode if mode in ("source", "program") else None
-        self._source_player: Optional[QMediaPlayer] = None
+        self._source_player: Optional[object] = None
         self._program_player: Optional[QMediaPlayer] = None
         self._video_widget: Optional[QVideoWidget] = None
         self._is_scrubbing = False
@@ -122,7 +227,7 @@ class MonitorPanel(BasePanel):
         self._source_label.setAlignment(Qt.AlignCenter)
         self._source_label.setObjectName("monitor-label")
         source_layout.addWidget(self._source_label)
-        self._source_video = QVideoWidget()
+        self._source_video = FrameDisplayWidget()
         self._source_video.setMinimumHeight(160)
         source_layout.addWidget(self._source_video, 1)
         self._source_overlay = self._make_overlay(self._source_video, "SOURCE")
@@ -244,7 +349,7 @@ class MonitorPanel(BasePanel):
         main_layout.addWidget(controls_frame)
 
     @staticmethod
-    def _make_overlay(video_widget: QVideoWidget, title: str) -> QLabel:
+    def _make_overlay(video_widget: QWidget, title: str) -> QLabel:
         """Create a timecode overlay as a child of a video widget."""
         overlay = QLabel(video_widget)
         overlay.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -270,34 +375,78 @@ class MonitorPanel(BasePanel):
     # ------------------------------------------------------------------
 
     def connect_signals(self) -> None:
-        """Create players and wire playback/scrub signals for both monitors."""
-        self._source_player = QMediaPlayer()
-        self._source_audio = QAudioOutput()
-        self._source_player.setAudioOutput(self._source_audio)
-        self._source_player.setVideoOutput(self._source_video)
+        """Create players and wire playback/scrub signals for both monitors.
+
+        The Source Monitor is backed by the FFmpeg preview engine (see
+        :class:`_FFmpegSourcePlayer`); the Program side of this panel
+        keeps ``QMediaPlayer`` (the app's Program Monitor is
+        ``VideoPlayerWidget`` with its own preview engine).
+        """
+        self._source_player = _FFmpegSourcePlayer(self)
 
         self._program_player = QMediaPlayer()
         self._program_audio = QAudioOutput()
         self._program_player.setAudioOutput(self._program_audio)
         self._program_player.setVideoOutput(self._program_video)
 
-        for player in (self._source_player, self._program_player):
-            player.positionChanged.connect(
-                lambda pos, p=player: self._on_player_position(p, pos)
+        player = self._program_player
+        player.positionChanged.connect(
+            lambda pos, p=player: self._on_player_position(p, pos)
+        )
+        player.durationChanged.connect(
+            lambda dur, p=player: self._on_player_duration(p, dur)
+        )
+        if hasattr(player, "playbackStateChanged"):
+            player.playbackStateChanged.connect(
+                lambda state, p=player: self._on_player_state(p, state)
             )
-            player.durationChanged.connect(
-                lambda dur, p=player: self._on_player_duration(p, dur)
+        elif hasattr(player, "stateChanged"):
+            player.stateChanged.connect(
+                lambda state, p=player: self._on_player_state(p, state)
             )
-            if hasattr(player, "playbackStateChanged"):
-                player.playbackStateChanged.connect(
-                    lambda state, p=player: self._on_player_state(p, state)
-                )
-            elif hasattr(player, "stateChanged"):
-                player.stateChanged.connect(
-                    lambda state, p=player: self._on_player_state(p, state)
-                )
         if self._locked_mode:
             self.set_active_monitor(self._locked_mode)
+
+    def set_ffmpeg_bins(self, ffmpeg_bin: str, ffprobe_bin: str) -> None:
+        """Point the Source Monitor's preview engine at the FFmpeg bins."""
+        engine = getattr(self._source_player, "engine", None)
+        if engine is not None:
+            engine.set_bins(ffmpeg_bin, ffprobe_bin)
+
+    def _source_preview_state(self):
+        """One-clip timeline state for the loaded source file (or None)."""
+        player = getattr(self, "_source_player", None)
+        path = str(getattr(player, "_path", "") or "")
+        duration_ms = int(getattr(player, "_duration_ms", 0) or 0)
+        if not path or duration_ms <= 0:
+            return None
+        clip = {
+            "id": "source",
+            "name": path.rsplit("\\", 1)[-1].rsplit("/", 1)[-1],
+            "path": path,
+            "start": 0,
+            "duration": duration_ms,
+            "track_index": 0,
+            "in_point_ms": 0,
+            "out_point_ms": duration_ms,
+            "speed": 1.0,
+        }
+        return {
+            "clips": [clip],
+            "track_types": {0: "video"},
+            "fps": self._fps,
+            "resolution": "1920x1080",
+            "defaults": {},
+        }
+
+    def closeEvent(self, event) -> None:
+        shutdown = getattr(getattr(self, "_source_player", None), "shutdown", None)
+        if callable(shutdown):
+            try:
+                shutdown()
+            except Exception:
+                pass
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # Source / Program switching
