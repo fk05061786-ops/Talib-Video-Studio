@@ -3250,3 +3250,112 @@ Files touched: `src/core/preview_command.py`,
 `tests/test_ui/test_media_bin_project_panel.py`,
 `tests/test_ui/test_ui_polish_gaps2.py`,
 `WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.
+
+## Premiere 3-Top Layout + Compact Monitors — DONE
+
+Editing workspace matched to the Premiere Pro reference:
+3 monitors on top (Source | Program | Effect Controls),
+Project/MediaBin + Timeline below. On top of `bf824c6`
+(push nahi kiya); Phases 1-4 / polish / 4K behaviour preserved.
+
+### 1. True 3-top + 2-bottom Editing layout
+
+- `src/ui/main_window.py`: the Effect Controls dock
+  (`properties_dock`) moved from the Left area tabified with
+  Source to its **own Right dock**, tabified with Color +
+  Export (`EC | Color | Export` group). Editing preset now
+  raises `properties_dock` too, so Source (TL), Program
+  (center) and Effect Controls (TR) are all visible
+  simultaneously; Media Bin stays bottom-left, Timeline
+  bottom-right/center. Color/Export presets raise their tab
+  cleanly in the same right group; returning to Editing
+  restores the exact layout.
+- `apply_workspace_preset` re-homes a mis-placed properties
+  dock to Right and re-tabifies under the
+  `_applying_workspace` guard, with the tabify step **after**
+  the visibility loop (Qt reports `[]` for hidden tab members;
+  the old order re-tabified spuriously). Right-column resize
+  targets the first raised right dock.
+- Old saved `.tvs` dock bytes still restore the previous
+  EC-left arrangement on open until the Editing preset is
+  applied once — the preset then re-homes EC to the Right.
+
+### 2. Compact Source Monitor controls
+
+- `src/ui/panels/monitor.py`: the inner `Source Monitor` /
+  `Program Monitor` title labels are hidden (widgets kept —
+  dock tab titles carry the names; a theme test pins the
+  marker string). The oversized blue `Set In` / `Set Out` bar
+  is replaced by compact 36x24 `{` / `}` mark buttons
+  (`monitor-mark-in/out`, tooltips Mark In (I) / Mark Out (O))
+  plus a `×` clear-trim button; all transport buttons are
+  height 24. New **Append** button (`monitor-append-btn`)
+  emits `append_to_timeline_requested`;
+  `MainWindow._on_source_append_requested` matches the source
+  clip in the project by path and appends it to the V/A
+  targets via the existing batch helper (single undo), with a
+  `not in the project Media Bin` status note on no match.
+  Blue scrubber bar (`#monitor-scrubber` accent groove in
+  `theme.qss`, plus matching `#timeline_slider` rules).
+
+### 3. Media Bin icon badges + timeline (verified, mostly existing)
+
+- `src/ui/panels/media_bin.py`: icon-mode items now show a
+  second `HH:MM:SS` duration-badge line under the label
+  (`_duration_badge`); list mode unchanged. Clip list gets
+  objectName `media_bin_list` with a Premiere outline
+  selection rule in QSS (2px `--selected` border).
+- Timeline headers (blue V1/A1 target badges, M/S/L/V) and
+  clip colours (violet-blue video w/ thumbnails, teal/green
+  audio waveforms) were already Premiere-style — screenshot
+  verified, code unchanged.
+
+### Tests
+
+- New `tests/test_ui/test_premiere_layout.py` (6 tests):
+  Editing 3-top areas + separated EC + color/export hidden +
+  media below source; Color preset round-trip restores;
+  compact monitor controls (hidden labels, `{`/`}` buttons,
+  Append signal emit/no-emit); source-append handler lands
+  V+A and no-match status; icon duration badge `00:01:30`;
+  zero QSS parse warnings.
+- Pin updates: phase2 arrangement + phase4 EC-tab +
+  media-bin icon text (tab groups asserted after showing the
+  hidden docks — Qt returns `[]` for hidden tab members).
+- Full suite: **823 passed, 16 skipped, 8 warnings EXIT 0**
+  (817 + 6 new, zero regressions; warnings pre-existing).
+  QSS explicit: 7 passed, zero parse warnings.
+
+### Real-EXE check
+
+- Rebuilt EXE (2149322 B, `bin\` .gitkeep only). Scratch
+  `talib_premiere_layout` (crafted project: red V1 / green V2
+  hidden / red A1), real mouse, exit rc0:
+  - `p02_editing_3top.png`: **Source (TL, compact `{ } Append`
+    + blue scrubber, no inner title) | Program (center, blue
+    scrubber, Half combo) | Effect Controls (own right dock,
+    all groups incl. Fades & Opacity)** on top; Media Bin BL,
+    Timeline BR (V2 green, V1 red solid, A1 green waveform,
+    blue target badges). Editing highlighted.
+  - `p04_ec_fades.png`: V1 clip selected, EC populated
+    (red.mp4, Track 1, 3000 ms) with **Fades & Opacity checked,
+    Fade in 1000 ms** (Fade out spin at the panel edge).
+  - Icon-view GUI click was not verified (badge unit-proven).
+
+### UNVERIFIED (honest)
+
+- Insert/Overwrite buttons are **not** implemented — Append
+  only (no insert-at-playhead API exists).
+- Program Monitor `Fit` is the existing Full/Half/Quarter
+  preview-resolution combo; no separate fit-zoom percentage
+  selector was added.
+- Old `.tvs` files restore their saved dock bytes (EC on the
+  left) until the Editing preset is applied once.
+
+Files touched: `src/ui/main_window.py`,
+`src/ui/panels/monitor.py`, `src/ui/panels/media_bin.py`,
+`src/ui/theme.qss`, `tests/test_ui/test_premiere_layout.py`
+(new), `tests/test_ui/test_premiere_phase2_workspace.py`,
+`tests/test_ui/test_premiere_phase4.py`,
+`tests/test_ui/test_media_bin_project_panel.py`,
+`WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.

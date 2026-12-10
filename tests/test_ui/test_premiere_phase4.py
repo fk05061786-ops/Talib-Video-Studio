@@ -523,11 +523,22 @@ class TestPhase4MainWindow(unittest.TestCase):
         self.app.processEvents()
 
     def test_effect_controls_dock_title_and_tab(self):
+        from PySide6.QtCore import Qt
+
         dock = self.window.findChild(QDockWidget, "properties_dock")
         self.assertIsNotNone(dock)
         self.assertEqual(dock.windowTitle(), "Effect Controls")
+        # Premiere 3-top layout: own right dock, tabified with Color —
+        # no longer tabified with the Source Monitor.
+        self.assertEqual(
+            self.window.dockWidgetArea(dock), Qt.RightDockWidgetArea
+        )
         source = self.window.findChild(QDockWidget, "source_monitor_dock")
-        self.assertIn(dock, self.window.tabifiedDockWidgets(source))
+        self.assertNotIn(dock, self.window.tabifiedDockWidgets(source))
+        color = self.window.findChild(QDockWidget, "color_dock")
+        # Qt reports no tab group for hidden docks; show it first.
+        color.setVisible(True)
+        self.assertIn(color, self.window.tabifiedDockWidgets(dock))
 
     def test_effects_preset_raises_effect_controls(self):
         self.assertTrue(self.window.apply_workspace_preset("effects"))

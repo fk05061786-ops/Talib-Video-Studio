@@ -135,6 +135,14 @@ def _date_key(clip) -> str:
         return ""
 
 
+def _duration_badge(clip) -> str:
+    """Premiere-style icon-view duration badge: ``HH:MM:SS``."""
+    total = int(round(max(0.0, _float_or_0(getattr(clip, "duration", 0)))))
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 def _list_item_text(clip) -> str:
     """One-line List-mode text: ``label • 12.50s • 30fps • 1920x1080 • 4.2 MB``."""
     parts = [
@@ -487,6 +495,7 @@ class MediaBinPanel(BasePanel):
 
         # Clip list (drag mime carries file URLs via _ClipListWidget)
         self._clip_list = _ClipListWidget(self._clip_by_id)
+        self._clip_list.setObjectName("media_bin_list")
         # MultiSelection (not ExtendedSelection): Ctrl+click toggles one item,
         # Shift+click extends a range — same user behaviour — but in this
         # PySide6/Qt Windows build ExtendedSelection never starts an item drag
@@ -628,7 +637,7 @@ class MediaBinPanel(BasePanel):
             by_id = {}
             for clip in self._visible_clips():
                 if icon_mode:
-                    text = _clip_label(clip)
+                    text = f"{_clip_label(clip)}\n{_duration_badge(clip)}"
                 else:
                     text = _list_item_text(clip)
                 try:

@@ -123,9 +123,11 @@ QSlider::groove:horizontal { height: 5px; background: var(--bg-light); border: 1
 QSlider::handle:horizontal { width: 14px; height: 14px; margin: -6px 0; border-radius: 7px; background: var(--accent-blue); border: 1px solid var(--bg-dark); }
 QSlider::groove:vertical { width: 5px; background: var(--bg-light); border: 1px solid var(--border-mid); border-radius: 2px; }
 QSlider::handle:vertical { height: 14px; width: 14px; margin: 0 -6px; border-radius: 7px; background: var(--accent-blue); border: 1px solid var(--bg-dark); }
-QSlider#monitor-scrubber::groove:horizontal { height: 6px; background-color: var(--bg-light); border: 1px solid var(--border-mid); margin: 8px 0; }
+QSlider#monitor-scrubber::groove:horizontal { height: 6px; background-color: var(--accent-blue); border: 1px solid var(--border-mid); margin: 8px 0; }
 QSlider#monitor-scrubber::handle:horizontal { width: 16px; height: 16px; background-color: var(--accent-blue); border: 2px solid var(--bg-mid); margin: -6px 0; border-radius: 8px; }
 QSlider#monitor-scrubber::handle:horizontal:hover { background-color: var(--accent-blue); }
+QSlider#timeline_slider::groove:horizontal { height: 6px; background-color: var(--accent-blue); border: 1px solid var(--border-mid); margin: 8px 0; }
+QSlider#timeline_slider::handle:horizontal { width: 16px; height: 16px; background-color: var(--accent-blue); border: 2px solid var(--bg-mid); margin: -6px 0; border-radius: 8px; }
 
 QProgressBar { background: var(--bg-mid); border: 1px solid var(--border-mid); border-radius: 3px; text-align: center; height: 18px; }
 QProgressBar::chunk { background-color: var(--selected); }
@@ -139,6 +141,7 @@ QListWidget, QTreeWidget, QTableWidget {
 }
 QListWidget::item, QTreeWidget::item { padding: 4px; }
 QListWidget::item:selected, QTreeWidget::item:selected { background-color: var(--selected); }
+QListWidget#media_bin_list::item:selected { background-color: var(--bg-mid); border: 2px solid var(--selected); color: var(--text-primary); }
 
 QGraphicsView { background-color: var(--bg-dark); border: 1px solid var(--border-dark); }
 QScrollArea { background-color: var(--bg-dark); border: none; }

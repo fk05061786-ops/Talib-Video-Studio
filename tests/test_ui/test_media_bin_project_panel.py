@@ -262,8 +262,11 @@ class TestMediaBinProjectPanel(unittest.TestCase):
 
         self.assertEqual(self.panel._clip_list.viewMode(), QListView.IconMode)
         self.assertTrue(self.panel._icon_size_slider.isEnabled())
-        # Icon-mode item text is the label only.
-        self.assertEqual(self.panel._clip_list.item(0).text(), "beach.mp4")
+        # Icon-mode item text is the label plus a duration badge line.
+        lines = self.panel._clip_list.item(0).text().splitlines()
+        self.assertEqual(lines[0], "beach.mp4")
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertRegex(lines[1], r"^\d{2}:\d{2}:\d{2}$")
 
         self.panel._icon_size_slider.setValue(160)
         self.app.processEvents()

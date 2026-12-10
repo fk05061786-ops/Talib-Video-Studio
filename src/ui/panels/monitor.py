@@ -149,6 +149,7 @@ class MonitorPanel(BasePanel):
     and ``monitor_switched`` when Source/Program is switched.
     """
 
+    append_to_timeline_requested = Signal(str)
     in_point_set = Signal(int)
     out_point_set = Signal(int)
     playhead_position = Signal(int)
@@ -227,6 +228,10 @@ class MonitorPanel(BasePanel):
         self._source_label = QLabel("Source Monitor")
         self._source_label.setAlignment(Qt.AlignCenter)
         self._source_label.setObjectName("monitor-label")
+        # Compact Premiere-style monitor: the dock tab already titles
+        # this panel "Source Monitor", so the inner label is redundant
+        # chrome over the video. Hidden (kept for existing references).
+        self._source_label.setVisible(False)
         source_layout.addWidget(self._source_label)
         self._source_video = FrameDisplayWidget()
         self._source_video.setMinimumHeight(160)
@@ -243,6 +248,7 @@ class MonitorPanel(BasePanel):
         self._program_label = QLabel("Program Monitor")
         self._program_label.setAlignment(Qt.AlignCenter)
         self._program_label.setObjectName("monitor-label")
+        self._program_label.setVisible(False)
         program_layout.addWidget(self._program_label)
         self._program_video = QVideoWidget()
         self._program_video.setMinimumHeight(160)
@@ -295,19 +301,28 @@ class MonitorPanel(BasePanel):
         self._scrubber.setObjectName("monitor-scrubber")
         controls_layout.addWidget(self._scrubber)
 
-        # Trim controls
+        # Trim controls — compact Premiere-style mark buttons instead
+        # of the oversized primary-action "Set In/Set Out" bar.
         trim_layout = QHBoxLayout()
-        self._set_in_btn = QPushButton("Set In")
-        self._set_in_btn.setObjectName("primary-action")
+        self._set_in_btn = QPushButton("{")
+        self._set_in_btn.setObjectName("monitor-mark-in")
+        self._set_in_btn.setToolTip("Mark In (I)")
+        self._set_in_btn.setFixedSize(36, 24)
         self._set_in_btn.clicked.connect(self._set_in_point)
-        self._set_out_btn = QPushButton("Set Out")
-        self._set_out_btn.setObjectName("primary-action")
+        self._set_out_btn = QPushButton("}")
+        self._set_out_btn.setObjectName("monitor-mark-out")
+        self._set_out_btn.setToolTip("Mark Out (O)")
+        self._set_out_btn.setFixedSize(36, 24)
         self._set_out_btn.clicked.connect(self._set_out_point)
-        self._clear_trim_btn = QPushButton("Clear Trim")
+        self._clear_trim_btn = QPushButton("×")
+        self._clear_trim_btn.setObjectName("monitor-clear-trim")
+        self._clear_trim_btn.setToolTip("Clear In/Out")
+        self._clear_trim_btn.setFixedSize(36, 24)
         self._clear_trim_btn.clicked.connect(self._clear_trim)
         trim_layout.addWidget(self._set_in_btn)
         trim_layout.addWidget(self._set_out_btn)
         trim_layout.addWidget(self._clear_trim_btn)
+        trim_layout.addStretch(1)
         controls_layout.addLayout(trim_layout)
 
         # Playback + frame stepping controls
@@ -328,6 +343,9 @@ class MonitorPanel(BasePanel):
         self._goto_end_btn = QPushButton("▶|")
         self._goto_end_btn.setObjectName("goto_end_btn")
         self._goto_end_btn.clicked.connect(self.goto_end)
+        self._append_btn = QPushButton("Append")
+        self._append_btn.setObjectName("monitor-append-btn")
+        self._append_btn.clicked.connect(self._on_append_clicked)
         for button, tip in (
             (self._goto_start_btn, "Go to start (Home)"),
             (self._step_back_btn, "Step one frame backward"),
@@ -336,8 +354,10 @@ class MonitorPanel(BasePanel):
             (self._stop_btn, "Stop"),
             (self._step_fwd_btn, "Step one frame forward"),
             (self._goto_end_btn, "Go to end (End)"),
+            (self._append_btn, "Append source clip to timeline targets"),
         ):
             button.setToolTip(tip)
+            button.setFixedHeight(24)
         play_layout.addWidget(self._goto_start_btn)
         play_layout.addWidget(self._step_back_btn)
         play_layout.addWidget(self._play_btn)
@@ -345,6 +365,7 @@ class MonitorPanel(BasePanel):
         play_layout.addWidget(self._stop_btn)
         play_layout.addWidget(self._step_fwd_btn)
         play_layout.addWidget(self._goto_end_btn)
+        play_layout.addWidget(self._append_btn)
         controls_layout.addLayout(play_layout)
 
         main_layout.addWidget(controls_frame)
@@ -917,6 +938,11 @@ class MonitorPanel(BasePanel):
             (self._program_overlay, "PROGRAM"),
         ):
             overlay.setText(f"{title}\n{timecode}\nIn {in_tc}  Out {out_tc}")
+
+    def _on_append_clicked(self) -> None:
+        """Ask the owner to append the current source clip (path)."""
+        if self._source_path:
+            self.append_to_timeline_requested.emit(str(self._source_path))
 
     def _set_in_point(self) -> None:
         """Set In point at the current position."""

@@ -279,9 +279,17 @@ class TestPhase2MainWindow(unittest.TestCase):
         self.assertEqual(self.window.dockWidgetArea(source), Qt.LeftDockWidgetArea)
         self.assertEqual(self.window.dockWidgetArea(media), Qt.LeftDockWidgetArea)
         self.assertEqual(self.window.dockWidgetArea(color), Qt.RightDockWidgetArea)
-        # Same-row tab groups only.
-        self.assertIn(properties, self.window.tabifiedDockWidgets(source))
+        # Premiere 3-top layout: Effect Controls has its OWN right dock
+        # (tabified with Color), NOT tabified with the Source Monitor,
+        # so Source | Program | Effect Controls sit side-by-side.
+        self.assertEqual(
+            self.window.dockWidgetArea(properties), Qt.RightDockWidgetArea
+        )
+        self.assertNotIn(properties, self.window.tabifiedDockWidgets(source))
         self.assertIn(effects, self.window.tabifiedDockWidgets(media))
+        # Source and Effect Controls are visible simultaneously.
+        self.assertFalse(source.isHidden())
+        self.assertFalse(properties.isHidden())
         # Top-left quadrant sits above bottom-left quadrant.
         self.assertLess(source.geometry().top(), media.geometry().top())
         self.assertEqual(self.window._active_workspace, "editing")
@@ -293,6 +301,7 @@ class TestPhase2MainWindow(unittest.TestCase):
         export.setVisible(True)
         self.app.processEvents()
         self.assertIn(export, self.window.tabifiedDockWidgets(color))
+        self.assertIn(color, self.window.tabifiedDockWidgets(properties))
 
     def test_switcher_presets_and_exclusive_checks(self):
         color_action = self.window._workspace_actions["color"]

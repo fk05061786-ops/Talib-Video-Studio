@@ -399,10 +399,11 @@ class MainWindow(QMainWindow):
             return widget_dock
 
         self._applying_workspace = True
-        # Phase 2 (Step 2.1 / D1): Premiere 4-quadrant arrangement.
-        # Top-left = Source Monitor (+ Properties tab, temporary home
-        # of Effect Controls until Phase 4); bottom-left = Project /
-        # Media Bin (+ Effects tab); right = Color + Export tab group.
+        # Premiere 3-top + 2-bottom arrangement: top row = Source
+        # Monitor (left) | Program Monitor (center) | Effect Controls
+        # (right, own dock tabified with Color/Export); bottom row =
+        # Project / Media Bin (left, + Effects tab) | Timeline
+        # (center).
         self._monitor_panel = MonitorPanel(self, mode="source")
         self._source_monitor_dock = dock(
             "Source Monitor", "source_monitor_dock", self._monitor_panel,
@@ -419,9 +420,8 @@ class MainWindow(QMainWindow):
         self._properties_panel = EffectControlsPanel(self)
         self._properties_dock = dock(
             "Effect Controls", "properties_dock", self._properties_panel,
-            Qt.LeftDockWidgetArea,
+            Qt.RightDockWidgetArea,
         )
-        self.tabifyDockWidget(self._source_monitor_dock, self._properties_dock)
         self._effects_panel = EffectsPanel(self)
         self._effects_dock = dock(
             "Effects", "effects_dock", self._effects_panel,
@@ -437,16 +437,18 @@ class MainWindow(QMainWindow):
         self._export_dock = dock(
             "Export", "export_dock", self._export_panel, Qt.RightDockWidgetArea,
         )
+        self.tabifyDockWidget(self._properties_dock, self._color_dock)
         self.tabifyDockWidget(self._color_dock, self._export_dock)
         self._source_monitor_dock.raise_()
         self._media_bin_dock.raise_()
+        self._properties_dock.raise_()
         # Editing workspace (default): right Color/Export column stays
         # closed so the Program Monitor gets the full center width and
         # Color Grade is not duplicated (Effect Controls also has it).
 
         if hasattr(self, "resizeDocks"):
             self.resizeDocks(
-                [self._source_monitor_dock, self._color_dock],
+                [self._source_monitor_dock, self._properties_dock],
                 [320, 300],
                 Qt.Horizontal,
             )
@@ -606,7 +608,7 @@ class MainWindow(QMainWindow):
                 "media_bin_dock", "source_monitor_dock", "effects_dock",
                 "properties_dock",
             },
-            "raise": ["source_monitor_dock", "media_bin_dock"],
+            "raise": ["source_monitor_dock", "media_bin_dock", "properties_dock"],
             "splitter_frac": 0.6,
             "meter_expanded": False,
             "dock_sizes": ([320, 300], Qt.Horizontal),
@@ -706,9 +708,24 @@ class MainWindow(QMainWindow):
             return False
         self._applying_workspace = True
         try:
+            # Premiere 3-top layout: Effect Controls lives in its own
+            # right dock, tabified with Color/Export. Re-home it there
+            # when an older saved state left it tabified with the
+            # Source Monitor on the left, so every preset (and the
+            # Editing restore) lands on the same arrangement.
+            props_dock = self._properties_dock
+            if self.dockWidgetArea(props_dock) != Qt.RightDockWidgetArea:
+                self.addDockWidget(Qt.RightDockWidgetArea, props_dock)
             visible = preset["visible"]
             for dock in self._all_docks():
                 dock.setVisible(dock.objectName() in visible)
+            # (After the visible loop: Qt reports [] for hidden tab
+            # members, so membership checks are only meaningful once
+            # this preset's visibility is applied.)
+            if self._color_dock not in self.tabifiedDockWidgets(props_dock):
+                self.tabifyDockWidget(props_dock, self._color_dock)
+            if self._export_dock not in self.tabifiedDockWidgets(self._color_dock):
+                self.tabifyDockWidget(self._color_dock, self._export_dock)
             for dock_name in preset["raise"]:
                 dock = self.findChild(QDockWidget, dock_name)
                 if dock is not None:
@@ -716,8 +733,20 @@ class MainWindow(QMainWindow):
             dock_sizes = preset.get("dock_sizes")
             if dock_sizes:
                 names, orientation = dock_sizes
-                # Horizontal sizes address the left/right columns.
-                columns = [self._source_monitor_dock, self._color_dock]
+                # Horizontal sizes address the left/right columns; the
+                # right column is whichever right-group dock this
+                # preset raises (Effect Controls in Editing, Color in
+                # Color, Export in Export).
+                right_dock = self._color_dock
+                for dock_name in preset.get("raise", []):
+                    if dock_name in (
+                        "properties_dock", "color_dock", "export_dock",
+                    ):
+                        found = self.findChild(QDockWidget, dock_name)
+                        if found is not None:
+                            right_dock = found
+                            break
+                columns = [self._source_monitor_dock, right_dock]
                 self.resizeDocks(columns, list(names), orientation)
             total = self._main_splitter.height()
             if total > 0:
@@ -1039,6 +1068,9 @@ class MainWindow(QMainWindow):
         )
         self._monitor_panel.message_requested.connect(
             lambda message: self.status_bar.showMessage(message, 4000)
+        )
+        self._monitor_panel.append_to_timeline_requested.connect(
+            self._on_source_append_requested
         )
         if self._video_player is not None and hasattr(
             self._video_player, "message_requested"
@@ -1508,6 +1540,25 @@ class MainWindow(QMainWindow):
         if not clips:
             return
         added = self._append_project_clips(clips)
+        if added:
+            self.status_bar.showMessage(
+                f"Added {added} clip(s) to timeline", 5000
+            )
+
+    def _on_source_append_requested(self, path: str) -> None:
+        """Source Monitor Append: append the matching project clip."""
+        target = str(path or "").replace("\\", "/")
+        match = None
+        for clip in getattr(self._project, "media_clips", []) or []:
+            if str(clip.path).replace("\\", "/") == target:
+                match = clip
+                break
+        if match is None:
+            self.status_bar.showMessage(
+                "Source clip is not in the project Media Bin", 5000
+            )
+            return
+        added = self._append_project_clips([match])
         if added:
             self.status_bar.showMessage(
                 f"Added {added} clip(s) to timeline", 5000
