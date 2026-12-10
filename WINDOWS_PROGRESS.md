@@ -3359,3 +3359,82 @@ Files touched: `src/ui/main_window.py`,
 `tests/test_ui/test_premiere_phase4.py`,
 `tests/test_ui/test_media_bin_project_panel.py`,
 `WINDOWS_PROGRESS.md`, `FINAL_REPORT.md`.
+
+## Real-Clip End-to-End Test - Desktop Export (2026-12-10)
+
+Real-EXE check (scratch `talib_real_e2e_test`, drivers
+`drive_phaseA.py` / `drive_phaseB*.py` / `drive_phaseC1.py` /
+`drive_phaseC2a.py` / `drive_phaseC2b.py`, screenshots `shots/`):
+
+- Folder note: no folder literally named "talib video test" exists
+  (searched Desktop, Documents, Downloads, Videos, MasterWorkspace,
+  C:\Users\asus, D:\ and E:\ roots). The real clips used are
+  `C:\Users\asus\TalibTestClips\1.mp4`..`5.mp4` (same set as
+  REAL_TEST_REPORT.md), imported strictly read-only. SHA256 before
+  and after the whole run MATCH for all 5 files; folder listing
+  still exactly 1-5.mp4 (no `*_exported.mp4`, no proxies folder).
+- Import: 5 single imports via the Import Media dialog, async
+  probe - UI responsive in poll screenshots `a04_*` (no freeze).
+  Single imports auto-appended to the timeline (ea99400 behavior),
+  giving 10 sequential V1+A1 clips, total 28.32s.
+- Layout: Editing preset gives the Premiere 3-top layout
+  (Source Monitor | Program Monitor | Effect Controls right dock,
+  Media Bin bottom-left, Timeline bottom-right), screenshot-verified
+  `a01_editing_3top.png` / `a05_imported_3top.png`.
+- Source Monitor: double-click bin clip loads a real frame
+  (wedding scene), `{`/`}` Mark In/Out set the In label, source
+  Play/Pause work. Program Monitor playback works (timecode
+  advancing shot `f10`).
+- Real edits on the timeline (12 clips in the final `.tvs`):
+  S-split at 567ms (`v1` 0-567 + `v1_r1` 567-9600), Razor-tool
+  split at 4567ms (`v1_r1` 567-4567 + `v1_r1_r1` 4567-9600).
+  Add-to-Timeline on already-present bin clips is a no-op (dedupe).
+- Effect Controls fades (took 5 driver iterations; working input
+  mode is triple-click + type digits in the spinboxes - Ctrl+A/Tab
+  fell through to app shortcuts and reset EC via `set_clip` when
+  the spin click missed): final saved values, verified in the
+  `.tvs` JSON - `a1` fade_out 5000ms, `v2` fade_out 5000ms,
+  `v1_r1_r1` fade_in 500ms. EC clip targeting from timeline clicks
+  was inconsistent (last-wins selection); the JSON probe is ground
+  truth. The 5000ms values came from typing "500" appending to the
+  existing "0".
+- Save: `C:\Users\asus\MasterWorkspace\scratch\talib_real_e2e_test\real_edit_test.tvs`
+  (originals folder untouched).
+- Export (GUI Export panel, Custom preset 1920x1080 @30): the
+  dialog default output was the trap path
+  `C:\Users\asus\TalibTestClips\5_exported.mp4` (screenshot
+  `c11_dialog_crop.png`). It was overwritten with
+  `C:\Users\asus\Desktop\Talib_Real_Edit_Test.mp4` before clicking
+  Export (Qt UIA is unavailable in this environment, so the mouse
+  + keyboard fallback was used; success is proven by the file
+  landing on the Desktop and the folder hash check above).
+- Export result (bundled ffprobe/ffmpeg volumedetect):
+  `C:\Users\asus\Desktop\Talib_Real_Edit_Test.mp4` = 44,963,082 B;
+  video h264 1920x1080, avg_frame_rate 30/1; audio aac 48kHz
+  stereo; duration 28.333333s; bitrate 12,695,458;
+  volumedetect mean_volume -12.3 dB, max_volume 0.0 dB (audible,
+  not silent).
+- QSS: zero parse warnings in console output across all 12 EXE
+  launches; no error log was created in the scratch cwd;
+  faulthandler log shows only enablement headers plus the final
+  terminate dump (thread inside the Export Complete modal).
+- Exit codes: Phases A/B/C1/C2a closed clean rc0. The final export
+  run was terminated after the Export Complete modal (OK button
+  automation via UIA failed - same known pattern as the Phase 4
+  row in FINAL_REPORT.md); the process was confirmed gone
+  afterwards (tasklist) and the export file/dialog are proven.
+
+UNVERIFIED / known limits:
+
+- EC targeting from timeline clicks is unreliable (probe JSON is
+  the ground truth); `a1`/`v2` fade_out 5000ms are longer than the
+  intended subtle 500ms - adjustable in the saved `.tvs`.
+- "Export Complete" modal dismiss automation does not work in
+  this environment (no Qt UIA); export completion itself is proven
+  by the dialog appearing and the file polling.
+- Audio is verified by volumedetect numbers, not by ear.
+
+Files touched: `WINDOWS_PROGRESS.md`, `FINAL_REPORT.md` (this
+entry). Artifacts outside the repo: scratch drivers/logs/
+screenshots + `real_edit_test.tvs`, and
+`C:\Users\asus\Desktop\Talib_Real_Edit_Test.mp4`.
