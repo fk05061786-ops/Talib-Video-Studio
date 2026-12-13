@@ -589,6 +589,9 @@ class PreviewEngine(QObject):
             muted_tracks=list(data.get("muted_tracks", [])),
             solo_tracks=list(data.get("solo_tracks", [])),
             hidden_tracks=list(data.get("hidden_tracks", [])),
+            subtitles=[
+                dict(cue) for cue in (data.get("subtitles", []) or [])
+            ],
         )
         track_types = {
             int(index): str(value)

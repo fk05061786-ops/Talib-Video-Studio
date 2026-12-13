@@ -20,6 +20,7 @@ from src.core.timeline_ops import (
     frame_from_ms,
     ms_from_frame,
 )
+from src.core.subtitles import normalize_cues
 from src.core.undo import TimelineState
 
 _SUPPORTED_TRANSITIONS = ("crossfade", "dissolve")
@@ -327,6 +328,10 @@ def normalize_preview_clips(
                 ),
                 "fade_in_ms": _int(data.get("fade_in_ms", 0)),
                 "fade_out_ms": _int(data.get("fade_out_ms", 0)),
+                "keyframes": _json_safe(
+                    data.get("keyframes", effective_defaults.get("keyframes"))
+                ),
+                "source_fps": _number(data.get("fps", rate), rate),
                 "hidden": track in hidden,
                 "fps": rate,
             }
@@ -554,6 +559,7 @@ def timeline_revision(
             "rotation": round(_number(clip.get("rotation", 0.0), 0.0), 6),
             "fade_in_ms": _int(clip.get("fade_in_ms", 0)),
             "fade_out_ms": _int(clip.get("fade_out_ms", 0)),
+            "keyframes": _json_safe(clip.get("keyframes")),
         }
         for clip in _state_clips(state)
     ]
@@ -577,6 +583,9 @@ def timeline_revision(
         "transitions": sorted(
             transitions,
             key=lambda item: (item["from_id"], item["to_id"], item["track_index"]),
+        ),
+        "subtitles": _json_safe(
+            normalize_cues(getattr(state, "subtitles", []) or [])
         ),
         "muted_tracks": sorted(_track_set(getattr(state, "muted_tracks", ()))),
         "hidden_tracks": sorted(_track_set(getattr(state, "hidden_tracks", ()))),

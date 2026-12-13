@@ -283,6 +283,16 @@ class ExportPanel(BasePanel):
         duration_layout.addWidget(self._end_spin, 1)
         settings_layout.addLayout(duration_layout)
 
+        # Subtitle burn-in (F2): cues come from the Captions panel via
+        # the sequence provider; when no cues exist this has no effect.
+        self._subtitle_burn_in = QCheckBox("Burn subtitles into video")
+        self._subtitle_burn_in.setObjectName("subtitle-burn-in-check")
+        self._subtitle_burn_in.setChecked(True)
+        self._subtitle_burn_in.setToolTip(
+            "Burn Captions panel cues into the rendered video"
+        )
+        settings_layout.addWidget(self._subtitle_burn_in)
+
         # Color grading
         grade_frame = QFrame()
         grade_frame.setObjectName("panel-container")
@@ -411,6 +421,7 @@ class ExportPanel(BasePanel):
             slider.valueChanged.connect(self._emit_settings_changed)
         self._chroma_enabled.toggled.connect(self._emit_settings_changed)
         self._proxy_enabled.toggled.connect(self._emit_settings_changed)
+        self._subtitle_burn_in.toggled.connect(self._emit_settings_changed)
         for combo in (
             self._chroma_color_combo,
             self._preset_combo,
@@ -490,6 +501,8 @@ class ExportPanel(BasePanel):
             self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
         if "lut_path" in settings:
             self._lut_path = settings.get("lut_path") or None
+        if "subtitle_burn_in" in settings:
+            self._subtitle_burn_in.setChecked(bool(settings.get("subtitle_burn_in")))
         # The encoder choice round-trips as settings["codec"] (see
         # current_settings). Guarded like lut_path above: partial dicts
         # (e.g. the import path) that omit it must not reset the combo.
@@ -523,6 +536,7 @@ class ExportPanel(BasePanel):
         settings["lut_path"] = self._lut_path
         settings["chroma"] = self.chroma_settings()
         settings["proxy"] = self.proxy_settings()
+        settings["subtitle_burn_in"] = self._subtitle_burn_in.isChecked()
         settings["preset"] = (
             self._render_preset_labels.get(self._render_preset_combo.currentText())
             or "custom"
@@ -737,6 +751,12 @@ class ExportPanel(BasePanel):
                 ) or "ffprobe"
                 renderer = SequenceRenderer(ffmpeg_bin, ffprobe_bin)
                 resolution, fps = sequence_render_geometry(settings, sequence)
+                export_options = export_kwargs(settings)
+                if (
+                    sequence.get("subtitles")
+                    and settings.get("subtitle_burn_in", True)
+                ):
+                    export_options["subtitle_cues"] = sequence["subtitles"]
                 self._export_thread = SequenceRenderWorker(
                     renderer,
                     sequence["clips"],
@@ -749,7 +769,7 @@ class ExportPanel(BasePanel):
                     solo_tracks=sequence.get("solo_tracks"),
                     track_types=sequence.get("track_types"),
                     defaults=export_kwargs(settings),
-                    options=export_kwargs(settings),
+                    options=export_options,
                     range_in_ms=range_in_ms,
                     range_out_ms=range_out_ms,
                 )

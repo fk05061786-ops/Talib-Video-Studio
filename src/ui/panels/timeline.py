@@ -7,6 +7,7 @@ with a Premiere Pro-inspired dark theme.
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 from collections import OrderedDict
@@ -64,6 +65,8 @@ from src.core.timecode import format_timecode
 from src.core.audio import peaks_to_bars, resample_peaks
 from src.core.media_cache import MediaAssetCache
 from src.core.transitions import make_transition
+from src.core.integration import keyframes_from_data, keyframes_to_data
+from src.core.subtitles import normalize_cue_dict, normalize_cues
 from src.core.undo import TimelineState, UndoStack
 from src.core.timeline_ops import (
     ms_from_x,
@@ -746,6 +749,7 @@ class TimelinePanel(BasePanel):
     track_lock_changed = Signal(int, bool)
     track_visibility_changed = Signal(int, bool)
     track_target_changed = Signal(str, int)
+    subtitles_changed = Signal(list)
 
     def __init__(self, parent: Optional[QWidget] = None):
         self._fps = 30.0
@@ -760,6 +764,7 @@ class TimelinePanel(BasePanel):
         self._track_height = TRACK_HEIGHT
         self._clipboard: List[Dict] = []
         self._markers: List[Dict] = []
+        self._subtitles: List[Dict] = []
         self._marker_items: List[QGraphicsLineItem] = []
         self._transitions: List[Dict] = []
         self._muted_tracks: set[int] = set()
@@ -1665,6 +1670,7 @@ class TimelinePanel(BasePanel):
             locked_tracks=sorted(self._locked_tracks),
             hidden_tracks=sorted(self._hidden_tracks),
             markers=[dict(marker) for marker in self._markers],
+            subtitles=copy.deepcopy(self._subtitles),
             video_target=(
                 -1 if self._video_target is None else int(self._video_target)
             ),
@@ -1782,6 +1788,9 @@ class TimelinePanel(BasePanel):
             self._locked_tracks = set(state.locked_tracks)
             self._hidden_tracks = set(state.hidden_tracks)
             self._markers = [dict(marker) for marker in state.markers]
+            self._subtitles = normalize_cues(
+                copy.deepcopy(getattr(state, "subtitles", []) or [])
+            )
             self._render_markers()
             for data in state.clips:
                 self._create_clip_item(
@@ -1796,6 +1805,7 @@ class TimelinePanel(BasePanel):
             self._refresh_visible_assets()
         finally:
             self._restoring = False
+        self.subtitles_changed.emit(copy.deepcopy(self._subtitles))
 
     def _sync_track_buttons(self) -> None:
         for index, header in enumerate(self._track_headers):
@@ -2073,12 +2083,109 @@ class TimelinePanel(BasePanel):
             merged["rotation"] = max(
                 -360.0, min(360.0, float(updates["rotation"]))
             )
+        if "keyframes" in updates:
+            try:
+                _tracks = keyframes_from_data(updates.get("keyframes") or {})
+            except Exception:
+                _tracks = {}
+            _kf = keyframes_to_data(_tracks)
+            _clean: Dict[str, List[Dict]] = {}
+            for _param, _entries in _kf.items():
+                _kept: List[Dict] = []
+                for _entry in _entries:
+                    try:
+                        _value = _entry.get("value")
+                        _time = int(_entry.get("time_ms", 0) or 0)
+                        if _param == "scale":
+                            _value = max(0.1, min(4.0, float(_value)))
+                        elif _param == "opacity":
+                            _value = max(0.0, min(1.0, float(_value)))
+                        elif _param in ("pos_x", "pos_y"):
+                            _value = int(_value)
+                        else:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                    if _time >= 0:
+                        _kept.append(
+                            {
+                                "time_ms": _time,
+                                "value": _value,
+                                "interpolation": str(
+                                    _entry.get("interpolation", "linear")
+                                ),
+                            }
+                        )
+                if _kept:
+                    _clean[_param] = _kept
+            if _clean:
+                merged["keyframes"] = _clean
+            else:
+                item.clip_data.pop("keyframes", None)
         item.clip_data.update(merged)
         item._update_geometry()
         item.update()
         self.clip_trimmed.emit(item.clip_data, in_point, out_point)
         self._commit("Edit clip properties", before)
         return True
+
+    def set_subtitles(self, cues, commit: bool = True) -> None:
+        """Replace all caption cues (normalized/sorted); undoable."""
+        before = self.snapshot() if commit else None
+        self._subtitles = normalize_cues(cues)
+        if commit:
+            self._commit("Edit subtitles", before)
+        self.subtitles_changed.emit(copy.deepcopy(self._subtitles))
+
+    def get_subtitles(self) -> List[Dict]:
+        return copy.deepcopy(self._subtitles)
+
+    def add_subtitle_cue(self, cue) -> bool:
+        normalized = normalize_cue_dict(cue)
+        if normalized is None:
+            return False
+        before = self.snapshot()
+        self._subtitles = normalize_cues([*self._subtitles, normalized])
+        self._commit("Add subtitle", before)
+        self.subtitles_changed.emit(copy.deepcopy(self._subtitles))
+        return True
+
+    def update_subtitle_cue(self, index: int, updates) -> bool:
+        if not 0 <= index < len(self._subtitles):
+            return False
+        merged = copy.deepcopy(self._subtitles[index])
+        updates = dict(updates or {})
+        if isinstance(updates.get("style"), dict):
+            style = dict(merged.get("style") or {})
+            style.update(updates.pop("style"))
+            merged["style"] = style
+        merged.update(updates)
+        normalized = normalize_cue_dict(merged)
+        if normalized is None:
+            return False
+        before = self.snapshot()
+        self._subtitles[index] = normalized
+        self._subtitles = normalize_cues(self._subtitles)
+        self._commit("Edit subtitle", before)
+        self.subtitles_changed.emit(copy.deepcopy(self._subtitles))
+        return True
+
+    def delete_subtitle_cue(self, index: int) -> bool:
+        if not 0 <= index < len(self._subtitles):
+            return False
+        before = self.snapshot()
+        del self._subtitles[index]
+        self._commit("Delete subtitle", before)
+        self.subtitles_changed.emit(copy.deepcopy(self._subtitles))
+        return True
+
+    def subtitle_at(self, position_ms: int) -> Optional[Dict]:
+        for cue in self._subtitles:
+            if int(cue.get("start_ms", 0)) <= position_ms < int(
+                cue.get("end_ms", 0)
+            ):
+                return copy.deepcopy(cue)
+        return None
 
     def _clip_id_at_playhead(self) -> Optional[str]:
         """Return the first clip spanning the playhead, if any."""

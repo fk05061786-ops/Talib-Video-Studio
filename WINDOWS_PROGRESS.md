@@ -3593,3 +3593,117 @@ Files touched: `src/core/sequence_renderer.py`,
 `WINDOWS_PROGRESS.md`, `REAL_AUDIT.md`. Original media
 untouched (scratch copies only, SHA256 verified). Local commit,
 not pushed.
+
+## Phase F2 Finishing Controls (2026-12-13) — Captions Panel, Keyframe Stopwatches
+
+Implemented on top of commit `3c9c445` (3-top + 2-bottom layout
+preserved). Two finishing features added cleanly:
+
+1. **Captions / Subtitles panel** (`src/ui/panels/subtitles.py`,
+   new): dock `captions_dock` tabified with Effects in the
+   left-bottom group, visible in the Editing and Effects
+   workspaces and toggleable via View > Captions / Subtitles.
+   Import `.srt` (tolerant parser in `src/core/subtitles.py`:
+   `parse_srt`, tag stripping, dot/comma ms, malformed blocks
+   skipped), add caret cue at playhead, edit start/end (ms),
+   text, font size, color, bottom/center/top position, update
+   and delete selected. Cues live in `TimelineState.subtitles`
+   (`src/core/undo.py`) on the timeline panel with full
+   undo/redo (`set_subtitles` commits one step), persist in
+   `.tvs` under `timeline.subtitles` (PROJECT_VERSION stays 1;
+   tolerant parse on load, old builds ignore the key). Burn-in:
+   `sequence_renderer._subtitle_filters` drawtext chain on the
+   final export chain (enable windows in timeline time,
+   shifted by export range in `prepare()`), gated by the new
+   Export panel checkbox "Burn subtitles into video"
+   (default on, `subtitle_burn_in` setting). Preview:
+   `preview_command._subtitle_drawtexts` on the composed final
+   chains (base-shifted), fed from the provider dict through
+   `preview_engine._timeline_data`; timeline revision includes
+   subtitles so edits invalidate cached frames. Overlapping
+   cues are allowed and kept sorted.
+2. **Keyframe stopwatch UI** (`src/ui/panels/workspace.py`
+   EffectControlsPanel): checkable stopwatch buttons next to
+   Scale, Position X, Position Y and Opacity
+   (`kf-scale-btn`, `kf-pos-x-btn`, `kf-pos-y-btn`,
+   `kf-opacity-btn`). Clicking toggles a keyframe at the
+   current playhead (clip-local ms) with the current widget
+   value, auto-checks the parent group, and the panel feeds
+   evaluated values back to the widgets as the playhead moves
+   (`set_playhead_ms`, wired from timeline playhead and engine
+   position echoes). Apply emits the normalised `keyframes`
+   dict (core `keyframes.keyframes_from_data/to_data` schema,
+   persisted per-clip in `.tvs`, clamped on `update_clip`);
+   group toggle-off drops that group's params, Reset Transform
+   clears motion keyframes. Rendering: new
+   `keyframe_expression()` builder (clip-sum segments mirroring
+   `interpolate_keyframe_pair`: linear/hold/ease_in/ease_out/
+   smoothstep) driving exported/previewed animation —
+   Scale via a canvas-first supersample + zoompan chain
+   (v2 design; zoompan window is in input coords so z = value
+   directly), Position via padcrop with per-axis margins from
+   keyframe extremes, Opacity via per-pixel `geq` (only when
+   opacity keyframes exist). No-keyframe clips render the
+   historical static filter strings exactly.
+
+Tests: new `tests/test_core/test_f2_captions_keyframes.py`
+(17 tests: SRT parse/normalize, `.tvs` round-trip, expression
+values, real-ffmpeg burn-in pixel check, animated
+scale/pos/opacity pixel renders) and
+`tests/test_ui/test_f2_panels.py` (8 tests: panel
+import/add/update/delete, timeline subtitle undo/redo, EC
+stopwatch add/remove/evaluate/apply-filtering, MainWindow
+captions dock smoke). One existing test file updated for the
+new View-menu entry (`tests/test_ui/test_workspace_ui.py`).
+Full suite: **876 passed, 16 skipped, 0 failed** (851 + 25);
+zero QSS parse warnings in the run output.
+
+Rebuilt EXE (`scripts/build_exe.py --copy-ffmpeg-from` winget
+bin; script auto-cleans `bin\`):
+`dist\TalibVideoStudio\TalibVideoStudio.exe` 2,193,432 B,
+2026-12-13, bundled `_internal\bin\ffmpeg.exe` present.
+
+Real-EXE verification (pyautogui, scratch copy of `2.mp4`,
+drivers in `scratch\talib_f2_probe` stages 1-9):
+- Captions dock raised via View menu PASS ("Captions /
+  Subtitles" checked in View menu); Add Cue at Playhead on
+  the real EXE PASS (cue 2200-4200 "Caption" created,
+  editors loaded, playhead label tracking).
+- Program Monitor cue text NOT visible on the EXE shots:
+  white 48px over a blown-out bright carpet at Half preview.
+  The preview path was then proven offscreen with a real
+  MainWindow import (red clip): composed argv carries the
+  cue drawtext with correct enable window and the rendered
+  frame has 1256 white pixels in the bottom band. Font-size
+  spin editing did not land under EXE synthetic-click focus
+  (stages 7f-7l) — automation limitation.
+- EC stopwatch buttons VISIBLE on EXE (narrow EC dock rows
+  overflow until the horizontal scrollbar is scrolled —
+  also a real usability note), but synthetic clicks on the
+  stopwatch/slider did not register across stages 8/8b;
+  stopwatch/keyframe flows are proven by the offscreen UI
+  tests and core pixel renders. No app-code defect proven.
+- Save As PASS: title `F2_VERIFY.TVS — Talib Video Studio`
+  (no `*`, no 'Untitled'); saved `.tvs` parsed: subtitles
+  list contains the EXE-added cue exactly; clips have no
+  `keyframes` key (stage 8 clicks inert, as reported).
+
+Known limits: animated Scale below 1.0 clamps to 1.0
+(zoompan cannot zoom out; static Scale < 100% without
+keyframes still works via the plain scale filter); Position
+keyframes are centre-offset px (padcrop margins grow with
+extremes); Rotation remains static-only with black corners
+in overlay stacks; overlapping cues render sequentially.
+
+Files touched: `src/core/subtitles.py`, `src/core/keyframes.py`,
+`src/core/undo.py`, `src/core/project_file.py`,
+`src/core/sequence_renderer.py`, `src/core/preview_command.py`,
+`src/core/preview_timeline.py`, `src/ui/main_window.py`,
+`src/ui/preview_engine.py`, `src/ui/panels/timeline.py`,
+`src/ui/panels/workspace.py`, `src/ui/panels/export_panel.py`,
+`src/ui/panels/subtitles.py` (new), `src/ui/panels/__init__.py`,
+`tests/test_core/test_f2_captions_keyframes.py` (new),
+`tests/test_ui/test_f2_panels.py` (new),
+`tests/test_ui/test_workspace_ui.py`, `WINDOWS_PROGRESS.md`,
+`REAL_AUDIT.md`. Original media untouched (scratch copies
+only). Local commit, not pushed.

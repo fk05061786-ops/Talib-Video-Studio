@@ -6,6 +6,7 @@ from .monitor import MonitorPanel
 from .timeline import TimelinePanel
 from .export_panel import ExportPanel
 from .workspace import ColorPanel, EffectControlsPanel, EffectsPanel, PropertiesPanel
+from .subtitles import CaptionsPanel
 
 __all__ = [
     "BasePanel",
@@ -17,4 +18,5 @@ __all__ = [
     "EffectControlsPanel",
     "PropertiesPanel",
     "ColorPanel",
+    "CaptionsPanel",
 ]

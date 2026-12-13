@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.subtitles import normalize_cues
 from src.core.undo import TimelineState
 
 PROJECT_VERSION = 1
@@ -63,6 +64,9 @@ class ProjectDocument:
                 "locked_tracks": list(self.timeline.locked_tracks),
                 "hidden_tracks": list(self.timeline.hidden_tracks),
                 "markers": _jsonable(self.timeline.markers),
+                "subtitles": _jsonable(
+                    getattr(self.timeline, "subtitles", []) or []
+                ),
                 # -1 = target patched off; kept inside PROJECT_VERSION 1.
                 "video_target": -1 if self.timeline.video_target is None else int(self.timeline.video_target),
                 "audio_target": -1 if self.timeline.audio_target is None else int(self.timeline.audio_target),
@@ -101,6 +105,13 @@ def _require_list(value: Any, field_name: str) -> List[Any]:
     if not isinstance(value, list):
         raise ProjectError(f"'{field_name}' must be a list", field_name)
     return value
+
+
+def _parse_subtitles(raw: Any) -> List[Dict[str, Any]]:
+    """Tolerant subtitle parse: malformed entries are skipped, not fatal."""
+    if not isinstance(raw, list):
+        return []
+    return normalize_cues(raw)
 
 
 def _parse_target(timeline_data: Dict[str, Any], key: str):
@@ -252,6 +263,7 @@ def deserialize_project(data: Any) -> ProjectDocument:
         markers=_parse_markers(
             _require_list(timeline_data.get("markers", []), "timeline.markers")
         ),
+        subtitles=_parse_subtitles(timeline_data.get("subtitles", [])),
         video_target=_parse_target(timeline_data, "video_target"),
         audio_target=_parse_target(timeline_data, "audio_target"),
     )

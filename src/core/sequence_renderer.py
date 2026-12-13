@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.core.chroma import build_chroma_filter
+from src.core.keyframes import keyframe_entries, keyframe_expression
+from src.core.subtitles import normalize_cues
 from src.core.grading import build_grade_filter, build_lut_filter, normalize_grade
 from src.core.media_probe import has_audio
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
@@ -57,6 +59,8 @@ class SequenceClip:
     grade: Optional[Any] = None
     chroma: Optional[Any] = None
     lut_path: Optional[str] = None
+    keyframes: Optional[Any] = None
+    fps: float = 30.0
 
     @property
     def end_ms(self) -> int:
@@ -226,6 +230,8 @@ def normalize_clips(
                 grade=data.get("grade", defaults.get("grade")),
                 chroma=data.get("chroma", defaults.get("chroma")),
                 lut_path=data.get("lut_path", defaults.get("lut_path")),
+                keyframes=data.get("keyframes", defaults.get("keyframes")),
+                fps=max(1.0, _num(data.get("fps", defaults.get("fps", 30)), 30.0)),
             )
         )
     usable.sort(key=lambda clip: (clip.track_index, clip.start_ms, clip.id))
@@ -440,6 +446,117 @@ def _transform_filters(
     return out
 
 
+def _animated_transform_filters(clip, width, height, absolute):
+    scale_entries = keyframe_entries(clip.keyframes, "scale")
+    posx_entries = keyframe_entries(clip.keyframes, "pos_x")
+    posy_entries = keyframe_entries(clip.keyframes, "pos_y")
+    if not scale_entries and not posx_entries and not posy_entries:
+        return _transform_filters(
+            width, height, clip.scale, clip.pos_x, clip.pos_y, clip.rotation
+        )
+    # Animated path (F2 v2): normalise to the exact canvas first with
+    # the static crop/pad formulas, then zoompan on the supersampled
+    # canvas frame. zoompan's window is in_w/zoom in INPUT coordinates,
+    # so z must be the scale value itself (not value*supersample), and
+    # s must be the literal supersampled size (default s=hd720 would
+    # squeeze the aspect; 'iw:ih'/'iwxih' do not parse as image_size).
+    # zoompan clamps zoom<1 to the full-frame window, so an animated
+    # scale below 1.0 renders as 1.0; static scale<1 is unaffected
+    # (it takes the plain scale filter branch below).
+    out = []
+    if not scale_entries and clip.scale != 1.0:
+        out.append(f"scale=iw*{clip.scale:.6f}:ih*{clip.scale:.6f}")
+    if clip.rotation:
+        rad = math.radians(clip.rotation)
+        out.append(
+            f"rotate={rad:.6f}:"
+            f"ow=iw*abs(cos({rad:.6f}))+ih*abs(sin({rad:.6f})):"
+            f"oh=iw*abs(sin({rad:.6f}))+ih*abs(cos({rad:.6f})):"
+            f"fillcolor=black"
+        )
+    _px = 0 if (posx_entries or posy_entries) else int(clip.pos_x or 0)
+    _py = 0 if (posx_entries or posy_entries) else int(clip.pos_y or 0)
+    out.append(
+        f"crop=min(iw\\,{width}):min(ih\\,{height}):"
+        f"min(max(0\\,(iw-{width})/2{_px:+d})\\,max(0\\,iw-{width})):"
+        f"min(max(0\\,(ih-{height})/2{_py:+d})\\,max(0\\,ih-{height}))"
+    )
+    out.append(
+        f"pad={width}:{height}:"
+        f"min(max(0\\,(ow-iw)/2{_px:+d})\\,max(0\\,ow-iw)):"
+        f"min(max(0\\,(oh-ih)/2{_py:+d})\\,max(0\\,oh-ih))"
+    )
+    if scale_entries:
+        rate = 1.0 / max(0.001, float(clip.fps or 30.0) * float(clip.speed or 1.0))
+        expr = keyframe_expression(
+            scale_entries, var="in", offset=0.0, rate=rate, escape_commas=True
+        )
+        out.append("scale=iw*4:ih*4")
+        out.append(
+            "zoompan=z='max(1\\,(" + expr + "))':"
+            "x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=1:"
+            f"s={width * 4}x{height * 4}"
+        )
+        out.append("scale=iw/4:ih/4")
+    if posx_entries or posy_entries:
+        offset = -clip.start_ms / 1000.0 if absolute else 0.0
+        expr_x = (
+            keyframe_expression(posx_entries, var="t", offset=offset, escape_commas=True)
+            if posx_entries
+            else f"{int(clip.pos_x):.6f}"
+        )
+        expr_y = (
+            keyframe_expression(posy_entries, var="t", offset=offset, escape_commas=True)
+            if posy_entries
+            else f"{int(clip.pos_y):.6f}"
+        )
+        mx = (
+            int(math.ceil(max(abs(float(e.value)) for e in posx_entries)))
+            if posx_entries
+            else abs(int(clip.pos_x or 0))
+        )
+        my = (
+            int(math.ceil(max(abs(float(e.value)) for e in posy_entries)))
+            if posy_entries
+            else abs(int(clip.pos_y or 0))
+        )
+        w2 = width + 2 * mx
+        h2 = height + 2 * my
+        out.append(
+            f"crop=min(iw\\,{w2}):min(ih\\,{h2}):"
+            f"'max(0\\,(iw-{w2})/2)':'max(0\\,(ih-{h2})/2)'"
+        )
+        out.append(f"pad={w2}:{h2}:(ow-iw)/2:(oh-ih)/2")
+        out.append(
+            f"crop={width}:{height}:"
+            f"'min(max(0\\,{mx}-({expr_x}))\\,{2 * mx})':"
+            f"'min(max(0\\,{my}-({expr_y}))\\,{2 * my})'"
+        )
+    # No pos keyframes: the canvas crop/pad above already applied the
+    # static pos offsets.
+    return out
+
+
+def _subtitle_filters(cues, time_shift=0.0):
+    out = []
+    for cue in normalize_cues(cues):
+        style = cue.get("style") or {}
+        rendered = _style_filter(
+            {
+                "text": str(cue.get("text", "")).replace("\n", " "),
+                "position": str(style.get("position", "bottom")),
+                "size": int(style.get("font_size", 48) or 48),
+                "color": str(style.get("color", "white")),
+                "start_sec": float(cue.get("start_ms", 0) or 0) / 1000.0,
+                "end_sec": float(cue.get("end_ms", 0) or 0) / 1000.0,
+            },
+            time_shift=time_shift,
+        )
+        if rendered:
+            out.append(rendered)
+    return out
+
+
 def _clip_video_filters(
     clip: SequenceClip,
     width: int,
@@ -464,15 +581,27 @@ def _clip_video_filters(
     filters.append(
         f"scale={width}:{height}:force_original_aspect_ratio=decrease"
     )
-    filters.extend(
-        _transform_filters(
-            width, height, clip.scale, clip.pos_x, clip.pos_y, clip.rotation
-        )
-    )
+    filters.extend(_animated_transform_filters(clip, width, height, absolute))
     drawtext = _style_filter(clip.text_style, time_shift=time_shift)
     if drawtext:
         filters.append(drawtext)
-    if clip.opacity < 1.0:
+    opacity_entries = keyframe_entries(clip.keyframes, "opacity")
+    if opacity_entries:
+        _off = -clip.start_ms / 1000.0 if absolute else 0.0
+        _expr = keyframe_expression(
+            opacity_entries, var="T", offset=_off, escape_commas=True
+        )
+        if premultiply:
+            filters.append(
+                f"format=gbrp,geq=r='r(X\\,Y)*({_expr})':"
+                f"g='g(X\\,Y)*({_expr})':b='b(X\\,Y)*({_expr})'"
+            )
+        else:
+            filters.append(
+                f"format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':"
+                f"a='alpha(X\\,Y)*({_expr})',format=rgba"
+            )
+    elif clip.opacity < 1.0:
         if premultiply:
             # ``xfade`` has no alpha channel, so dim the RGB planes instead;
             # an RGBA alpha channel would be dropped by the pixel format.
@@ -483,7 +612,7 @@ def _clip_video_filters(
         else:
             filters.append(f"format=rgba,colorchannelmixer=aa={clip.opacity:.3f}")
     if with_fades and (clip.fade_in_ms > 0 or clip.fade_out_ms > 0):
-        if clip.opacity >= 1.0:
+        if clip.opacity >= 1.0 and not opacity_entries:
             filters.append("format=yuva420p")
         base_sec = clip.start_ms / 1000.0 if absolute else 0.0
         if clip.fade_in_ms > 0:
@@ -568,6 +697,9 @@ def build_sequence_command(
     options = options or {}
     audio_clips = audio_clips or {}
     audio_only = bool(options.get("audio_only"))
+    cue_filters: List[str] = []
+    if not audio_only and options.get("subtitle_cues"):
+        cue_filters = _subtitle_filters(options.get("subtitle_cues") or [])
     try:
         width, height = (int(part) for part in str(resolution).lower().split("x"))
     except (ValueError, TypeError):
@@ -639,8 +771,9 @@ def build_sequence_command(
             )
             current = output_label
         first_start = ordered[0].start_ms / 1000.0
+        _cue_chain = ("," + ",".join(cue_filters)) if cue_filters else ""
         parts.append(
-            f"[{current}]setpts=PTS+{first_start:.3f}/TB,format=yuv420p[vout]"
+            f"[{current}]setpts=PTS+{first_start:.3f}/TB{_cue_chain},format=yuv420p[vout]"
         )
     else:
         parts.append(
@@ -674,7 +807,10 @@ def build_sequence_command(
                 f"[{output_label}]"
             )
             current = output_label
-        parts.append(f"[{current}]null[vout]")
+        if cue_filters:
+            parts.append(f"[{current}]{','.join(cue_filters)}[vout]")
+        else:
+            parts.append(f"[{current}]null[vout]")
 
     excluded_video_audio = {
         _normalized_path(p) for p in (exclude_video_audio_paths or ())
@@ -794,6 +930,15 @@ class SequenceRenderer:
                     f"Output path must differ from the input clip: {clip.path}"
                 ]
         options = dict(options or {})
+        if options.get("subtitle_cues") and range_in_ms:
+            _shifted = []
+            for _cue in normalize_cues(options.get("subtitle_cues") or []):
+                _s = int(_cue["start_ms"]) - int(range_in_ms)
+                _e = int(_cue["end_ms"]) - int(range_in_ms)
+                if _e <= 0:
+                    continue
+                _shifted.append({**_cue, "start_ms": max(0, _s), "end_ms": _e})
+            options["subtitle_cues"] = _shifted
         codec, note = resolve_encoder(self.ffmpeg_bin, options.get("codec"))
         if codec:
             options["codec"] = codec

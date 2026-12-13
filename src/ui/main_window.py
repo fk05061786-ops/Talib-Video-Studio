@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from .dialogs import show_import_dialog, show_export_dialog, show_ffmpeg_settings, show_import_files_dialog, show_import_folder_dialog
 from .panels import (
+    CaptionsPanel,
     ColorPanel,
     EffectsPanel,
     ExportPanel,
@@ -214,6 +215,9 @@ class MainWindow(QMainWindow):
         self._saved_workspace: dict = {}
         self._applying_workspace = False
         self._active_workspace: Optional[str] = "editing"
+        self._syncing_subtitles = False
+        self._captions_panel: Optional[CaptionsPanel] = None
+        self._captions_dock = None
         self._ffmpeg_manager = FFmpegManager(config=self._config)
         self._proxy_manager = ProxyManager(
             ffmpeg_bin=self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
@@ -428,6 +432,12 @@ class MainWindow(QMainWindow):
             Qt.LeftDockWidgetArea,
         )
         self.tabifyDockWidget(self._media_bin_dock, self._effects_dock)
+        self._captions_panel = CaptionsPanel(self)
+        self._captions_dock = dock(
+            "Captions / Subtitles", "captions_dock", self._captions_panel,
+            Qt.LeftDockWidgetArea,
+        )
+        self.tabifyDockWidget(self._effects_dock, self._captions_dock)
 
         self._color_panel = ColorPanel(self)
         self._color_dock = dock(
@@ -462,6 +472,7 @@ class MainWindow(QMainWindow):
             self._media_bin_dock,
             self._source_monitor_dock,
             self._effects_dock,
+            self._captions_dock,
             self._properties_dock,
             self._color_dock,
             self._export_dock,
@@ -547,6 +558,7 @@ class MainWindow(QMainWindow):
             ("Project / Media Bin", self._media_bin_dock),
             ("Source Monitor", self._source_monitor_dock),
             ("Effects", self._effects_dock),
+            ("Captions / Subtitles", self._captions_dock),
             ("Effect Controls", self._properties_dock),
             ("Color", self._color_dock),
             ("Export", self._export_dock),
@@ -606,7 +618,7 @@ class MainWindow(QMainWindow):
         "editing": {
             "visible": {
                 "media_bin_dock", "source_monitor_dock", "effects_dock",
-                "properties_dock",
+                "captions_dock", "properties_dock",
             },
             "raise": ["source_monitor_dock", "media_bin_dock", "properties_dock"],
             "splitter_frac": 0.6,
@@ -625,7 +637,7 @@ class MainWindow(QMainWindow):
         "effects": {
             "visible": {
                 "media_bin_dock", "source_monitor_dock", "effects_dock",
-                "properties_dock", "color_dock", "export_dock",
+                "captions_dock", "properties_dock", "color_dock", "export_dock",
             },
             "raise": ["properties_dock", "effects_dock", "color_dock"],
             "splitter_frac": 0.58,
@@ -658,6 +670,7 @@ class MainWindow(QMainWindow):
             self._media_bin_dock,
             self._source_monitor_dock,
             self._effects_dock,
+            self._captions_dock,
             self._properties_dock,
             self._color_dock,
             self._export_dock,
@@ -982,6 +995,17 @@ class MainWindow(QMainWindow):
         )
         self._timeline_panel.playhead_moved.connect(self._update_timecode)
         self._timeline_panel.playhead_moved.connect(self._sync_program_preview)
+        self._timeline_panel.playhead_moved.connect(
+            self._properties_panel.set_playhead_ms
+        )
+        if self._captions_panel is not None:
+            self._timeline_panel.playhead_moved.connect(
+                self._captions_panel.set_playhead_ms
+            )
+            self._captions_panel.cues_changed.connect(self._on_captions_changed)
+        self._timeline_panel.subtitles_changed.connect(
+            self._on_timeline_subtitles_changed
+        )
         self._timeline_panel.set_fps(self._project.settings.get("fps", 30))
         self._timeline_panel.set_asset_bins(
             self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg",
@@ -1212,6 +1236,7 @@ class MainWindow(QMainWindow):
             "fps": self._project.settings.get("fps", 30),
             "resolution": self._project.settings.get("resolution", "1920x1080"),
             "defaults": export_kwargs(settings) if settings else {},
+            "subtitles": copy.deepcopy(getattr(state, "subtitles", []) or []),
         }
         # Export range (Set In/Set Out on the program monitor). The
         # preview engine ignores these keys; the export panel reads
@@ -1296,6 +1321,41 @@ class MainWindow(QMainWindow):
 
         self._timecode_label.setText(format_timecode(position_ms))
 
+    def _on_captions_changed(self, cues: list) -> None:
+        """Apply Captions-panel edits to the timeline (single undo step)."""
+        if self._syncing_subtitles or self._timeline_panel is None:
+            return
+        self._syncing_subtitles = True
+        try:
+            self._timeline_panel.set_subtitles(cues, commit=True)
+        finally:
+            self._syncing_subtitles = False
+
+    def _on_timeline_subtitles_changed(self, cues: list) -> None:
+        """Mirror timeline/undo subtitle changes into the Captions panel."""
+        if self._syncing_subtitles:
+            return
+        if self._captions_panel is not None:
+            self._syncing_subtitles = True
+            try:
+                self._captions_panel.set_cues(cues)
+            finally:
+                self._syncing_subtitles = False
+        self.mark_dirty()
+        self._refresh_preview_after_edit()
+
+    def _feed_panels_playhead(self, position_ms: int) -> None:
+        """Feed playhead to panels that need it for keyframes/captions.
+
+        ``playhead_moved`` is not emitted on the emit=False paths
+        (engine position echoes, program-monitor seeks), so those
+        callers feed the panels directly.
+        """
+        if self._properties_panel is not None:
+            self._properties_panel.set_playhead_ms(int(position_ms))
+        if self._captions_panel is not None:
+            self._captions_panel.set_playhead_ms(int(position_ms))
+
     def _on_engine_position(self, position_ms: int) -> None:
         """Apply a preview-engine position to the timeline, ignoring stale echoes.
 
@@ -1318,6 +1378,7 @@ class MainWindow(QMainWindow):
         if self._timeline_panel is not None:
             self._timeline_panel.set_playhead(position_ms)
         self._update_timecode(position_ms)
+        self._feed_panels_playhead(position_ms)
 
     def _sync_preview_project(self) -> None:
         """Resync the preview engine fps/resolution with the project.
@@ -1354,6 +1415,7 @@ class MainWindow(QMainWindow):
 
     def _sync_program_preview(self, position_ms: int) -> None:
         """Render the timeline playhead in the Program Monitor."""
+        self._feed_panels_playhead(position_ms)
         self._sync_preview_project()
         if self._preview_engine is not None:
             fps = float(self._project.settings.get("fps", 30.0) or 30.0)
@@ -1727,6 +1789,8 @@ class MainWindow(QMainWindow):
             "export": self._export_dock,
             "color": self._color_dock,
             "properties": self._properties_dock,
+            "captions": self._captions_dock,
+            "subtitles": self._captions_dock,
         }
         dock = docks.get(target)
         if dock is not None:

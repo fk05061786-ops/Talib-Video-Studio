@@ -6,6 +6,7 @@ that are not implemented are not advertised as available.
 
 from __future__ import annotations
 
+import copy
 from typing import Any, Dict, Iterable, Optional
 
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -32,6 +33,8 @@ from PySide6.QtWidgets import (
 
 from src.core.chroma import normalize_chroma
 from src.core.grading import is_valid_cube_lut, normalize_grade
+from src.core.integration import keyframes_from_data, keyframes_to_data
+from src.core.keyframes import KeyframeTrack
 from src.core.text_styles import POSITIONS, TextStyle, style_from_dict
 from src.ui.panels.base_panel import BasePanel
 
@@ -144,6 +147,11 @@ class EffectControlsPanel(BasePanel):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         self._clip_id: Optional[str] = None
+        self._keyframes: Dict[str, Any] = {}
+        self._playhead_ms = 0
+        self._clip_start_ms = 0
+        self._clip_duration_ms = 0
+        self._kf_buttons: Dict[str, QToolButton] = {}
         self._text_drafts: Dict[str, str] = {}
         self._base_text: Dict[str, Any] = TextStyle().to_dict()
         super().__init__(parent)
@@ -169,7 +177,7 @@ class EffectControlsPanel(BasePanel):
         return toggle, body_layout
 
     @staticmethod
-    def _slider_row(parent_layout, label, low, high, value=0):
+    def _slider_row(parent_layout, label, low, high, value=0, stopwatch_btn=None):
         row = QHBoxLayout()
         slider = QSlider(Qt.Horizontal)
         slider.setRange(low, high)
@@ -179,8 +187,23 @@ class EffectControlsPanel(BasePanel):
         row.addWidget(QLabel(label), 1)
         row.addWidget(slider, 2)
         row.addWidget(readout)
+        if stopwatch_btn is not None:
+            row.addWidget(stopwatch_btn)
         parent_layout.addLayout(row)
         return slider, readout
+
+    def _stopwatch(self, param: str, object_name: str) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName(object_name)
+        button.setText("⏱")
+        button.setCheckable(True)
+        button.setFixedWidth(28)
+        button.setToolTip(
+            f"Add/remove {param} keyframe at the playhead"
+        )
+        button.clicked.connect(lambda _checked=False, p=param: self._on_stopwatch(p))
+        self._kf_buttons[param] = button
+        return button
 
     def setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -294,7 +317,12 @@ class EffectControlsPanel(BasePanel):
             form, "fades", "Fades && Opacity"
         )
         self._opacity, self._opacity_out = self._slider_row(
-            fade_box, "Opacity", 0, 100, 100
+            fade_box,
+            "Opacity",
+            0,
+            100,
+            100,
+            stopwatch_btn=self._stopwatch("opacity", "kf-opacity-btn"),
         )
         self._opacity.valueChanged.connect(
             lambda v: self._opacity_out.setText(f"{v / 100.0:.2f}")
@@ -317,7 +345,12 @@ class EffectControlsPanel(BasePanel):
             form, "motion", "Motion / Transform"
         )
         self._motion_scale, self._motion_scale_out = self._slider_row(
-            motion_box, "Scale", 10, 400, 100
+            motion_box,
+            "Scale",
+            10,
+            400,
+            100,
+            stopwatch_btn=self._stopwatch("scale", "kf-scale-btn"),
         )
         self._motion_scale_out.setText("100%")
         self._motion_scale.valueChanged.connect(
@@ -334,6 +367,8 @@ class EffectControlsPanel(BasePanel):
         pos_row.addWidget(self._pos_x, 1)
         pos_row.addWidget(QLabel("Pos Y"))
         pos_row.addWidget(self._pos_y, 1)
+        pos_row.addWidget(self._stopwatch("pos_x", "kf-pos-x-btn"))
+        pos_row.addWidget(self._stopwatch("pos_y", "kf-pos-y-btn"))
         motion_box.addLayout(pos_row)
         rotation_row = QHBoxLayout()
         self._rotation = QDoubleSpinBox()
@@ -378,11 +413,21 @@ class EffectControlsPanel(BasePanel):
             self._name.setText("No clip selected")
             self._path.setText("")
             self._info.setText("")
+            self._keyframes = {}
+            self._clip_start_ms = 0
+            self._clip_duration_ms = 0
+            self._sync_stopwatches()
             return
         self._name.setText(str(data.get("name", "Clip")))
         self._path.setText(str(data.get("path", "")))
-        start = int(data.get("start", 0))
+        _raw_start = data.get("start")
+        if _raw_start is None:
+            _raw_start = data.get("start_ms", 0)
+        start = int(_raw_start or 0)
         duration = int(data.get("duration", 0))
+        self._clip_start_ms = start
+        self._clip_duration_ms = duration
+        self._keyframes = copy.deepcopy(data.get("keyframes") or {})
         in_point = int(data.get("in_point_ms", 0))
         out_point = int(data.get("out_point_ms", duration))
         self._in_point.setValue(in_point)
@@ -441,7 +486,10 @@ class EffectControlsPanel(BasePanel):
         self._fade_in.setValue(fade_in)
         self._fade_out.setValue(fade_out)
         self._fade_toggle.setChecked(
-            opacity < 1.0 or fade_in > 0 or fade_out > 0
+            opacity < 1.0
+            or fade_in > 0
+            or fade_out > 0
+            or bool(self._keyframes.get("opacity"))
         )
 
         # Audio levels.
@@ -467,7 +515,90 @@ class EffectControlsPanel(BasePanel):
             or m_pos_x != 0
             or m_pos_y != 0
             or abs(m_rotation) > 1e-9
+            or bool(self._keyframes.get("scale"))
+            or bool(self._keyframes.get("pos_x"))
+            or bool(self._keyframes.get("pos_y"))
         )
+        self._sync_stopwatches()
+        self._refresh_keyframed_widgets()
+
+    def _local_ms(self) -> int:
+        local = self._playhead_ms - self._clip_start_ms
+        if self._clip_duration_ms > 0:
+            local = max(0, min(self._clip_duration_ms, local))
+        return max(0, local)
+
+    def _widget_value(self, param: str) -> float:
+        if param == "scale":
+            return self._motion_scale.value() / 100.0
+        if param == "pos_x":
+            return float(self._pos_x.value())
+        if param == "pos_y":
+            return float(self._pos_y.value())
+        return self._opacity.value() / 100.0
+
+    def _set_widget_value(self, param: str, value: float) -> None:
+        if param == "scale":
+            percent = max(10, min(400, int(round(value * 100))))
+            self._motion_scale.setValue(percent)
+            self._motion_scale_out.setText(f"{percent}%")
+        elif param == "pos_x":
+            self._pos_x.setValue(int(round(value)))
+        elif param == "pos_y":
+            self._pos_y.setValue(int(round(value)))
+        elif param == "opacity":
+            percent = max(0, min(100, int(round(value * 100))))
+            self._opacity.setValue(percent)
+            self._opacity_out.setText(f"{percent / 100.0:.2f}")
+
+    def _sync_stopwatches(self) -> None:
+        for param, button in self._kf_buttons.items():
+            button.blockSignals(True)
+            button.setChecked(bool(self._keyframes.get(param)))
+            button.blockSignals(False)
+
+    def _refresh_keyframed_widgets(self) -> None:
+        if not self._keyframes:
+            return
+        try:
+            tracks = keyframes_from_data(self._keyframes)
+        except Exception:
+            return
+        local = self._local_ms()
+        for param, track in tracks.items():
+            if param in ("scale", "pos_x", "pos_y", "opacity") and track.keyframes:
+                self._set_widget_value(param, track.evaluate(local))
+
+    def set_playhead_ms(self, position_ms: int) -> None:
+        self._playhead_ms = int(position_ms or 0)
+        self._refresh_keyframed_widgets()
+
+    def _on_stopwatch(self, param: str) -> None:
+        button = self._kf_buttons.get(param)
+        if self._clip_id is None:
+            if button is not None:
+                button.blockSignals(True)
+                button.setChecked(False)
+                button.blockSignals(False)
+            return
+        local = self._local_ms()
+        tracks = keyframes_from_data(self._keyframes)
+        track = tracks.get(param)
+        if track is None:
+            track = KeyframeTrack(param)
+        if track.remove_keyframe_at(local):
+            pass
+        else:
+            track.add_keyframe(local, self._widget_value(param), "linear")
+            if param == "opacity":
+                self._fade_toggle.setChecked(True)
+            else:
+                self._motion_toggle.setChecked(True)
+        tracks[param] = track
+        self._keyframes = keyframes_to_data(
+            {name: item for name, item in tracks.items() if item.keyframes}
+        )
+        self._sync_stopwatches()
 
     def _reset_motion(self) -> None:
         """Restore Motion/Transform widgets to identity values."""
@@ -475,6 +606,9 @@ class EffectControlsPanel(BasePanel):
         self._pos_x.setValue(0)
         self._pos_y.setValue(0)
         self._rotation.setValue(0.0)
+        for param in ("scale", "pos_x", "pos_y"):
+            self._keyframes.pop(param, None)
+        self._sync_stopwatches()
 
     def _apply(self) -> None:
         if self._clip_id is None:
@@ -537,9 +671,17 @@ class EffectControlsPanel(BasePanel):
             motion_scale, motion_pos_x = 1.0, 0
             motion_pos_y, motion_rotation = 0, 0.0
 
+        kf_out = copy.deepcopy(self._keyframes)
+        if not self._motion_toggle.isChecked():
+            for _param in ("scale", "pos_x", "pos_y"):
+                kf_out.pop(_param, None)
+        if not self._fade_toggle.isChecked():
+            kf_out.pop("opacity", None)
+
         self.properties_changed.emit(
             {
                 "id": self._clip_id,
+                "keyframes": kf_out,
                 "speed": self._speed.value(),
                 "in_point_ms": self._in_point.value(),
                 "out_point_ms": self._out_point.value(),

@@ -54,6 +54,7 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
             "Project / Media Bin",
             "Source Monitor",
             "Effects",
+            "Captions / Subtitles",
             "Effect Controls",
             "Color",
             "Export",
@@ -61,7 +62,7 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
             self.assertIn(name, titles)
 
     def test_panel_action_toggles_dock_visibility(self):
-        action = self._menu("View")[4]
+        action = self._menu("View")[5]
         dock = self.window.findChild(QDockWidget, "color_dock")
         action.setChecked(False)
         self.app.processEvents()
@@ -73,7 +74,7 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
         self.assertTrue(action.isChecked())
 
     def test_workspace_state_round_trip_keeps_panels(self):
-        action = self._menu("View")[4]
+        action = self._menu("View")[5]
         action.setChecked(False)
         self.app.processEvents()
         state = self.window.workspace_state()
@@ -93,7 +94,7 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
         # quadrant, Project bottom-left). Polish pass: the right Color
         # column is closed in Editing (shown only by the Color preset),
         # so reset leaves color_dock hidden.
-        self._menu("View")[4].setChecked(False)
+        self._menu("View")[5].setChecked(False)
         self.app.processEvents()
         self.assertTrue(self.window.reset_workspace())
         dock = self.window.findChild(QDockWidget, "color_dock")
@@ -141,7 +142,7 @@ class TestProfessionalWorkspaceUI(unittest.TestCase):
     def test_project_round_trip_restores_workspace(self):
         from src.core.project_file import load_project
 
-        self._menu("View")[4].setChecked(False)
+        self._menu("View")[5].setChecked(False)
         self.window._timeline_panel._track_height_spin.setValue(110)
         self.app.processEvents()
         with tempfile.TemporaryDirectory() as directory:

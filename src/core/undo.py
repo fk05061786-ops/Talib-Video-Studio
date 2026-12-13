@@ -30,6 +30,7 @@ class TimelineState:
     locked_tracks: List[int] = field(default_factory=list)
     hidden_tracks: List[int] = field(default_factory=list)
     markers: List[Dict[str, Any]] = field(default_factory=list)
+    subtitles: List[Dict[str, Any]] = field(default_factory=list)
     # Source-patch targets (Phase 3): track index per type, -1 = off,
     # None = unspecified (older project files fall back to defaults).
     video_target: Optional[int] = None
@@ -44,6 +45,7 @@ class TimelineState:
             locked_tracks=list(self.locked_tracks),
             hidden_tracks=list(self.hidden_tracks),
             markers=copy.deepcopy(self.markers),
+            subtitles=copy.deepcopy(getattr(self, "subtitles", []) or []),
             video_target=self.video_target,
             audio_target=self.audio_target,
         )

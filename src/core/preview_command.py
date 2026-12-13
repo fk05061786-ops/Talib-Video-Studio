@@ -15,6 +15,8 @@ from functools import lru_cache
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from src.core.chroma import build_chroma_filter
+from src.core.keyframes import keyframe_entries, keyframe_expression
+from src.core.subtitles import normalize_cues
 from src.core.ffmpeg_runner import no_window_creationflags
 from src.core.grading import build_grade_filter, build_lut_filter, normalize_grade
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
@@ -295,6 +297,133 @@ def _transform_filters(
     return out
 
 
+def _animated_transform_filters_preview(clip, width, height, fps, base_ms, pre_roll_ms):
+    keyframes = clip.get("keyframes")
+    scale_entries = keyframe_entries(keyframes, "scale")
+    posx_entries = keyframe_entries(keyframes, "pos_x")
+    posy_entries = keyframe_entries(keyframes, "pos_y")
+    if not scale_entries and not posx_entries and not posy_entries:
+        return _transform_filters(
+            width,
+            height,
+            clip.get("scale", 1.0),
+            clip.get("pos_x", 0),
+            clip.get("pos_y", 0),
+            clip.get("rotation", 0.0),
+        )
+    try:
+        static_scale = float(clip.get("scale", 1.0))
+    except (TypeError, ValueError):
+        static_scale = 1.0
+    try:
+        rotation_deg = float(clip.get("rotation", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        rotation_deg = 0.0
+    try:
+        static_px = int(clip.get("pos_x", 0) or 0)
+    except (TypeError, ValueError):
+        static_px = 0
+    try:
+        static_py = int(clip.get("pos_y", 0) or 0)
+    except (TypeError, ValueError):
+        static_py = 0
+    t_offset = (base_ms - pre_roll_ms - int(clip.get("start_ms", 0) or 0)) / 1000.0
+    # F2 v2 mirror of sequence_renderer._animated_transform_filters:
+    # canvas crop/pad first, then supersampled zoompan with z=value
+    # and literal s=WxH. zoompan clamps zoom<1 to the full frame, so
+    # animated scale below 1.0 renders as 1.0 in preview too.
+    out = []
+    if not scale_entries and static_scale != 1.0:
+        out.append(f"scale=iw*{static_scale:.6f}:ih*{static_scale:.6f}")
+    if rotation_deg:
+        rad = math.radians(rotation_deg)
+        out.append(
+            f"rotate={rad:.6f}:"
+            f"ow=iw*abs(cos({rad:.6f}))+ih*abs(sin({rad:.6f})):"
+            f"oh=iw*abs(sin({rad:.6f}))+ih*abs(cos({rad:.6f})):"
+            f"fillcolor=black"
+        )
+    _px = 0 if (posx_entries or posy_entries) else static_px
+    _py = 0 if (posx_entries or posy_entries) else static_py
+    out.append(
+        f"crop=min(iw\\,{width}):min(ih\\,{height}):"
+        f"min(max(0\\,(iw-{width})/2{_px:+d})\\,max(0\\,iw-{width})):"
+        f"min(max(0\\,(ih-{height})/2{_py:+d})\\,max(0\\,ih-{height}))"
+    )
+    out.append(
+        f"pad={width}:{height}:"
+        f"min(max(0\\,(ow-iw)/2{_px:+d})\\,max(0\\,ow-iw)):"
+        f"min(max(0\\,(oh-ih)/2{_py:+d})\\,max(0\\,oh-ih))"
+    )
+    if scale_entries:
+        rate_value = float(fps) if fps and float(fps) > 0 else 30.0
+        expr = keyframe_expression(
+            scale_entries, var="in", offset=t_offset, rate=1.0 / rate_value, escape_commas=True
+        )
+        out.append("scale=iw*4:ih*4")
+        out.append(
+            "zoompan=z='max(1\\,(" + expr + "))':"
+            "x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=1:"
+            f"s={width * 4}x{height * 4}"
+        )
+        out.append("scale=iw/4:ih/4")
+    if posx_entries or posy_entries:
+        expr_x = (
+            keyframe_expression(posx_entries, var="t", offset=t_offset, escape_commas=True)
+            if posx_entries
+            else f"{static_px:.6f}"
+        )
+        expr_y = (
+            keyframe_expression(posy_entries, var="t", offset=t_offset, escape_commas=True)
+            if posy_entries
+            else f"{static_py:.6f}"
+        )
+        mx = (
+            int(math.ceil(max(abs(float(e.value)) for e in posx_entries)))
+            if posx_entries
+            else abs(static_px)
+        )
+        my = (
+            int(math.ceil(max(abs(float(e.value)) for e in posy_entries)))
+            if posy_entries
+            else abs(static_py)
+        )
+        w2 = width + 2 * mx
+        h2 = height + 2 * my
+        out.append(
+            f"crop=min(iw\\,{w2}):min(ih\\,{h2}):"
+            f"'max(0\\,(iw-{w2})/2)':'max(0\\,(ih-{h2})/2)'"
+        )
+        out.append(f"pad={w2}:{h2}:(ow-iw)/2:(oh-ih)/2")
+        out.append(
+            f"crop={width}:{height}:"
+            f"'min(max(0\\,{mx}-({expr_x}))\\,{2 * mx})':"
+            f"'min(max(0\\,{my}-({expr_y}))\\,{2 * my})'"
+        )
+    # No pos keyframes: canvas crop/pad above applied static pos.
+    return out
+
+
+def _subtitle_drawtexts(cues, base_ms):
+    out = []
+    for cue in normalize_cues(cues):
+        style = cue.get("style") or {}
+        rendered = _drawtext_filter(
+            {
+                "text": str(cue.get("text", "")).replace("\n", " "),
+                "position": str(style.get("position", "bottom")),
+                "size": int(style.get("font_size", 48) or 48),
+                "color": str(style.get("color", "white")),
+                "start_sec": float(cue.get("start_ms", 0) or 0) / 1000.0,
+                "end_sec": float(cue.get("end_ms", 0) or 0) / 1000.0,
+            },
+            -base_ms / 1000.0,
+        )
+        if rendered:
+            out.append(rendered)
+    return out
+
+
 def _composed_clip_filters(
     clip: Dict[str, Any],
     width: int,
@@ -327,13 +456,8 @@ def _composed_clip_filters(
         f"scale={width}:{height}:force_original_aspect_ratio=decrease"
     )
     filters.extend(
-        _transform_filters(
-            width,
-            height,
-            clip.get("scale", 1.0),
-            clip.get("pos_x", 0),
-            clip.get("pos_y", 0),
-            clip.get("rotation", 0.0),
+        _animated_transform_filters_preview(
+            clip, width, height, fps, base_ms, pre_roll_ms
         )
     )
     drawtext = _drawtext_filter(
@@ -342,7 +466,23 @@ def _composed_clip_filters(
     )
     if drawtext:
         filters.append(drawtext)
-    if for_xfade:
+    opacity_entries = keyframe_entries(clip.get("keyframes"), "opacity")
+    if opacity_entries:
+        _t_off = (base_ms - pre_roll_ms - int(clip.get("start_ms", 0) or 0)) / 1000.0
+        _expr = keyframe_expression(
+            opacity_entries, var="T", offset=_t_off, escape_commas=True
+        )
+        if for_xfade:
+            filters.append(
+                f"format=gbrp,geq=r='r(X\\,Y)*({_expr})':"
+                f"g='g(X\\,Y)*({_expr})':b='b(X\\,Y)*({_expr})'"
+            )
+        else:
+            filters.append(
+                f"format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':"
+                f"a='alpha(X\\,Y)*({_expr})',format=rgba"
+            )
+    elif for_xfade:
         if clip["opacity"] < 1.0:
             # ``xfade`` has no alpha channel, so dim the RGB planes instead;
             # an RGBA alpha channel would be dropped by the pixel format.
@@ -350,8 +490,9 @@ def _composed_clip_filters(
                 f"format=gbrp,colorchannelmixer=rr={clip['opacity']:.3f}:"
                 f"gg={clip['opacity']:.3f}:bb={clip['opacity']:.3f}"
             )
+    if for_xfade:
         filters.append("format=yuv420p")
-    else:
+    elif not opacity_entries:
         filters.append("format=yuva420p")
         if clip["opacity"] < 1.0:
             filters.append(f"colorchannelmixer=aa={clip['opacity']:.3f}")
@@ -427,6 +568,10 @@ def build_composed_preview_command(
         window_ms = max(500, min(10000, sequence_end - base_ms + 500))
     window_sec = window_ms / 1000.0
 
+    cue_filters = _subtitle_drawtexts(
+        getattr(state, "subtitles", []) or [], base_ms
+    )
+    cue_chain = (",".join(cue_filters) + ",") if cue_filters else ""
     fade_in, fade_out = _transition_fades(state)
     video_ids = {clip["id"] for clip in video}
     source_to_target: Dict[str, str] = {}
@@ -474,11 +619,20 @@ def build_composed_preview_command(
     ]
     if not video:
         source = f"color=c=black:s={width}x{height}:r={rate:.6f}:d={window_sec:.3f}"
-        output += [
-            "-f", "lavfi", "-i", source,
-            "-f", "rawvideo", "-pix_fmt", "rgb24",
-            *_fps_mode_args(ffmpeg_bin),
-        ]
+        if cue_filters:
+            output += [
+                "-f", "lavfi", "-i", source,
+                "-filter_complex", "0:v," + ",".join(cue_filters) + "[vout]",
+                "-map", "[vout]",
+                "-f", "rawvideo", "-pix_fmt", "rgb24",
+                *_fps_mode_args(ffmpeg_bin),
+            ]
+        else:
+            output += [
+                "-f", "lavfi", "-i", source,
+                "-f", "rawvideo", "-pix_fmt", "rgb24",
+                *_fps_mode_args(ffmpeg_bin),
+            ]
     else:
         for clip in video:
             elapsed = max(0, base_ms - clip["start_ms"])
@@ -552,7 +706,7 @@ def build_composed_preview_command(
                 f"[c0][c1]xfade=transition={kind}:"
                 f"duration={duration / 1000.0:.3f}:offset={offset / 1000.0:.3f}[xf]"
             )
-            parts.append("[xf]format=rgb24[vout]")
+            parts.append(f"[xf]{cue_chain}format=rgb24[vout]")
         else:
             parts.append(
                 f"color=c=black:s={width}x{height}:r={rate:.6f}:d={window_sec:.3f}[base]"
@@ -591,7 +745,7 @@ def build_composed_preview_command(
                     f"[{current}][{label}]overlay=x=0:y=0:eof_action=pass[{merged}]"
                 )
                 current = merged
-            parts.append(f"[{current}]format=rgb24[vout]")
+            parts.append(f"[{current}]{cue_chain}format=rgb24[vout]")
         output += ["-filter_complex", ";".join(parts), "-map", "[vout]"]
 
     output += [
