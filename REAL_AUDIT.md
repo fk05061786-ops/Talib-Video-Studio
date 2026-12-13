@@ -35,3 +35,48 @@ STRICT rule follow hui: `C:\Users\asus\TalibTestClips` sirf read-only import hua
 - Dialogs: native Windows dialog rect run-to-run badalta hai (960x540 ya full-screen) — filename field par click **dialog-rect fraction (0.30w, 0.905h)** se dono states mai sahi lagta hai; fir Ctrl+A + type + Enter.
 - Save verify: titlebar focus + Ctrl+S ke baad .tvs mtime change zaroor check karna (focus text-field mai ho to Ctrl+S eventFilter guard se ignore hota hai).
 - Playback measurement: Play click timestamps driver-logged; wall_play = pause_click − play_click; deltaTC Program timecode screenshots se (crop rel (1195,105) 280x50, 3x upscale, viewed).
+
+---
+
+# Phase 6 Cross-Audit (2026-12-13) — main repo vs old-repo Phase 6 report
+
+Base: issue repo `C:\Users\asus\MasterWorkspace\projects\Talib-Video-Studio-main`, HEAD `7b20906` (`docs: REAL_AUDIT real EXE measurement report (2026-12-10)`), branch `master`, status CLEAN at audit start. EXE tested: `dist\TalibVideoStudio\TalibVideoStudio.exe` (2,149,322 B, built 2026-12-10; `94c6d29`/`7b20906` docs-only after it), bundled FFmpeg/FFprobe 9.1 at `dist\TalibVideoStudio\_internal\bin\`. **Measure-only — is section ke liye koi code change nahi.** GUI drivers/screenshots scratch mai: `C:\Users\asus\MasterWorkspace\scratch\talib_phase6_audit\` (`drive_stage1_launch.py`, `drive_stage2a_import_save.py`, `drive_stage2b_seek_source_ec.py`, `drive_stage2c_finish.py`, `shots\`, `stage*_log.json`). Original media `TalibTestClips\1.mp4` sirf read-only import hua; save sirf scratch `.tvs` par (`phase6_audit_test.tvs`, 3278 B). Reference: old-repo Phase 6 report `C:\Users\asus\Desktop\Talib_Video_Studio_Phase6_Test_Report.md` (tested on HEAD `e967bc1`).
+
+## Q1 — Phase 6 ke 4 bugs: is repo mai pehle se fix hain? Commit hash ke saath
+
+| Bug (Phase 6 report) | Is repo mai? | Commit | Saboot |
+|---|---|---|---|
+| 1. Partial export-settings reset (import ka partial dict grade/chroma/proxy wipe karta tha) | **FIXED** | `08721b6` "Proxy settings persist across project save/reopen and import" | Guards `export_panel.py:472` (`"grade" in settings`), `:483` chroma, `:506` proxy; comment `:468-471` partial-dict rationale. Nuance: resolution/fps/preset abhi bhi unconditional hain (`:441-454`) — partial dict mai wo keys na hon to teeno reset hote hain; import ka dict resolution+fps deta hai is liye import-path par symptom gone hai. |
+| 2. Media Bin drag-to-timeline mime broken (dead `startDrag`) | **FIXED** | `0ddba2b` "Bugfix 3 (real-test): Media Bin drag-to-timeline works…" | `_ClipListWidget.mimeData` override file URLs + `application/x-talib-clip` emit karta hai (HEAD mai maujood; prior Dec-10 audit item 4f ne bin→timeline drag PASS bhi measure kiya tha). |
+| 3. Preview raw-pipe short read (single `read()` short chunk ⇒ 0 frames) | **FIXED** | `8619905` "fix: load preview frames by fixing seek units and pipe reads" (2026-12-05) | `PreviewDecodeWorker.run` ab exact-read loop hai (`while len<frame_size: read(rest)`). `bufsize=0` retained hai lekin loop ki wajah se symptom khatam. |
+| 4. Preview seek fps resync (4000 ms seek 13333 ms jump) | **PARTIAL — symptom is EXE par reproduce hota hai** | `8619905` (seek-units fix) | Caller fix hai (`main_window.py:1318/1334` `frame_from_ms(…,fps)`), lekin `engine.set_project()` sirf wiring par hai (`main_window.py:983`); import project fps=100 set karta hai (`:2621`) bina engine resync kiye, aur engine `_emit_position` (`preview_engine.py:425-433`) stale `self._fps` (30) se ms convert karta hai. **EXE proof (shot `32_meter_play2.png`):** fresh import `1.mp4` (100 fps, 9.6 s) ke baad Program Play — wall ~2.4 s mai Program TC `00:00:05:07`, timeline TC `00:00:05:23` (~2.2× fast; stale-30 conversion ka expected 3.33× frame-drain limits se kam). Old-repo Phase 6 fix (`_sync_preview_project`) ka equivalent yahan nahi hai. |
+
+## Q2 — Report ke unresolved items: is EXE par reproduce?
+
+- **Frame-step skip → WORSE / REPRODUCES (different form).** Source Monitor transport is EXE par automation se **inert** mila: bin double-click se frame load hota hai (first frame dikhta hai), lekin Source Play (2 s), Pause, Frame>, aur scrubber click ke baad bhi source TC `00:00:00:00`, overlay `SOURCE 00:00:00:00`, scrubber 0 par raha (shots `24_source_midplay.png`, `25_source_later.png`, `27_source_stepped.png`, crops `crop_srcwide_*.png`; 6+ attempts, 2 sessions). Frame-stepping demonstrate hi nahi ho saka. Caveat: synthetic-click focus limitation possible hai, lekin buttons verified coords par the aur Program Play usi session mai kaam kiya — is liye "source transport inert (automation-observed)" report kar rahe hain, conclusive app-bug claim nahi.
+- **Window title "Untitled" after save → REPRODUCES.** Save As se `phase6_audit_test.tvs` (3278 B) sahi save hua, lekin Win32 window title (`GetWindowText`) save ke baad bhi **`Untitled Project — Talib Video Studio`** raha; baad mai Ctrl+S par bhi nahi badla. (Named project *open* karne par title project name dikhata hai — prior screenshots `Gaps Recheck`, `c1_reopen` — sirf save-path title update missing hai.)
+
+## Q3 — Report ke features: is repo / EXE par PASS-FAIL
+
+| Feature | Verdict | Saboot |
+|---|---|---|
+| 5 workspaces (Editing/Color/Effects/Audio/Export) | **PASS** | Teeno stages mai 5 buttons clicked; dock changes visually verified (`ws_audio.png`, `ws_export.png`: Audio mai Color dock raised + meter strip, Export mai Export Panel right). |
+| Audio meters | **PRESENT, movement NOT verified** | `MasterAudioMeter` strip timeline ke right par har shot mai visible hai (green/yellow bars), lekin idle/play/pause screenshots (`31_meter_play1.png`, `32_meter_play2.png`, `33_meter_paused.png`) mai identical dikha — level movement observe nahi hui. |
+| Keyframes — opacity | **PRESENT (static slider); GUI apply is run mai complete nahi hua** | Fades & Opacity group mai Opacity slider screenshot-confirmed (`10_ec_selected.png`, `crop_econtrols.png`); code path `workspace.py:295`/`:455-473`. Is audit ki drag clicks offset miss hue (checkbox label par click, thumb drag crash) is liye `.tvs` mai opacity write re-prove nahi hua — checkbox+Apply gated EC design hai. |
+| Keyframes — scale | **FAIL (absent)** | EC mai koi scale control nahi (screenshot); `sequence_renderer.py` mai bhi scale support nahi (sirf `pos_x`). |
+| Keyframes — position | **FAIL (absent UI)** | Koi Position X/Y control EC/UI mai nahi; renderer mai sirf `pos_x` field hai, `pos_y` nahi. |
+| Keyframe animation (edit UI) | **FAIL (absent UI)** | Core `src/core/keyframes.py` + `integration.py` evaluation maujood hai, lekin `grep -i keyframe src/ui` = **0 matches** — keyframe banane/edit karne ka koi UI nahi. |
+| Subtitle add / burn-in UI | **FAIL (absent UI)** | Core plumbing hai (`subtitles.py`, SRT builder, `subtitle_cues` ffmpeg plumbing), lekin `grep -i subtitle src/ui` = **0 matches** — koi Subtitles panel/dock/add control nahi; kisi workspace screenshot mai Subtitles dock nahi dikha. |
+
+Note: EC clip-selection header is run mai A1 par aaya (`Track 2 | Start 0 ms | Duration 9600 ms`) — timeline row coords layout-dependent hain. Timecode-entry/ruler synthetic seek inputs ne is session mai seek engage nahi kiya (Program TC-entry `22_tc_entry.png` no-move; ruler drag `21_ruler_drag.png` playhead 0), is liye Bug-4 verdict playback-rate evidence par based hai, seek-click par nahi.
+
+## Q4 — Final video: ffprobe + volumedetect (fresh, bundled tools)
+
+`C:\Users\asus\Desktop\Talib_Video_Studio_Test_Final.mp4` — size **44,332,856 B**, format duration **26.733333 s**, bit_rate 13,266,690. Video: **h264 1920×1080, r_frame_rate 30/1, avg 30/1, nb_frames 802, duration 26.733333 s**. Audio: **aac 48000 Hz, stereo, nb_frames 1254, duration 26.720000 s**. volumedetect: **mean_volume −7.5 dB, max_volume 0.0 dB, histogram_0db = 116559**. Phase 6 measurements se identical.
+
+## Honest caveats (Phase 6 cross-audit)
+
+1. GUI automation limits: kuch synthetic inputs (ruler click/drag, TC-entry, EC drag) is session mai engage nahi hue — jahan verdict in par dependent tha wahan upar explicitly "inconclusive / not re-proven" likha hai, PASS claim nahi kiya.
+2. Source-transport inert finding automation-observed hai; manual real-mouse recheck recommended hai before treating as confirmed bug.
+3. Bug 4 ka EXE proof playback-rate (2.2×) par based hai; exact factor drain/frame-drop se badalta hai, direction (fast) aur code mechanism (no fps resync) dono consistent hain.
+4. Is audit mai **koi code change nahi**; drivers/screenshots sirf scratch (`talib_phase6_audit`) mai hain. Ye section commit hoga, **push nahi**.
