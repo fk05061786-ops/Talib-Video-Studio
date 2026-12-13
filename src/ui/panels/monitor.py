@@ -85,6 +85,13 @@ class _FFmpegSourcePlayer:
         self._duration_ms = int(seconds * 1000) if seconds > 0 else 0
         self._position_ms = 0
         self._rate = 1.0
+        # Keep the engine in the media's fps/resolution so emitted
+        # positions convert back to the same milliseconds the panel uses.
+        try:
+            rate = float(info.get("fps", 30.0) or 30.0)
+        except (TypeError, ValueError):
+            rate = 30.0
+        self.engine.set_project(rate, str(info.get("resolution") or "1920x1080"))
         self.engine.seek(0)
 
     def position(self) -> int:

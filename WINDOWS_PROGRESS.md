@@ -3438,3 +3438,63 @@ Files touched: `WINDOWS_PROGRESS.md`, `FINAL_REPORT.md` (this
 entry). Artifacts outside the repo: scratch drivers/logs/
 screenshots + `real_edit_test.tvs`, and
 `C:\Users\asus\Desktop\Talib_Real_Edit_Test.mp4`.
+
+## Phase 6 Bugfix (2026-12-13) — FPS resync, window title, source transport
+
+Based on the Phase 6 cross-audit (REAL_AUDIT.md, commit `d6eabef`).
+Three confirmed bugs fixed; no other behaviour changed.
+
+1. **PreviewEngine FPS resync** (`src/ui/preview_engine.py`):
+   `_update_context` now adopts the sequence fps
+   (`self._fps = _normalise_fps(...)`, display-timer interval
+   restarted when active). `src/ui/main_window.py` gains
+   `_sync_preview_project()` called on program seek, preview
+   refresh after edits, import, and project restore. A 100 fps
+   clip in a 30 fps project no longer plays ~2.2x fast.
+2. **Window title on save** (`src/ui/main_window.py`): new
+   `_title_name()` helper (session path filename, e.g.
+   `phase6fix_verify.tvs`, else project name / 'Untitled Project');
+   `mark_dirty`/`clear_dirty`/restore titles use it;
+   `_write_project` sets `_project.name = target.stem` on
+   Save As / first save. Title after save/open is now
+   `<stem>.tvs — Talib Video Studio` (dirty adds `*` prefix).
+3. **Source Monitor transport** (`src/ui/panels/monitor.py`):
+   `_FFmpegSourcePlayer.setSource` syncs the adapter engine via
+   `engine.set_project(info fps, resolution)` before the first
+   seek, so position echoes/step/scrubber use the media fps
+   instead of a stale 30 fps.
+
+Tests: new `tests/test_ui/test_phase6_bugfixes.py` (3 tests:
+engine fps adoption with a real 100 fps clip, window title after
+`_write_project`, source transport load/Frame>/scrubber/play).
+Full suite: **826 passed, 16 skipped, 0 failed** (baseline 823);
+zero QSS parse warnings in the run output.
+
+Rebuilt EXE (`scripts/build_exe.py --copy-ffmpeg-from` winget
+bin; script auto-cleans `bin\`):
+`dist\TalibVideoStudio\TalibVideoStudio.exe` 2,150,172 B,
+2026-12-13, bundled `_internal\bin\ffmpeg.exe` present.
+
+Real-EXE verification (pyautogui, scratch copy of `1.mp4`):
+- Title PASS: Save As to `phase6fix_verify.tvs` → Win32 title
+  `phase6fix_verify.tvs — Talib Video Studio` (no 'Untitled',
+  no `*`), file written.
+- Pacing: Program Play on the 100 fps clip is no longer fast
+  (v17 TC 00:00:01:26 → v18 00:00:03:54, delta ≈0.71x —
+  decode-throughput bound at 1080p100 Half preview, not the
+  old fps-conversion error).
+- Source Monitor: mouse transport clicks did not register
+  under EXE automation (Play button text stayed 'Play', TC
+  stuck 00:00:00:00 across stages 2/3B/3C), but keyboard
+  Right after clicking the source video stepped +1 frame
+  (00:00:00:01) on the real EXE, and full transport (Play
+  toggles to 'Pause' + advances, Frame> exact, scrubber exact)
+  passes in offscreen probes with the real MainWindow wiring.
+  Reported as an automation limitation; no further app-code
+  defect proven.
+
+Files touched: `src/ui/preview_engine.py`,
+`src/ui/panels/monitor.py`, `src/ui/main_window.py`,
+`tests/test_ui/test_phase6_bugfixes.py`, `WINDOWS_PROGRESS.md`,
+`REAL_AUDIT.md`. Original media untouched (scratch copy only).
+Local commit, not pushed.

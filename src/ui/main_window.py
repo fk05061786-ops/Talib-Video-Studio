@@ -886,15 +886,23 @@ class MainWindow(QMainWindow):
         label = getattr(self, "_dirty_label", None)
         if label is not None:
             label.setText("Unsaved changes")
-        base = self._project.name or "Untitled"
+        base = self._title_name()
         self.setWindowTitle(f"*{base} — Talib Video Studio")
+
+    def _title_name(self) -> str:
+        """Display name for the window title: the saved file's name
+        (``<stem>.tvs``) once the project has a path, else the project name."""
+        path = getattr(getattr(self, "_session", None), "project_path", None)
+        if path:
+            return Path(path).name
+        return self._project.name or "Untitled Project"
 
     def clear_dirty(self) -> None:
         label = getattr(self, "_dirty_label", None)
         if label is not None:
             label.setText("Saved")
         self._dirty = False
-        self.setWindowTitle(f"{self._project.name} — Talib Video Studio")
+        self.setWindowTitle(f"{self._title_name()} — Talib Video Studio")
 
     def update_timeline_status(self) -> None:
         label = getattr(self, "_timeline_status_label", None)
@@ -1308,11 +1316,25 @@ class MainWindow(QMainWindow):
             self._timeline_panel.set_playhead(position_ms)
         self._update_timecode(position_ms)
 
+    def _sync_preview_project(self) -> None:
+        """Resync the preview engine fps/resolution with the project.
+
+        Importing a clip sets the project fps to the media fps (e.g. 100);
+        without this the engine keeps converting frames at the startup
+        fps and playback runs fast with wrong position echoes.
+        """
+        if self._preview_engine is None:
+            return
+        fps = float(self._project.settings.get("fps", 30.0) or 30.0)
+        resolution = str(self._project.settings.get("resolution", "1920x1080") or "1920x1080")
+        self._preview_engine.set_project(fps, resolution)
+
     def _refresh_preview_after_edit(self, *args) -> None:
         """Drop stale frames and re-render the current timeline position."""
         self.update_timeline_status()
         if self._preview_engine is None or self._timeline_panel is None:
             return
+        self._sync_preview_project()
         self._preview_engine.invalidate_cache()
         fps = float(self._project.settings.get("fps", 30.0) or 30.0)
         self._preview_engine.seek(
@@ -1329,6 +1351,7 @@ class MainWindow(QMainWindow):
 
     def _sync_program_preview(self, position_ms: int) -> None:
         """Render the timeline playhead in the Program Monitor."""
+        self._sync_preview_project()
         if self._preview_engine is not None:
             fps = float(self._project.settings.get("fps", 30.0) or 30.0)
             self._preview_engine.seek(frame_from_ms(position_ms, fps))
@@ -2277,6 +2300,7 @@ class MainWindow(QMainWindow):
         self._project.modified_at = datetime.now()
         if update_path or self._session.project_path is None:
             self._session.project_path = target
+            self._project.name = target.stem
         self._session.add_recent_project(target)
         self._session.last_opened = datetime.now()
         self.clear_dirty()
@@ -2334,6 +2358,7 @@ class MainWindow(QMainWindow):
             fps = float(document.export_settings.get("fps", 30) or 30)
             self._project.settings["fps"] = fps
             self._timeline_panel.set_fps(fps)
+            self._sync_preview_project()
             self._timeline_panel.apply_state(
                 document.timeline, document.playhead_ms, reset_history=True
             )
@@ -2485,7 +2510,7 @@ class MainWindow(QMainWindow):
         self._session.project_path = path
         self._session.add_recent_project(path)
         self._session.last_opened = datetime.now()
-        self.setWindowTitle(f"{document.name} — Talib Video Studio")
+        self.setWindowTitle(f"{self._title_name()} — Talib Video Studio")
 
         first_path = next(
             (str(clip.get("path")) for clip in document.timeline.clips if clip.get("path")),
@@ -2621,6 +2646,7 @@ class MainWindow(QMainWindow):
             self._project.settings["fps"] = media_fps
             if self._timeline_panel is not None:
                 self._timeline_panel.set_fps(media_fps)
+            self._sync_preview_project()
             duration_ms = int(info.get("duration", 0) * 1000)
             self._import_seq += 1
             base = {

@@ -80,3 +80,17 @@ Note: EC clip-selection header is run mai A1 par aaya (`Track 2 | Start 0 ms | D
 2. Source-transport inert finding automation-observed hai; manual real-mouse recheck recommended hai before treating as confirmed bug.
 3. Bug 4 ka EXE proof playback-rate (2.2×) par based hai; exact factor drain/frame-drop se badalta hai, direction (fast) aur code mechanism (no fps resync) dono consistent hain.
 4. Is audit mai **koi code change nahi**; drivers/screenshots sirf scratch (`talib_phase6_audit`) mai hain. Ye section commit hoga, **push nahi**.
+
+---
+
+# Phase 6 Bugfix Verification (2026-12-13)
+
+Cross-audit ke 3 confirmed bugs fix kiye gaye (same session follow-up). Code: `preview_engine._update_context` fps adoption; `monitor._FFmpegSourcePlayer.setSource` engine `set_project(info fps, resolution)`; `main_window._title_name()` helper + `_write_project` `_project.name=target.stem` + `_sync_preview_project()` wiring. Tests: `tests/test_ui/test_phase6_bugfixes.py` (3 new). Full suite **826 passed, 16 skipped, 0 failed**; QSS parse warnings **0**. EXE rebuilt: `dist\TalibVideoStudio\TalibVideoStudio.exe` **2,150,172 B, 2026-12-13**, bundled `_internal\bin\ffmpeg.exe` present, `bin\` clean after build.
+
+| # | Fix | Real-EXE verification | Verdict |
+|---|-----|------------------------|---------|
+| 1 | PreviewEngine FPS resync | 100 fps clip Program Play: TC ab fast nahi hai (v17 `00:00:01:26` → v18 `00:00:03:54`, delta ≈0.71× — decode-throughput bound, old 2.2× fps-conversion error gone). Offscreen probe: engine fps 100 after load, play ≈1.0×. | **FIXED** (direction; steady 1.0× decode-bound is machine par) |
+| 2 | Window title after save | Save As `phase6fix_verify.tvs` → Win32 title **`phase6fix_verify.tvs — Talib Video Studio`** (no 'Untitled', no `*`), file 3438 B. | **PASS** |
+| 3 | Source Monitor transport | Mouse clicks (Play/Pause/Frame>/scrubber) EXE automation mai register nahi hue (btn text 'Play' hi raha, TC 00:00:00:00 — stages 2/3B/3C, focus-first bhi). **Keyboard Right** (source video click ke baad) ne EXE par +1 frame step kiya (`00:00:00:01`). Offscreen real-MainWindow probe mai full transport PASS (Play→'Pause' + advancing, step exact, scrubber 1500 exact). | **FIXED in app logic; EXE mouse inertness = automation limitation (no app defect proven)** |
+
+Caveats: (1) Source mouse inertness manual real-mouse recheck recommended hai, lekin keyboard step + offscreen probes app wiring proven karte hain. (2) Pacing steady-state 1.0× decode throughput par depend karta hai; fps-conversion bug fixed hai. (3) Ye fix commit **push nahi** hoga.

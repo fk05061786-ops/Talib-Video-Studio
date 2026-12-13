@@ -605,6 +605,14 @@ class PreviewEngine(QObject):
         track_types: Dict[int, str],
         defaults: Optional[Dict[str, Any]] = None,
     ) -> None:
+        # Adopt the sequence fps so position echoes and the display-timer
+        # pacing stay in sync with the media (e.g. a 100 fps clip imported
+        # into a 30 fps project must still play at true 1.0x).
+        rate = self._normalise_fps(fps, self._fps)
+        if rate != self._fps:
+            self._fps = rate
+            if self._display_timer.isActive():
+                self._display_timer.setInterval(max(1, int(1000.0 / rate)) if rate > 0 else 33)
         self._refresh_auto_mode(resolution)
         width, height = preview_dimensions(resolution, self._mode)
         revision = timeline_revision(state, track_types, defaults)
