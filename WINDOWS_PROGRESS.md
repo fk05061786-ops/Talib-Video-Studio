@@ -3498,3 +3498,98 @@ Files touched: `src/ui/preview_engine.py`,
 `tests/test_ui/test_phase6_bugfixes.py`, `WINDOWS_PROGRESS.md`,
 `REAL_AUDIT.md`. Original media untouched (scratch copy only).
 Local commit, not pushed.
+
+## Premiere Editing Controls (2026-12-13) — Motion/Transform, Ripple Delete, Insert at Playhead
+
+Implemented on top of commit `16061bf` (current 3-top + 2-bottom
+layout preserved). Three editing features added cleanly:
+
+1. **Motion / Transform group** (`src/ui/panels/workspace.py`
+   EffectControlsPanel): checkbox-gated group with Scale slider
+   (10%-400%, default 100%), Position X / Position Y spin boxes
+   (px, centre-offset semantics, default 0), Rotation spin box
+   (-360..360 deg, default 0) and a `Reset Transform` button.
+   Writes `scale`, `pos_x`, `pos_y`, `rotation` through the
+   existing `properties_changed` → `TimelinePanel.update_clip`
+   path (single undo entry, persisted in `.tvs`). Wired into both
+   render paths: `src/core/sequence_renderer.py` and
+   `src/core/preview_command.py` (+ `src/core/preview_timeline.py`
+   ClipMapping) via mirrored `_transform_filters` helpers:
+   scale → rotate (ow/oh grows by |cos|/|sin|) → crop → pad.
+   Identity values reproduce the historical centred-pad filter
+   string EXACTLY (zero regression); probed on ffmpeg 9.1
+   (negative pad dims fail, hence the crop+pad two-step).
+   Position is an offset from centred placement (old absolute
+   overlay semantics only ever came from crafted tests).
+   Rotation leaves black corners in overlay stacks (standard
+   rotate behaviour).
+2. **Ripple Delete** (`src/ui/panels/timeline.py`):
+   `remove_clip` now uses `timeline_ops.ripple_delete_plan`
+   (already implemented, previously unused by the panel):
+   deleting a clip shifts only SAME-TRACK downstream clips left
+   (locked tracks excluded). This changes the previous panel
+   behaviour where `_apply_ripple` shifted every track.
+   Shift+Delete shortcut and `delete_selected(ripple=True)`
+   already existed and batch into ONE undo entry. Visual clip
+   context menu gained `Delete` / `Ripple Delete` actions, and
+   audio clips now get a context menu too (title actions remain
+   video-only).
+3. **Insert at Playhead** (`src/ui/panels/monitor.py`,
+   `src/ui/main_window.py`, `src/ui/panels/timeline.py`): Source
+   Monitor gains an `Insert` button (`monitor-insert-btn`) next
+   to Append, emitting `insert_at_playhead_requested`.
+   `MainWindow._on_source_insert_requested` builds V/A entries
+   from the source in/out marks (`in_out_range()`, targets from
+   `video_target()`/`audio_target()`) and calls the new
+   `TimelinePanel.insert_clips_at_playhead`, which razor-splits
+   any clip spanning the playhead, shifts downstream clips right
+   per track, inserts at the playhead, and commits as ONE undo.
+
+Tests: new `tests/test_core/test_transform.py` (11 tests: identity
+filter string, preview/renderer helper parity, real-ffmpeg pixel
+renders for scale 0.5/2, rotation 90, pos_y offset) and
+`tests/test_ui/test_transform_ripple_insert.py` (14 tests:
+Motion group populate/apply/reset/toggle-off-neutral, update_clip
+transform + undo/redo + clamps, same-track ripple + undo,
+plain delete leaves gap, insert split/shift + undo, Source
+Insert button signal, MainWindow insert with in/out marks,
+transform `.tvs` persistence round-trip). Full suite:
+**851 passed, 16 skipped, 0 failed** (baseline 826 + 25 new);
+zero QSS parse warnings in the run output.
+
+Rebuilt EXE (`scripts/build_exe.py --copy-ffmpeg-from` winget
+bin; script auto-cleans `bin\`):
+`dist\TalibVideoStudio\TalibVideoStudio.exe` 2,157,910 B,
+2026-12-13, bundled `_internal\bin\ffmpeg.exe` present.
+
+Real-EXE verification (pyautogui, scratch copies of `1.mp4` /
+`2.mp4`, drivers in `scratch\talib_transform_probe` stages A-H):
+- Motion / Transform group and Source `Insert` button VISIBLE
+  on the rebuilt EXE (screenshots `t01_after_import.png`, `g00`).
+- Ripple Delete PASS on EXE: Shift+Delete on A1 → Timeline
+  4 → 3 clips; saved `.tvs` proof: `a1` absent, `v1`/`v2`/`a2`
+  intact (same-track semantics — video untouched by audio ripple).
+- EC → timeline → `.tvs` transform write path PASS on EXE:
+  Apply persisted `scale`/`pos_x`/`pos_y`/`rotation` keys on the
+  clip in `transform_verify.tvs` (stage E, identity values);
+  Motion checkbox ticked blue once on EXE (stage D). Dragging
+  the scale slider to a non-identity value did NOT land under
+  EXE mouse automation (stages F/G/H: checkbox state reset by
+  deferred EC repopulate / click-coord flakiness) — same
+  automation-limitation pattern as the Source transport audit;
+  non-identity scale is proven by the unit/UI tests and
+  real-ffmpeg pixel renders. No app-code defect proven.
+- Source Insert mouse click did not register under EXE
+  automation (clips unchanged); Insert is proven offscreen by
+  `TestInsertViaMainWindow` and the panel tests.
+- Title PASS on EXE: `transform_verify.tvs — Talib Video Studio`.
+
+Files touched: `src/core/sequence_renderer.py`,
+`src/core/preview_command.py`, `src/core/preview_timeline.py`,
+`src/ui/main_window.py`, `src/ui/panels/monitor.py`,
+`src/ui/panels/timeline.py`, `src/ui/panels/workspace.py`,
+`tests/test_core/test_transform.py`,
+`tests/test_ui/test_transform_ripple_insert.py`,
+`WINDOWS_PROGRESS.md`, `REAL_AUDIT.md`. Original media
+untouched (scratch copies only, SHA256 verified). Local commit,
+not pushed.

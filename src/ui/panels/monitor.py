@@ -157,6 +157,7 @@ class MonitorPanel(BasePanel):
     """
 
     append_to_timeline_requested = Signal(str)
+    insert_at_playhead_requested = Signal(str)
     in_point_set = Signal(int)
     out_point_set = Signal(int)
     playhead_position = Signal(int)
@@ -353,6 +354,9 @@ class MonitorPanel(BasePanel):
         self._append_btn = QPushButton("Append")
         self._append_btn.setObjectName("monitor-append-btn")
         self._append_btn.clicked.connect(self._on_append_clicked)
+        self._insert_btn = QPushButton("Insert")
+        self._insert_btn.setObjectName("monitor-insert-btn")
+        self._insert_btn.clicked.connect(self._on_insert_clicked)
         for button, tip in (
             (self._goto_start_btn, "Go to start (Home)"),
             (self._step_back_btn, "Step one frame backward"),
@@ -362,6 +366,7 @@ class MonitorPanel(BasePanel):
             (self._step_fwd_btn, "Step one frame forward"),
             (self._goto_end_btn, "Go to end (End)"),
             (self._append_btn, "Append source clip to timeline targets"),
+            (self._insert_btn, "Insert marked source range at Program playhead"),
         ):
             button.setToolTip(tip)
             button.setFixedHeight(24)
@@ -373,6 +378,7 @@ class MonitorPanel(BasePanel):
         play_layout.addWidget(self._step_fwd_btn)
         play_layout.addWidget(self._goto_end_btn)
         play_layout.addWidget(self._append_btn)
+        play_layout.addWidget(self._insert_btn)
         controls_layout.addLayout(play_layout)
 
         main_layout.addWidget(controls_frame)
@@ -950,6 +956,11 @@ class MonitorPanel(BasePanel):
         """Ask the owner to append the current source clip (path)."""
         if self._source_path:
             self.append_to_timeline_requested.emit(str(self._source_path))
+
+    def _on_insert_clicked(self) -> None:
+        """Ask the owner to insert the marked range at the playhead."""
+        if self._source_path:
+            self.insert_at_playhead_requested.emit(str(self._source_path))
 
     def _set_in_point(self) -> None:
         """Set In point at the current position."""

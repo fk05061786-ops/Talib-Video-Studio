@@ -1080,6 +1080,9 @@ class MainWindow(QMainWindow):
         self._monitor_panel.append_to_timeline_requested.connect(
             self._on_source_append_requested
         )
+        self._monitor_panel.insert_at_playhead_requested.connect(
+            self._on_source_insert_requested
+        )
         if self._video_player is not None and hasattr(
             self._video_player, "message_requested"
         ):
@@ -1585,6 +1588,68 @@ class MainWindow(QMainWindow):
         if added:
             self.status_bar.showMessage(
                 f"Added {added} clip(s) to timeline", 5000
+            )
+
+    def _on_source_insert_requested(self, path: str) -> None:
+        """Source Monitor Insert: insert the marked range at the playhead.
+
+        Downstream clips on the V/A target tracks shift right by the
+        inserted duration in a single undoable step. Without trim
+        marks the whole source clip is inserted.
+        """
+        target = str(path or "").replace("\\", "/")
+        match = None
+        for clip in getattr(self._project, "media_clips", []) or []:
+            if str(clip.path).replace("\\", "/") == target:
+                match = clip
+                break
+        if match is None:
+            self.status_bar.showMessage(
+                "Source clip is not in the project Media Bin", 5000
+            )
+            return
+        try:
+            dur_ms = int(round(float(match.duration) * 1000))
+        except (TypeError, ValueError):
+            return
+        if dur_ms <= 0:
+            return
+        in_ms, out_ms = self._monitor_panel.in_out_range()
+        start_ms = 0 if in_ms is None else max(0, int(in_ms))
+        end_ms = dur_ms if out_ms is None else min(dur_ms, int(out_ms))
+        if end_ms <= start_ms:
+            start_ms, end_ms = 0, dur_ms
+        range_ms = end_ms - start_ms
+        panel = self._timeline_panel
+        entries = []
+        for prefix, track in (
+            ("v", panel.video_target()),
+            ("a", panel.audio_target()),
+        ):
+            if track is None:
+                continue
+            entries.append(
+                (
+                    {
+                        "id": panel._unique_clip_id(f"{prefix}_{match.id}"),
+                        "name": match.name,
+                        "path": str(match.path),
+                        "duration": range_ms,
+                        "source_duration_ms": dur_ms,
+                        "format": match.format,
+                        "in_point_ms": start_ms,
+                        "out_point_ms": end_ms,
+                        "speed": 1.0,
+                    },
+                    track,
+                )
+            )
+        if not entries:
+            return
+        added = panel.insert_clips_at_playhead(entries, panel.get_playhead())
+        if added:
+            self.status_bar.showMessage(
+                f"Inserted {added} clip(s) at playhead", 5000
             )
 
     def _on_remove_clips_requested(self, clip_ids) -> None:

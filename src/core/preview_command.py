@@ -7,6 +7,7 @@ real FFmpeg on a headless machine.
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 from dataclasses import dataclass, replace
@@ -155,12 +156,19 @@ def build_preview_command(
     filters = [
         f"setpts=(PTS-STARTPTS)/{speed:.6f}",
         f"fps={rate:.6f}",
-        (
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
-        ),
-        "format=rgb24",
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease",
     ]
+    filters.extend(
+        _transform_filters(
+            width,
+            height,
+            getattr(mapping, "scale", 1.0),
+            getattr(mapping, "pos_x", 0),
+            getattr(mapping, "pos_y", 0),
+            getattr(mapping, "rotation", 0.0),
+        )
+    )
+    filters.append("format=rgb24")
     argv = [
         str(ffmpeg_bin),
         "-y",
@@ -229,6 +237,64 @@ def _drawtext_filter(value: Any, time_shift: float = 0.0) -> str:
     return strip_fontweight(build_drawtext(style))
 
 
+def _transform_filters(
+    width: int,
+    height: int,
+    scale: Any,
+    pos_x: Any,
+    pos_y: Any,
+    rotation_deg: Any,
+) -> List[str]:
+    """Scale/rotate/position stage after the aspect-fit scale.
+
+    Mirrors ``sequence_renderer._transform_filters`` (preview/export
+    parity): identity values reproduce the historical centred pad;
+    otherwise percentage scale and/or rotation runs first, then a
+    centre+offset crop/pad pair. ``pos_x``/``pos_y`` are pixel offsets
+    from the centred placement.
+    """
+    try:
+        scale = float(scale)
+    except (TypeError, ValueError):
+        scale = 1.0
+    try:
+        rotation_deg = float(rotation_deg)
+    except (TypeError, ValueError):
+        rotation_deg = 0.0
+    try:
+        px = int(pos_x or 0)
+    except (TypeError, ValueError):
+        px = 0
+    try:
+        py = int(pos_y or 0)
+    except (TypeError, ValueError):
+        py = 0
+    if scale == 1.0 and not px and not py and not rotation_deg:
+        return [f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"]
+    out: List[str] = []
+    if scale != 1.0:
+        out.append(f"scale=iw*{scale:.6f}:ih*{scale:.6f}")
+    if rotation_deg:
+        rad = math.radians(rotation_deg)
+        out.append(
+            f"rotate={rad:.6f}:"
+            f"ow=iw*abs(cos({rad:.6f}))+ih*abs(sin({rad:.6f})):"
+            f"oh=iw*abs(sin({rad:.6f}))+ih*abs(cos({rad:.6f})):"
+            f"fillcolor=black"
+        )
+    out.append(
+        f"crop=min(iw\\,{width}):min(ih\\,{height}):"
+        f"min(max(0\\,(iw-{width})/2{px:+d})\\,max(0\\,iw-{width})):"
+        f"min(max(0\\,(ih-{height})/2{py:+d})\\,max(0\\,ih-{height}))"
+    )
+    out.append(
+        f"pad={width}:{height}:"
+        f"min(max(0\\,(ow-iw)/2{px:+d})\\,max(0\\,ow-iw)):"
+        f"min(max(0\\,(oh-ih)/2{py:+d})\\,max(0\\,oh-ih))"
+    )
+    return out
+
+
 def _composed_clip_filters(
     clip: Dict[str, Any],
     width: int,
@@ -258,8 +324,17 @@ def _composed_clip_filters(
     if lut:
         filters.append(lut)
     filters.append(
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease"
+    )
+    filters.extend(
+        _transform_filters(
+            width,
+            height,
+            clip.get("scale", 1.0),
+            clip.get("pos_x", 0),
+            clip.get("pos_y", 0),
+            clip.get("rotation", 0.0),
+        )
     )
     drawtext = _drawtext_filter(
         clip.get("text_style") or clip.get("text_overlay"),
@@ -509,11 +584,11 @@ def build_composed_preview_command(
                 )
                 label = f"c{index}"
                 parts.append(f"[{index}:v]{','.join(filters)}[{label}]")
-                x = max(0, min(width - 1, clip["pos_x"]))
-                y = max(0, min(height - 1, clip["pos_y"]))
+                # Transform is baked into the per-clip filters (same as
+                # sequence_renderer export), so overlay at the origin.
                 merged = f"mix{index}"
                 parts.append(
-                    f"[{current}][{label}]overlay=x={x}:y={y}:eof_action=pass[{merged}]"
+                    f"[{current}][{label}]overlay=x=0:y=0:eof_action=pass[{merged}]"
                 )
                 current = merged
             parts.append(f"[{current}]format=rgb24[vout]")

@@ -131,7 +131,8 @@ class EffectControlsPanel(BasePanel):
 
     Each group edits the same clip-dict keys the sequence renderer
     and preview consume (``text_style``, ``chroma``, ``grade``,
-    ``opacity``, ``fade_in_ms``/``fade_out_ms``, flat ``volume``),
+    ``opacity``, ``fade_in_ms``/``fade_out_ms``, flat ``volume``,
+    ``scale``/``pos_x``/``pos_y``/``rotation``),
     so every control here changes actual output. Edits are emitted
     on Apply as one ``properties_changed`` dict; the timeline
     persists them through a single undoable commit. A group that
@@ -310,6 +311,44 @@ class EffectControlsPanel(BasePanel):
         fade_row.addWidget(self._fade_out, 1)
         fade_box.addLayout(fade_row)
 
+        # Motion / Transform (scale %, position offsets, rotation;
+        # consumed by preview + sequence renderer transform stage).
+        self._motion_toggle, motion_box = self._group(
+            form, "motion", "Motion / Transform"
+        )
+        self._motion_scale, self._motion_scale_out = self._slider_row(
+            motion_box, "Scale", 10, 400, 100
+        )
+        self._motion_scale_out.setText("100%")
+        self._motion_scale.valueChanged.connect(
+            lambda v: self._motion_scale_out.setText(f"{v}%")
+        )
+        pos_row = QHBoxLayout()
+        self._pos_x = QSpinBox()
+        self._pos_x.setRange(-7680, 7680)
+        self._pos_x.setSuffix(" px")
+        self._pos_y = QSpinBox()
+        self._pos_y.setRange(-7680, 7680)
+        self._pos_y.setSuffix(" px")
+        pos_row.addWidget(QLabel("Pos X"))
+        pos_row.addWidget(self._pos_x, 1)
+        pos_row.addWidget(QLabel("Pos Y"))
+        pos_row.addWidget(self._pos_y, 1)
+        motion_box.addLayout(pos_row)
+        rotation_row = QHBoxLayout()
+        self._rotation = QDoubleSpinBox()
+        self._rotation.setRange(-360.0, 360.0)
+        self._rotation.setSingleStep(1.0)
+        self._rotation.setDecimals(1)
+        self._rotation.setSuffix(" deg")
+        rotation_row.addWidget(QLabel("Rotation"))
+        rotation_row.addWidget(self._rotation, 1)
+        motion_box.addLayout(rotation_row)
+        self._motion_reset_btn = QPushButton("Reset Transform")
+        self._motion_reset_btn.setObjectName("motion-reset-btn")
+        self._motion_reset_btn.clicked.connect(self._reset_motion)
+        motion_box.addWidget(self._motion_reset_btn)
+
         # Audio levels (flat volume consumed by the render chain).
         self._audio_toggle, audio_box = self._group(
             form, "audio", "Audio Levels"
@@ -412,6 +451,31 @@ class EffectControlsPanel(BasePanel):
         self._volume_out.setText(f"{percent}%")
         self._audio_toggle.setChecked(abs(volume - 1.0) > 1e-9)
 
+        # Motion / Transform.
+        m_scale = max(0.1, min(4.0, _as_float(data.get("scale"), 1.0)))
+        m_pos_x = int(_as_float(data.get("pos_x"), 0.0))
+        m_pos_y = int(_as_float(data.get("pos_y"), 0.0))
+        m_rotation = _as_float(data.get("rotation"), 0.0)
+        m_percent = int(round(m_scale * 100))
+        self._motion_scale.setValue(m_percent)
+        self._motion_scale_out.setText(f"{m_percent}%")
+        self._pos_x.setValue(m_pos_x)
+        self._pos_y.setValue(m_pos_y)
+        self._rotation.setValue(max(-360.0, min(360.0, m_rotation)))
+        self._motion_toggle.setChecked(
+            abs(m_scale - 1.0) > 1e-9
+            or m_pos_x != 0
+            or m_pos_y != 0
+            or abs(m_rotation) > 1e-9
+        )
+
+    def _reset_motion(self) -> None:
+        """Restore Motion/Transform widgets to identity values."""
+        self._motion_scale.setValue(100)
+        self._pos_x.setValue(0)
+        self._pos_y.setValue(0)
+        self._rotation.setValue(0.0)
+
     def _apply(self) -> None:
         if self._clip_id is None:
             return
@@ -464,6 +528,15 @@ class EffectControlsPanel(BasePanel):
             else 1.0
         )
 
+        if self._motion_toggle.isChecked():
+            motion_scale = self._motion_scale.value() / 100.0
+            motion_pos_x = int(self._pos_x.value())
+            motion_pos_y = int(self._pos_y.value())
+            motion_rotation = float(self._rotation.value())
+        else:
+            motion_scale, motion_pos_x = 1.0, 0
+            motion_pos_y, motion_rotation = 0, 0.0
+
         self.properties_changed.emit(
             {
                 "id": self._clip_id,
@@ -477,6 +550,10 @@ class EffectControlsPanel(BasePanel):
                 "text_style": text_style,
                 "grade": grade,
                 "volume": volume,
+                "scale": motion_scale,
+                "pos_x": motion_pos_x,
+                "pos_y": motion_pos_y,
+                "rotation": motion_rotation,
             }
         )
 

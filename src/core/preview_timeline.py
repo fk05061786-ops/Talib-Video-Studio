@@ -85,6 +85,10 @@ class ClipMapping:
     volume: float
     opacity: float
     hidden: bool
+    pos_x: int = 0
+    pos_y: int = 0
+    scale: float = 1.0
+    rotation: float = 0.0
 
     @property
     def end_ms(self) -> int:
@@ -278,6 +282,38 @@ def normalize_preview_clips(
                 ),
                 "pos_x": _int(data.get("pos_x", 0)),
                 "pos_y": _int(data.get("pos_y", 0)),
+                "scale": round(
+                    min(
+                        4.0,
+                        max(
+                            0.1,
+                            _number(
+                                data.get(
+                                    "scale",
+                                    effective_defaults.get("scale", 1.0),
+                                ),
+                                1.0,
+                            ),
+                        ),
+                    ),
+                    6,
+                ),
+                "rotation": round(
+                    min(
+                        360.0,
+                        max(
+                            -360.0,
+                            _number(
+                                data.get(
+                                    "rotation",
+                                    effective_defaults.get("rotation", 0.0),
+                                ),
+                                0.0,
+                            ),
+                        ),
+                    ),
+                    6,
+                ),
                 "text_style": _json_safe(text_style),
                 "text_overlay": _text(data.get("text_overlay")),
                 "grade": _json_safe(
@@ -355,6 +391,10 @@ def _clip_mapping(
         volume=clip["volume"],
         opacity=clip["opacity"],
         hidden=clip["hidden"],
+        pos_x=int(clip.get("pos_x", 0)),
+        pos_y=int(clip.get("pos_y", 0)),
+        scale=float(clip.get("scale", 1.0)),
+        rotation=float(clip.get("rotation", 0.0)),
     )
 
 
@@ -510,6 +550,8 @@ def timeline_revision(
             "chroma": _json_safe(clip.get("chroma")),
             "pos_x": _int(clip.get("pos_x", 0)),
             "pos_y": _int(clip.get("pos_y", 0)),
+            "scale": round(_number(clip.get("scale", 1.0), 1.0), 6),
+            "rotation": round(_number(clip.get("rotation", 0.0), 0.0), 6),
             "fade_in_ms": _int(clip.get("fade_in_ms", 0)),
             "fade_out_ms": _int(clip.get("fade_out_ms", 0)),
         }

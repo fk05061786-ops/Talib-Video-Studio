@@ -387,7 +387,7 @@ class VisualClipItem(QGraphicsItem):
 
     def contextMenuEvent(self, event) -> None:
         panel = self.panel
-        if panel is None or self.is_audio:
+        if panel is None:
             event.ignore()
             return
         track = int(self.clip_data.get("track_index", 0))
@@ -401,9 +401,13 @@ class VisualClipItem(QGraphicsItem):
             self.setSelected(True)
             panel.notify_clip_selected()
         menu = QMenu()
-        menu.addAction("Set Clip Title...", lambda: panel.edit_clip_title(self))
-        if self._title_text():
-            menu.addAction("Clear Clip Title", lambda: panel.set_clip_title(self, ""))
+        if not self.is_audio:
+            menu.addAction("Set Clip Title...", lambda: panel.edit_clip_title(self))
+            if self._title_text():
+                menu.addAction("Clear Clip Title", lambda: panel.set_clip_title(self, ""))
+            menu.addSeparator()
+        menu.addAction("Delete", lambda: panel.delete_selected(ripple=False))
+        menu.addAction("Ripple Delete", lambda: panel.delete_selected(ripple=True))
         menu.exec(event.screenPos())
         event.accept()
 
@@ -1941,9 +1945,21 @@ class TimelinePanel(BasePanel):
         if self.is_track_locked(track):
             return False
         before = self.snapshot()
-        start = int(item.clip_data.get("start", 0))
-        duration = int(item.clip_data.get("duration", 0))
-        end = start + duration
+        # Same-track ripple plan computed before removal (Premiere
+        # ripple delete closes the gap on the clip's own track only;
+        # clips on locked tracks never move).
+        shifts: List[Tuple[str, int]] = []
+        if ripple:
+            locked_ids = {
+                str(other.clip_data.get("id"))
+                for other in self._clips
+                if self.is_track_locked(
+                    int(other.clip_data.get("track_index", 0))
+                )
+            }
+            _target, shifts = ripple_delete_plan(
+                self._item_data(), item_id, locked_ids
+            )
 
         self._retire_clip_item(item)
         self._clips.remove(item)
@@ -1952,8 +1968,19 @@ class TimelinePanel(BasePanel):
             for t in self._transitions
             if item_id not in (t.get("from_id"), t.get("to_id"))
         ]
-        if ripple:
-            self._apply_ripple(end, -duration, (item_id,))
+        for cid, new_start in shifts:
+            shifted = self._find_item(cid)
+            if shifted is None:
+                continue
+            strack = int(shifted.clip_data.get("track_index", 0))
+            if self.is_track_locked(strack):
+                continue
+            shifted.clip_data["start"] = new_start
+            shifted.setPos(
+                new_start * self._scale(),
+                clip_scene_y(strack, self._track_height, LANE_TOP_OFFSET),
+            )
+            self.clip_moved.emit(shifted.clip_data, strack, new_start)
         self._apply_transition_markers()
         self.clip_removed.emit(item_id)
         self._commit("Ripple delete clip" if ripple else "Delete clip", before)
@@ -2035,6 +2062,17 @@ class TimelinePanel(BasePanel):
             )
         if "volume" in updates:
             merged["volume"] = max(0.0, float(updates["volume"]))
+        # Motion/Transform keys (Effect Controls Motion group).
+        if "scale" in updates:
+            merged["scale"] = max(0.1, min(4.0, float(updates["scale"])))
+        if "pos_x" in updates:
+            merged["pos_x"] = int(updates["pos_x"])
+        if "pos_y" in updates:
+            merged["pos_y"] = int(updates["pos_y"])
+        if "rotation" in updates:
+            merged["rotation"] = max(
+                -360.0, min(360.0, float(updates["rotation"]))
+            )
         item.clip_data.update(merged)
         item._update_geometry()
         item.update()
@@ -2275,6 +2313,73 @@ class TimelinePanel(BasePanel):
                 if item is not None:
                     added += 1
                     cursors[track_index] = cursor + int(data.get("duration", 0) or 0)
+        finally:
+            self._batching = False
+        if added:
+            self._commit(label, before)
+        return added
+
+    def insert_clips_at_playhead(
+        self, entries, at_ms: int, label: str = "Insert at playhead"
+    ) -> int:
+        """Insert ``(clip_data, track_index)`` pairs at ``at_ms`` (ONE undo).
+
+        Clips spanning the insert point on affected tracks are split
+        first; later clips on those tracks shift right by the total
+        inserted duration per track so the new clips land exactly at
+        the playhead. Locked tracks are left untouched (their entries
+        are skipped). Returns the number of timeline clips added.
+        """
+        entries = [
+            (dict(data), int(track)) for data, track in (entries or [])
+        ]
+        if not entries:
+            return 0
+        at_ms = quantize_to_frame(int(at_ms), self._fps)
+        before = self.snapshot()
+        self._batching = True
+        added = 0
+        try:
+            totals: Dict[int, int] = {}
+            for data, track in entries:
+                totals[track] = totals.get(track, 0) + int(
+                    data.get("duration", 0) or 0
+                )
+            for track, total in totals.items():
+                if total <= 0 or self.is_track_locked(track):
+                    continue
+                # Split any clip spanning the insert point on this track.
+                for item in list(self._clips):
+                    if int(item.clip_data.get("track_index", 0)) != track:
+                        continue
+                    start = int(item.clip_data.get("start", 0))
+                    end = start + int(item.clip_data.get("duration", 0))
+                    if start < at_ms < end:
+                        self.razor_clip(
+                            str(item.clip_data.get("id")), at_ms
+                        )
+                # Shift downstream clips right by the inserted total.
+                for item in list(self._clips):
+                    if int(item.clip_data.get("track_index", 0)) != track:
+                        continue
+                    start = int(item.clip_data.get("start", 0))
+                    if start >= at_ms:
+                        new_start = start + total
+                        item.clip_data["start"] = new_start
+                        item.setPos(
+                            new_start * self._scale(),
+                            clip_scene_y(
+                                track, self._track_height, LANE_TOP_OFFSET
+                            ),
+                        )
+                        self.clip_moved.emit(item.clip_data, track, new_start)
+            cursors: Dict[int, int] = {}
+            for data, track in entries:
+                cursor = cursors.setdefault(track, at_ms)
+                item = self.add_clip_to_timeline(dict(data), track, cursor)
+                if item is not None:
+                    added += 1
+                    cursors[track] = cursor + int(data.get("duration", 0) or 0)
         finally:
             self._batching = False
         if added:

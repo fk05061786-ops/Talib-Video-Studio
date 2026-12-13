@@ -7,6 +7,7 @@ or missing clips are skipped with warnings instead of aborting the render.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -44,6 +45,8 @@ class SequenceClip:
     opacity: float
     pos_x: int
     pos_y: int
+    scale: float = 1.0
+    rotation: float = 0.0
     fade_in_ms: int = 0
     fade_out_ms: int = 0
     audio_fade_in_ms: int = 0
@@ -196,6 +199,23 @@ def normalize_clips(
                 opacity=min(1.0, max(0.0, _num(data.get("opacity", 1.0), 1.0))),
                 pos_x=int(_num(data.get("pos_x", 0), 0)),
                 pos_y=int(_num(data.get("pos_y", 0), 0)),
+                scale=max(
+                    0.1,
+                    min(
+                        4.0,
+                        _num(data.get("scale", defaults.get("scale", 1.0)), 1.0),
+                    ),
+                ),
+                rotation=max(
+                    -360.0,
+                    min(
+                        360.0,
+                        _num(
+                            data.get("rotation", defaults.get("rotation", 0.0)),
+                            0.0,
+                        ),
+                    ),
+                ),
                 fade_in_ms=fade_in,
                 fade_out_ms=fade_out,
                 audio_fade_in_ms=audio_fade_in,
@@ -366,6 +386,60 @@ def _style_filter(
     return strip_fontweight(build_drawtext(resolved))
 
 
+def _transform_filters(
+    width: int,
+    height: int,
+    scale: float,
+    pos_x: int,
+    pos_y: int,
+    rotation_deg: float,
+) -> List[str]:
+    """Scale/rotate/position stage after the aspect-fit scale.
+
+    Identity values reproduce the historical centred pad exactly.
+    Otherwise a percentage scale and/or rotation (growing the frame
+    box) runs first, then a centre+offset crop/pad pair: the crop
+    handles overflow when the transformed frame is larger than the
+    canvas, the pad handles letterboxed frames. ``pos_x``/``pos_y``
+    are pixel offsets from the centred placement. Mirrored in
+    ``preview_command._transform_filters`` — keep both in sync.
+    """
+    try:
+        scale = float(scale)
+    except (TypeError, ValueError):
+        scale = 1.0
+    try:
+        rotation_deg = float(rotation_deg)
+    except (TypeError, ValueError):
+        rotation_deg = 0.0
+    px = int(pos_x or 0)
+    py = int(pos_y or 0)
+    if scale == 1.0 and not px and not py and not rotation_deg:
+        return [f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"]
+    out: List[str] = []
+    if scale != 1.0:
+        out.append(f"scale=iw*{scale:.6f}:ih*{scale:.6f}")
+    if rotation_deg:
+        rad = math.radians(rotation_deg)
+        out.append(
+            f"rotate={rad:.6f}:"
+            f"ow=iw*abs(cos({rad:.6f}))+ih*abs(sin({rad:.6f})):"
+            f"oh=iw*abs(sin({rad:.6f}))+ih*abs(cos({rad:.6f})):"
+            f"fillcolor=black"
+        )
+    out.append(
+        f"crop=min(iw\\,{width}):min(ih\\,{height}):"
+        f"min(max(0\\,(iw-{width})/2{px:+d})\\,max(0\\,iw-{width})):"
+        f"min(max(0\\,(ih-{height})/2{py:+d})\\,max(0\\,ih-{height}))"
+    )
+    out.append(
+        f"pad={width}:{height}:"
+        f"min(max(0\\,(ow-iw)/2{px:+d})\\,max(0\\,ow-iw)):"
+        f"min(max(0\\,(oh-ih)/2{py:+d})\\,max(0\\,oh-ih))"
+    )
+    return out
+
+
 def _clip_video_filters(
     clip: SequenceClip,
     width: int,
@@ -388,8 +462,12 @@ def _clip_video_filters(
     if lut_filter:
         filters.append(lut_filter)
     filters.append(
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease"
+    )
+    filters.extend(
+        _transform_filters(
+            width, height, clip.scale, clip.pos_x, clip.pos_y, clip.rotation
+        )
     )
     drawtext = _style_filter(clip.text_style, time_shift=time_shift)
     if drawtext:
@@ -588,10 +666,11 @@ def build_sequence_command(
             )
             parts.append(f"[{index}:v]{','.join(filters)}[{label}]")
             output_label = f"mixv{step}"
-            x = max(0, min(width - 1, clip.pos_x))
-            y = max(0, min(height - 1, clip.pos_y))
+            # Transform (scale/position/rotation) is baked into the
+            # per-clip filters above, so the frame already sits at its
+            # final canvas position; overlay at the origin.
             parts.append(
-                f"[{current}][{label}]overlay=x={x}:y={y}:eof_action=pass"
+                f"[{current}][{label}]overlay=x=0:y=0:eof_action=pass"
                 f"[{output_label}]"
             )
             current = output_label
