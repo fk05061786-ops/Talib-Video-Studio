@@ -36,6 +36,7 @@ from src.core.grading import is_valid_cube_lut, normalize_grade
 from src.core.integration import keyframes_from_data, keyframes_to_data
 from src.core.keyframes import KeyframeTrack
 from src.core.text_styles import POSITIONS, TextStyle, style_from_dict
+from src.core.transitions import TRANSITION_PRESETS, xfade_type_for
 from src.ui.panels.base_panel import BasePanel
 
 
@@ -53,6 +54,9 @@ class EffectsPanel(BasePanel):
     """List of effects backed by real controls in the workspace."""
 
     effect_requested = Signal(str)
+    # Phase W2: (xfade kind or None for clear, duration_ms)
+    transition_apply_requested = Signal(str, int)
+    transition_clear_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         self._targets = dict(EFFECT_TARGETS)
@@ -89,6 +93,53 @@ class EffectsPanel(BasePanel):
         note.setWordWrap(True)
         layout.addWidget(note)
 
+        # Phase W2 transitions: preset + duration for the junction at the
+        # selected clip (applied by MainWindow to the timeline pair).
+        transitions_title = QLabel("Transitions")
+        transitions_title.setObjectName("panel-title")
+        layout.addWidget(transitions_title)
+
+        self._transition_preset = QComboBox()
+        self._transition_preset.setObjectName("transition-preset-combo")
+        for label, _kind in TRANSITION_PRESETS:
+            self._transition_preset.addItem(label)
+        self._transition_preset.setToolTip(
+            "Cinematic transition at the selected clip's junction "
+            "(export and preview use FFmpeg xfade)."
+        )
+        layout.addWidget(self._transition_preset)
+
+        self._transition_duration = QSpinBox()
+        self._transition_duration.setObjectName("transition-duration-spin")
+        self._transition_duration.setRange(200, 3000)
+        self._transition_duration.setValue(500)
+        self._transition_duration.setSuffix(" ms")
+        self._transition_duration.setToolTip("Transition duration")
+        layout.addWidget(self._transition_duration)
+
+        hint = QLabel(
+            "Applies between the selected clip and its neighbour on the "
+            "same track."
+        )
+        hint.setObjectName("muted-label")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        transition_row = QHBoxLayout()
+        self._transition_apply_btn = QPushButton("Apply Transition")
+        self._transition_apply_btn.setObjectName("transition-apply-btn")
+        self._transition_apply_btn.clicked.connect(
+            self._on_transition_apply_clicked
+        )
+        transition_row.addWidget(self._transition_apply_btn)
+        self._transition_clear_btn = QPushButton("Clear Transition")
+        self._transition_clear_btn.setObjectName("transition-clear-btn")
+        self._transition_clear_btn.clicked.connect(
+            self._on_transition_clear_clicked
+        )
+        transition_row.addWidget(self._transition_clear_btn)
+        layout.addLayout(transition_row)
+
     def connect_signals(self) -> None:
         pass
 
@@ -110,6 +161,31 @@ class EffectsPanel(BasePanel):
         item = self._list.currentItem()
         if item is not None:
             self.effect_requested.emit(self._targets.get(item.text(), "export"))
+
+    def transition_settings(self):
+        """Return ``(kind_or_None, duration_ms)`` from the W2 controls."""
+        index = self._transition_preset.currentIndex()
+        _label, kind = TRANSITION_PRESETS[index]
+        return kind, int(self._transition_duration.value())
+
+    def set_transition_settings(self, kind, duration_ms=None) -> None:
+        """Reflect a stored transition in the preset/duration controls."""
+        target = xfade_type_for(kind) if kind else None
+        index = 0
+        for position, (_label, preset_kind) in enumerate(TRANSITION_PRESETS):
+            if preset_kind is not None and preset_kind == target:
+                index = position
+                break
+        self._transition_preset.setCurrentIndex(index)
+        if duration_ms is not None:
+            self._transition_duration.setValue(int(duration_ms))
+
+    def _on_transition_apply_clicked(self) -> None:
+        kind, duration_ms = self.transition_settings()
+        self.transition_apply_requested.emit(kind or "", duration_ms)
+
+    def _on_transition_clear_clicked(self) -> None:
+        self.transition_clear_requested.emit()
 
 
 _GRADE_SPECS = (

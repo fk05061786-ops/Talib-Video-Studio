@@ -1187,6 +1187,23 @@ class MainWindow(QMainWindow):
             self._on_reveal_clip_requested
         )
         self._effects_panel.effect_requested.connect(self._focus_panel)
+        # Phase W2: Effects-panel transitions apply to the selected
+        # clip's junction; panel controls mirror the stored transition.
+        self._effects_panel.transition_apply_requested.connect(
+            self._on_transition_apply
+        )
+        self._effects_panel.transition_clear_requested.connect(
+            self._on_transition_clear
+        )
+        self._timeline_panel.clip_selected.connect(
+            lambda _data: self._refresh_transition_panel()
+        )
+        self._timeline_panel.transition_added.connect(
+            lambda _data: self._refresh_transition_panel()
+        )
+        self._timeline_panel.transition_removed.connect(
+            lambda _data: self._refresh_transition_panel()
+        )
         self._properties_panel.properties_changed.connect(
             self._apply_clip_properties
         )
@@ -1200,6 +1217,66 @@ class MainWindow(QMainWindow):
             if self._export_panel
             else None
         )
+
+    def _refresh_transition_panel(self) -> None:
+        """Mirror the selected junction's transition in Effects panel."""
+        if self._timeline_panel is None or self._effects_panel is None:
+            return
+        pair = self._timeline_panel.transition_pair_for_selection()
+        if pair is None:
+            return
+        existing = self._timeline_panel.transition_for_pair(
+            pair[0], pair[1]
+        )
+        if existing is not None:
+            self._effects_panel.set_transition_settings(
+                existing.get("kind"), existing.get("duration_ms")
+            )
+        else:
+            self._effects_panel.set_transition_settings(None)
+
+    def _on_transition_apply(self, kind: str, duration_ms: int) -> None:
+        """Apply/clear the W2 transition at the selected junction."""
+        if self._timeline_panel is None:
+            return
+        pair = self._timeline_panel.transition_pair_for_selection()
+        if pair is None:
+            self.status_bar.showMessage(
+                "Select a clip with a same-track neighbour to "
+                "add a transition",
+                4000,
+            )
+            return
+        if not kind:
+            removed = self._timeline_panel.remove_transition(
+                pair[0], pair[1]
+            )
+            self.status_bar.showMessage(
+                "Transition cleared"
+                if removed is not None
+                else "No transition at this junction",
+                3000,
+            )
+            self._refresh_transition_panel()
+            return
+        data = self._timeline_panel.set_transition(
+            pair[0], pair[1], kind, int(duration_ms)
+        )
+        if data is None:
+            self.status_bar.showMessage(
+                "Could not apply transition: clips must share an "
+                "unlocked track",
+                4000,
+            )
+        else:
+            self.status_bar.showMessage(
+                f"Transition {data['kind']} ({data['duration_ms']} ms)",
+                3000,
+            )
+        self._refresh_transition_panel()
+
+    def _on_transition_clear(self) -> None:
+        self._on_transition_apply("", 0)
 
     def _sequence_export_data(self) -> Optional[dict]:
         """Return the live timeline as sequence-renderer input."""

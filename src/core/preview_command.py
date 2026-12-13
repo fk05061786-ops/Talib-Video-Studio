@@ -20,7 +20,12 @@ from src.core.subtitles import normalize_cues
 from src.core.ffmpeg_runner import no_window_creationflags
 from src.core.grading import build_grade_filter, build_lut_filter, normalize_grade
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
-from src.core.transitions import transition_fade_map
+from src.core.transitions import (
+    safe_xfade_duration_ms,
+    transition_fade_map,
+    video_transition_fade_map,
+    xfade_type_for,
+)
 from src.core.preview_timeline import (
     ClipMapping,
     normalize_preview_clips,
@@ -210,7 +215,10 @@ def build_preview_command(
 
 
 def _transition_fades(state: Any) -> Tuple[Dict[str, int], Dict[str, int]]:
-    fades = transition_fade_map(getattr(state, "transitions", ()) or ())
+    # Phase W2: preview video fades only cover blend-like kinds; spatial
+    # kinds (wipe/slide/...) preview as a hard cut unless the two-clip
+    # xfade pair path below renders them for real.
+    fades = video_transition_fade_map(getattr(state, "transitions", ()) or ())
     fade_in: Dict[str, int] = {}
     fade_out: Dict[str, int] = {}
     for clip_id, (in_ms, out_ms) in fades.items():
@@ -576,7 +584,7 @@ def build_composed_preview_command(
     video_ids = {clip["id"] for clip in video}
     source_to_target: Dict[str, str] = {}
     for item in getattr(state, "transitions", ()) or ():
-        if str(item.get("kind", "crossfade")) in ("crossfade", "dissolve"):
+        if xfade_type_for(item.get("kind", "crossfade")) is not None:
             source = str(item.get("from_id", ""))
             target = str(item.get("to_id", ""))
             if source and target:
@@ -662,8 +670,8 @@ def build_composed_preview_command(
         ):
             first, second = video
             for item in getattr(state, "transitions", ()) or ():
-                kind = str(item.get("kind", "crossfade"))
-                if kind not in ("crossfade", "dissolve"):
+                xfade_kind = xfade_type_for(item.get("kind", "crossfade"))
+                if xfade_kind is None:
                     continue
                 if (
                     str(item.get("from_id")) != first["id"]
@@ -677,10 +685,15 @@ def build_composed_preview_command(
                 )
                 overlap = max(0, overlap_end - overlap_start)
                 declared = max(0, int(item.get("duration_ms", overlap)))
-                duration = min(declared, overlap)
+                duration = safe_xfade_duration_ms(
+                    declared,
+                    overlap,
+                    first["duration_ms"],
+                    second["duration_ms"],
+                )
                 if duration > 0 and base_ms <= overlap_start:
                     pair_transition = (
-                        "fade" if kind == "crossfade" else "dissolve",
+                        xfade_kind,
                         duration,
                         max(0, overlap_start - base_ms),
                     )

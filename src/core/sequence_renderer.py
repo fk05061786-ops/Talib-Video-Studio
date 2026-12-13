@@ -18,7 +18,12 @@ from src.core.subtitles import normalize_cues
 from src.core.grading import build_grade_filter, build_lut_filter, normalize_grade
 from src.core.media_probe import has_audio
 from src.core.text_styles import TextStyle, build_drawtext, strip_fontweight, style_from_dict
-from src.core.transitions import transition_fade_map
+from src.core.transitions import (
+    safe_xfade_duration_ms,
+    transition_fade_map,
+    video_transition_fade_map,
+    xfade_type_for,
+)
 from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
 from src.core.ffmpeg_runner import (
     format_elapsed,
@@ -55,6 +60,7 @@ class SequenceClip:
     audio_fade_out_ms: int = 0
     xfade_to: Optional[str] = None
     xfade_duration_ms: int = 0
+    xfade_type: str = "fade"
     text_style: Optional[Any] = None
     grade: Optional[Any] = None
     chroma: Optional[Any] = None
@@ -112,11 +118,17 @@ def normalize_clips(
     muted = set(int(index) for index in muted_tracks)
     hidden = set(int(index) for index in hidden_tracks)
     solo = set(int(index) for index in solo_tracks)
+    # Phase W2: video fades only cover blend-like kinds (the overlay
+    # fallback approximates those with alpha fades); audio fades cover
+    # every supported kind. Legacy crossfade/dissolve behave as before.
     fade_map: Dict[str, Tuple[int, int]] = transition_fade_map(transitions)
-    xfade_map: Dict[str, Tuple[str, int]] = {}
+    video_fade_map: Dict[str, Tuple[int, int]] = video_transition_fade_map(
+        transitions
+    )
+    xfade_map: Dict[str, Tuple[str, int, str]] = {}
     for transition in transitions or ():
-        kind = str(transition.get("kind", "crossfade"))
-        if kind not in ("crossfade", "dissolve"):
+        xfade_type = xfade_type_for(transition.get("kind", "crossfade"))
+        if xfade_type is None:
             continue
         duration = max(0, int(transition.get("duration_ms", 0)))
         if duration <= 0:
@@ -124,7 +136,7 @@ def normalize_clips(
         from_id = str(transition.get("from_id", ""))
         to_id = str(transition.get("to_id", ""))
         if from_id and to_id:
-            xfade_map[from_id] = (to_id, duration)
+            xfade_map[from_id] = (to_id, duration, xfade_type)
 
     usable: List[SequenceClip] = []
     warnings: List[str] = []
@@ -175,18 +187,27 @@ def normalize_clips(
             )
             duration_ms = int(expected)
         start_ms = max(0, int(_num(data.get("start", data.get("start_ms", 0)), 0)))
-        fade_in, fade_out = fade_map.get(clip_id, (0, 0))
+        fade_in, fade_out = video_fade_map.get(clip_id, (0, 0))
+        audio_t_fade_in, audio_t_fade_out = fade_map.get(clip_id, (0, 0))
         # Video fades honor BOTH the transition crossfade and the clip-level
         # Fade In/Fade Out (Effect Controls), clamped to half the clip.
         clip_fade_in = max(0, int(_num(data.get("fade_in_ms", 0), 0)))
         clip_fade_out = max(0, int(_num(data.get("fade_out_ms", 0), 0)))
         fade_out = min(max(fade_out, clip_fade_out), duration_ms // 2)
         fade_in = min(max(fade_in, clip_fade_in), duration_ms // 2)
-        # Audio fades use the same merged values: clip-level fades plus the
-        # transition crossfade, so a transition no longer doubles the level.
-        audio_fade_in = fade_in
-        audio_fade_out = fade_out
-        xfade_to, xfade_ms = xfade_map.get(clip_id, (None, 0))
+        # Audio fades merge the same clip-level fades with the full
+        # transition map (every kind), so a transition no longer doubles
+        # the level. For legacy crossfade/dissolve these equal the video
+        # values, exactly as before Phase W2.
+        audio_fade_out = min(
+            max(audio_t_fade_out, clip_fade_out), duration_ms // 2
+        )
+        audio_fade_in = min(
+            max(audio_t_fade_in, clip_fade_in), duration_ms // 2
+        )
+        xfade_to, xfade_ms, xfade_type = xfade_map.get(
+            clip_id, (None, 0, "fade")
+        )
         # Per-clip title precedence (C2): an explicit clip text_style
         # wins, then the clip's text_overlay title, then the global
         # export text from defaults.
@@ -233,6 +254,7 @@ def normalize_clips(
                 audio_fade_out_ms=audio_fade_out,
                 xfade_to=xfade_to,
                 xfade_duration_ms=xfade_ms,
+                xfade_type=xfade_type,
                 text_style=text_style,
                 grade=data.get("grade", defaults.get("grade")),
                 chroma=data.get("chroma", defaults.get("chroma")),
@@ -251,13 +273,34 @@ def normalize_clips(
     return usable, warnings
 
 
+def build_xfade_filter(transition_type: str, duration_ms: int, offset_ms: int) -> str:
+    """Return one FFmpeg ``xfade`` filter body (Phase W2 builder).
+
+    The duration has already been clamped by the caller (see
+    ``safe_xfade_duration_ms``); this helper only formats it.
+    """
+    kind = xfade_type_for(transition_type) or "fade"
+    return (
+        f"xfade=transition={kind}:"
+        f"duration={max(0, int(duration_ms)) / 1000.0:.3f}:"
+        f"offset={max(0, int(offset_ms)) / 1000.0:.3f}"
+    )
+
+
+def build_acrossfade_filter(duration_ms: int) -> str:
+    """Return one FFmpeg ``acrossfade`` filter body (Phase W2 builder)."""
+    return f"acrossfade=d={max(0, int(duration_ms)) / 1000.0:.3f}"
+
+
 def _clamp_transition_overlaps(
-    usable: List[SequenceClip], xfade_map: Dict[str, Tuple[str, int]]
+    usable: List[SequenceClip], xfade_map: Dict[str, Tuple[str, int, str]]
 ) -> List[SequenceClip]:
     """Shorten transition durations that exceed the real clip overlap.
 
     The preview clamps a crossfade to the overlap of the two clips; the
     export must do the same or both paths show a different transition.
+    Phase W2 also clamps strictly below ``min(clipA, clipB)`` duration so
+    FFmpeg ``xfade`` can never error on a too-long transition.
     """
     by_id = {clip.id: clip for clip in usable}
     clamped: List[SequenceClip] = []
@@ -266,7 +309,7 @@ def _clamp_transition_overlaps(
         if target is None:
             clamped.append(clip)
             continue
-        to_id, duration = target
+        to_id, duration, xfade_type = target
         following = by_id.get(to_id)
         if following is None:
             clamped.append(clip)
@@ -275,9 +318,17 @@ def _clamp_transition_overlaps(
             min(clip.end_ms, following.end_ms)
             - max(clip.start_ms, following.start_ms)
         )
-        new_duration = max(0, min(duration, overlap))
-        xfade_map[clip.id] = (to_id, new_duration)
-        clamped.append(replace(clip, xfade_duration_ms=new_duration))
+        new_duration = safe_xfade_duration_ms(
+            duration, overlap, clip.duration_ms, following.duration_ms
+        )
+        xfade_map[clip.id] = (to_id, new_duration, xfade_type)
+        clamped.append(
+            replace(
+                clip,
+                xfade_duration_ms=new_duration,
+                xfade_type=xfade_type_for(xfade_type) or "fade",
+            )
+        )
     return clamped
 
 
@@ -788,12 +839,12 @@ def build_sequence_command(
         for step in range(1, len(indexes)):
             previous = ordered[step - 1]
             following = ordered[step]
-            offset = (following.start_ms - ordered[0].start_ms) / 1000.0
-            duration = previous.xfade_duration_ms / 1000.0
+            offset_ms = following.start_ms - ordered[0].start_ms
             output_label = f"xf{step}"
             parts.append(
-                f"[{current}][{labels[step]}]xfade=transition=fade:"
-                f"duration={duration:.3f}:offset={offset:.3f}[{output_label}]"
+                f"[{current}][{labels[step]}]"
+                f"{build_xfade_filter(previous.xfade_type, previous.xfade_duration_ms, offset_ms)}"
+                f"[{output_label}]"
             )
             current = output_label
         first_start = ordered[0].start_ms / 1000.0
@@ -841,22 +892,89 @@ def build_sequence_command(
     excluded_video_audio = {
         _normalized_path(p) for p in (exclude_video_audio_paths or ())
     }
-    audio_labels: List[str] = []
-    for index, clip in enumerate(clips):
+
+    def _mix_has_audio(index: int) -> bool:
+        clip = clips[index]
         if clip.track_type != "audio" and (
             not include_video_audio
             or _normalized_path(clip.path) in excluded_video_audio
         ):
-            continue
-        if not audio_clips.get(clip.id, False):
-            continue
-        label = f"a{index}"
-        parts.append(
-            f"[{index}:a]{','.join(_clip_audio_filters(clip, total_sec=total_sec))}[{label}]"
-        )
-        audio_labels.append(label)
+            return False
+        return bool(audio_clips.get(clip.id, False))
 
-    if audio_labels:
+    # Phase W2: in a full single-track xfade chain whose audio mix is
+    # exactly the video clips' embedded audio (in chain order), pair the
+    # audio with acrossfade. Any other shape keeps the amix path below.
+    ordered_indexes = video_tracks[track_indexes[0]] if use_xfade else []
+    audio_indexes = [
+        index for index in range(len(clips)) if _mix_has_audio(index)
+    ]
+    use_acrossfade = bool(use_xfade and audio_indexes == ordered_indexes)
+
+    audio_labels: List[str] = []
+    if use_acrossfade:
+        labels: List[str] = []
+        for position, index in enumerate(ordered_indexes):
+            clip = clips[index]
+            filters = ["asetpts=PTS-STARTPTS"]
+            filters.extend(_atempo_filters(clip.speed))
+            if clip.volume != 1.0:
+                filters.append(f"volume={clip.volume:.3f}")
+            # acrossfade owns the junctions; only the chain ends keep a
+            # possible clip-level fade (first clip in / last clip out).
+            if position == 0 and clip.audio_fade_in_ms > 0:
+                filters.append(
+                    f"afade=t=in:st=0:d={clip.audio_fade_in_ms / 1000.0:.3f}"
+                )
+            if (
+                position == len(ordered_indexes) - 1
+                and clip.audio_fade_out_ms > 0
+            ):
+                fade_start = max(
+                    0.0,
+                    (clip.duration_ms - clip.audio_fade_out_ms) / 1000.0,
+                )
+                filters.append(
+                    f"afade=t=out:st={fade_start:.3f}:"
+                    f"d={clip.audio_fade_out_ms / 1000.0:.3f}"
+                )
+            filters.append(f"aresample={AUDIO_SAMPLE_RATE}")
+            filters.append("aformat=sample_fmts=fltp:channel_layouts=stereo")
+            label = f"a{index}"
+            parts.append(f"[{index}:a]{','.join(filters)}[{label}]")
+            labels.append(label)
+        current_audio = labels[0]
+        for step in range(1, len(ordered_indexes)):
+            previous = clips[ordered_indexes[step - 1]]
+            output_label = f"axf{step}"
+            parts.append(
+                f"[{current_audio}][{labels[step]}]"
+                f"{build_acrossfade_filter(previous.xfade_duration_ms)}"
+                f"[{output_label}]"
+            )
+            current_audio = output_label
+        first_start_ms = clips[ordered_indexes[0]].start_ms
+        parts.append(
+            f"[{current_audio}]adelay={first_start_ms}:all=1,"
+            f"asetpts=N/SR/TB,apad=whole_dur={total_sec:.3f}[amixed]"
+        )
+        parts.append(
+            f"[amixed]atrim=duration={total_sec:.3f},asetpts=PTS-STARTPTS,"
+            f"pan=stereo|c0=c0|c1=c0[aout]"
+        )
+    else:
+        for index, clip in enumerate(clips):
+            if not _mix_has_audio(index):
+                continue
+            label = f"a{index}"
+            parts.append(
+                f"[{index}:a]{','.join(_clip_audio_filters(clip, total_sec=total_sec))}[{label}]"
+            )
+            audio_labels.append(label)
+
+    if use_acrossfade:
+        pass
+    elif audio_labels:
         mixed = "".join(f"[{label}]" for label in audio_labels)
         parts.append(
             f"{mixed}amix=inputs={len(audio_labels)}:duration=longest:"

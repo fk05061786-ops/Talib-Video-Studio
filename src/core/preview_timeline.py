@@ -23,7 +23,19 @@ from src.core.timeline_ops import (
 from src.core.subtitles import normalize_cues
 from src.core.undo import TimelineState
 
-_SUPPORTED_TRANSITIONS = ("crossfade", "dissolve")
+_SUPPORTED_TRANSITIONS = (
+    "crossfade",
+    "dissolve",
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "wipeleft",
+    "wiperight",
+    "slideleft",
+    "slideright",
+    "smoothleft",
+    "circleopen",
+)
 
 
 def _number(value: Any, default: float) -> float:

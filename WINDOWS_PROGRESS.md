@@ -3859,3 +3859,63 @@ fix scope nahi tha).
 Original media untouched (scratch copies/generated hi use hue);
 `bin\` clean; zero orphan processes after shutdown. Local commit,
 not pushed.
+
+## Phase W2 — Cinematic Transitions Pack DONE (2026-12-13)
+
+Base `22f6feb` ke upar. Effects panel mai **Transitions** section:
+preset combo (`None` default, Cross Dissolve=`fade`, Dip to Black=
+`fadeblack`, Dip to White=`fadewhite`, Wipe Left=`wipeleft`, Wipe
+Right=`wiperight`, Slide Left=`slideleft`, Slide Right=`slideright`,
+Smooth Left=`smoothleft`, Circle Open=`circleopen`), duration spin
+`200–3000 ms` default `500 ms`, **Apply Transition** / **Clear
+Transition** buttons. Selected clip + same-track neighbour (next
+preferred, warna previous) par apply; `TimelinePanel.set_transition()`
+single snapshot/commit mai purani transition replace karta hai
+(undo/redo ek step), second clip overlap ke liye shift hota hai,
+timeline par junction par translucent fill + accent edge + 2-letter
+chip (`XD/DB/DW/WL/WR/SL/SR/SM/CO`) badge dikhta hai.
+`.tvs` mai existing `kind` field mai naya type persist hota hai —
+`PROJECT_VERSION` 1 hi raha, purani files backward compatible.
+
+FFmpeg rendering: export mai `xfade=transition=<type>:duration=<sec>:
+offset=<sec>` chain (single-track all-pairs gate maujooda hi rakha;
+partial chains overlay fallback par rehtay hain — fade-like kinds
+alpha blend, wipe/slide kinds hard-cut wahan). Duration safe-clamp:
+`min(requested, overlap, min(clipA,clipB)-1)` taake ffmpeg kabhi
+error na kare. Audio matching `acrossfade=d=<sec>` sirf tab jab
+already-zunda audio mix bilkul video chain se match kare (embedded
+audio har clip par, koi extra audio-track clip nahi); warna purana
+`amix` fallback byte-identical. Preview bhi `xfade` support karta
+hai (2-clip same-track pair par, `setpts` hi rehta hai, koi heavy
+filter nahi). **Identity rule:** koi transition na ho to zero extra
+filters — purani filter strings untouched.
+
+Tests: `tests/test_core/test_transitions_w2.py` (21) +
+`tests/test_ui/test_transitions_w2.py` (9) — builder strings har type
+par, safe clamp table, fade-map split (wipe sirf audio map mai),
+real-ffmpeg renders (fade + wipeleft: duration 3.5s, mid-transition
+blended frame pixels, volumedetect audible), `.tvs` roundtrip
+(naya + legacy `crossfade`), UI wiring MainWindow tak, undo/redo
+replace. Full suite **930 passed, 16 skipped, 0 failed** (900 + 30);
+QSS parse warnings **0**. EXE rebuilt
+`dist\TalibVideoStudio\TalibVideoStudio.exe` **2,206,283 B,
+2026-12-13**, bundled ffmpeg/ffprobe present, `bin\` clean.
+
+**Asli EXE par verify kiya** (drivers/shots
+`scratch\talib_w2_probe\` `w2_01`–`w2_21`, scratch clips hi):
+Effects panel mai Transitions section rendered (combo `None`,
+`500 ms` spin, hint text, Apply/Clear buttons, shot `w2_03`); clip
+selection kaam ki; combo keyboard se `Wipe Left` select hona EXE
+par screenshot-proven (shot `w2_08`). **Unverified on EXE
+(automation limitation, app defect proven nahi):** Apply button
+synthetic mouse/Enter/Space activations land nahi hue (Space
+MainWindow shortcut filter playback start kar deta hai; focus
+chain attempts `w2_17` tak miss rahe) — is liye EXE par transition
+land nahi hua; wahi Apply path real MainWindow offscreen test
+mai proven hai (button click -> `{wipeleft,500}` transition +
+clip shift + combo refresh + clear). Save title
+`W2_VERIFY.TVS` EXE par kaam kiya, `.tvs` parse clean.
+
+Original media untouched (scratch generated clips hi use hue);
+`bin\` clean; zero orphan processes after shutdown. Local commit,
+not pushed.

@@ -64,7 +64,11 @@ from src.core.timeline import TimelineItem as CoreItem, TimelineTrack as CoreTra
 from src.core.timecode import format_timecode
 from src.core.audio import peaks_to_bars, resample_peaks
 from src.core.media_cache import MediaAssetCache
-from src.core.transitions import make_transition
+from src.core.transitions import (
+    make_transition,
+    transition_short_label,
+    xfade_type_for,
+)
 from src.core.integration import keyframes_from_data, keyframes_to_data
 from src.core.subtitles import normalize_cue_dict, normalize_cues
 from src.core.undo import TimelineState, UndoStack
@@ -219,6 +223,8 @@ class VisualClipItem(QGraphicsItem):
         self.is_audio = False
         self.transition_in_ms = 0
         self.transition_out_ms = 0
+        self.transition_in_kind = ""
+        self.transition_out_kind = ""
         self.setFlag(QGraphicsItem.ItemIsSelectable)
         self.setFlag(QGraphicsItem.ItemIsMovable, False)
         self.setAcceptHoverEvents(True)
@@ -300,12 +306,30 @@ class VisualClipItem(QGraphicsItem):
             painter.fillRect(
                 QRectF(0, 0, width, self.h), QBrush(QColor(255, 255, 255, 45))
             )
+            # Phase W2 junction badge: accent edge + kind chip so an
+            # active transition is visible at a glance on the timeline.
+            painter.setPen(QPen(QColor(PALETTE["selected"]), 2))
+            painter.drawLine(1.5, 3, 1.5, int(self.h) - 3)
+            if width >= 28:
+                self._paint_transition_chip(
+                    painter, 3.0, transition_short_label(self.transition_in_kind)
+                )
         if self.transition_out_ms > 0:
             width = min(self.w / 2, self.transition_out_ms * self.ms_to_px)
             painter.fillRect(
                 QRectF(self.w - width, 0, width, self.h),
                 QBrush(QColor(255, 255, 255, 45)),
             )
+            painter.setPen(QPen(QColor(PALETTE["selected"]), 2))
+            painter.drawLine(
+                self.w - 1.5, 3, self.w - 1.5, int(self.h) - 3
+            )
+            if width >= 28:
+                self._paint_transition_chip(
+                    painter,
+                    self.w - 27.0,
+                    transition_short_label(self.transition_out_kind),
+                )
 
         if self.isSelected():
             painter.setPen(QPen(QColor(PALETTE["selected"]).lighter(175), 2))
@@ -319,6 +343,18 @@ class VisualClipItem(QGraphicsItem):
         if title:
             label = f"{label} — {title}"
         painter.drawText(8, 18, label)
+
+    def _paint_transition_chip(self, painter, x: float, label: str) -> None:
+        """Draw the small kind chip marking a transition junction."""
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(QColor(PALETTE["selected"])))
+        painter.drawRoundedRect(QRectF(x, 3, 24, 12), 3, 3)
+        painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
+        painter.setPen(QPen(Qt.white))
+        painter.drawText(
+            QRectF(x, 3, 24, 12), Qt.AlignCenter, label
+        )
+        painter.setBrush(Qt.NoBrush)
 
     def _title_text(self) -> str:
         """Return this clip's per-clip title text (C2), or ''."""
@@ -1838,15 +1874,23 @@ class TimelinePanel(BasePanel):
         for item in self._clips:
             item.transition_in_ms = 0
             item.transition_out_ms = 0
+            item.transition_in_kind = ""
+            item.transition_out_kind = ""
             item.update()
         for transition in self._transitions:
             for item in self._clips:
                 clip_id = item.clip_data.get("id")
                 if clip_id == transition.get("from_id"):
                     item.transition_out_ms = int(transition.get("duration_ms", 0))
+                    item.transition_out_kind = str(
+                        transition.get("kind", "")
+                    )
                     item.update()
                 if clip_id == transition.get("to_id"):
                     item.transition_in_ms = int(transition.get("duration_ms", 0))
+                    item.transition_in_kind = str(
+                        transition.get("kind", "")
+                    )
                     item.update()
 
     # ------------------------------------------------------------------
@@ -1861,11 +1905,142 @@ class TimelinePanel(BasePanel):
         kind: str = "crossfade",
     ) -> Optional[Dict]:
         """Create a transition between two clips on the same unlocked track."""
+        if xfade_type_for(kind) is None:
+            return None
+        before = self.snapshot()
+        data = self._create_transition(
+            first_id, second_id, max_duration_ms, kind
+        )
+        if data is None:
+            return None
+        self._commit("Add transition", before)
+        return data
+
+    def set_transition(
+        self,
+        first_id: str,
+        second_id: str,
+        kind: str,
+        max_duration_ms: int = 500,
+    ) -> Optional[Dict]:
+        """Set (or replace) the transition for a clip pair in one undo step.
+
+        Any existing transition between the same ordered pair is replaced,
+        so applying a new preset never stacks duplicates. Returns the new
+        transition dict, or ``None`` when the pair/kind is not usable
+        (the previous transition is then left untouched).
+        """
+        if xfade_type_for(kind) is None:
+            return None
+        try:
+            duration = int(max_duration_ms)
+        except (TypeError, ValueError):
+            return None
+        if duration <= 0:
+            return None
         first = self._find_item(first_id)
         second = self._find_item(second_id)
         if first is None or second is None or first is second:
             return None
         before = self.snapshot()
+        previous = list(self._transitions)
+        self._transitions = [
+            item
+            for item in self._transitions
+            if not (
+                item.get("from_id") == first_id
+                and item.get("to_id") == second_id
+            )
+        ]
+        data = self._create_transition(
+            first_id, second_id, duration, kind
+        )
+        if data is None:
+            self._transitions = previous
+            self._apply_transition_markers()
+            return None
+        self._apply_transition_markers()
+        self._commit("Set transition", before)
+        return data
+
+    def transition_for_pair(
+        self, first_id: str, second_id: str
+    ) -> Optional[Dict]:
+        """Return the stored transition for an ordered pair, if any."""
+        for transition in self._transitions:
+            if (
+                transition.get("from_id") == first_id
+                and transition.get("to_id") == second_id
+            ):
+                return transition
+        return None
+
+    def transition_pair_for_selection(self):
+        """Return ``(from_id, to_id)`` for the selected clip's junction.
+
+        The partner is the next clip on the same track (by start time);
+        when the selected clip is the last one, the previous clip is the
+        source and the selected clip is the target. ``None`` without a
+        selection or a same-track neighbour.
+        """
+        selected = [
+            item
+            for item in self.scene.selectedItems()
+            if isinstance(item, VisualClipItem)
+        ]
+        if not selected:
+            return None
+        first = min(
+            selected, key=lambda i: int(i.clip_data.get("start", 0))
+        )
+        track = int(first.clip_data.get("track_index", 0))
+        start = int(first.clip_data.get("start", 0))
+        same_track = [
+            item
+            for item in self._clips
+            if item is not first
+            and int(item.clip_data.get("track_index", 0)) == track
+        ]
+        following = [
+            item
+            for item in same_track
+            if int(item.clip_data.get("start", 0)) >= start
+        ]
+        if following:
+            second = min(
+                following, key=lambda i: int(i.clip_data.get("start", 0))
+            )
+            return (
+                str(first.clip_data.get("id")),
+                str(second.clip_data.get("id")),
+            )
+        preceding = [
+            item
+            for item in same_track
+            if int(item.clip_data.get("start", 0)) < start
+        ]
+        if preceding:
+            source = max(
+                preceding, key=lambda i: int(i.clip_data.get("start", 0))
+            )
+            return (
+                str(source.clip_data.get("id")),
+                str(first.clip_data.get("id")),
+            )
+        return None
+
+    def _create_transition(
+        self,
+        first_id: str,
+        second_id: str,
+        max_duration_ms: int = 500,
+        kind: str = "crossfade",
+    ) -> Optional[Dict]:
+        """Create a transition without snapshot/commit (caller owns undo)."""
+        first = self._find_item(first_id)
+        second = self._find_item(second_id)
+        if first is None or second is None or first is second:
+            return None
         track = int(first.clip_data.get("track_index", 0))
         if track != int(second.clip_data.get("track_index", 0)):
             return None
@@ -1918,11 +2093,12 @@ class TimelinePanel(BasePanel):
         data = transition.to_dict()
         self._transitions.append(data)
         first.transition_out_ms = transition.duration_ms
+        first.transition_out_kind = transition.kind
         second.transition_in_ms = transition.duration_ms
+        second.transition_in_kind = transition.kind
         first.update()
         second.update()
         self.transition_added.emit(data)
-        self._commit("Add transition", before)
         return data
 
     def remove_transition(self, first_id: str, second_id: str) -> Optional[Dict]:
@@ -2253,7 +2429,9 @@ class TimelinePanel(BasePanel):
             "Ripple delete clips" if ripple else "Delete clips", before
         )
 
-    def add_transition_from_selection(self, max_duration_ms: int = 500) -> None:
+    def add_transition_from_selection(
+        self, max_duration_ms: int = 500, kind: str = "crossfade"
+    ) -> None:
         """Crossfade the selected clip with the next clip on its track."""
         selected = self.scene.selectedItems()
         selected = [i for i in selected if isinstance(i, VisualClipItem)]
@@ -2276,6 +2454,7 @@ class TimelinePanel(BasePanel):
             first.clip_data.get("id"),
             second.clip_data.get("id"),
             max_duration_ms,
+            kind,
         )
 
     # ------------------------------------------------------------------
