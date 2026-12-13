@@ -61,6 +61,7 @@ class SequenceClip:
     lut_path: Optional[str] = None
     keyframes: Optional[Any] = None
     fps: float = 30.0
+    smooth_slowmo: bool = False
 
     @property
     def end_ms(self) -> int:
@@ -81,6 +82,12 @@ def _num(value: Any, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return result if result == result and abs(result) != float("inf") else default
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 def normalize_clips(
@@ -232,6 +239,11 @@ def normalize_clips(
                 lut_path=data.get("lut_path", defaults.get("lut_path")),
                 keyframes=data.get("keyframes", defaults.get("keyframes")),
                 fps=max(1.0, _num(data.get("fps", defaults.get("fps", 30)), 30.0)),
+                smooth_slowmo=_as_bool(
+                    data.get(
+                        "smooth_slowmo", defaults.get("smooth_slowmo", False)
+                    )
+                ),
             )
         )
     usable.sort(key=lambda clip: (clip.track_index, clip.start_ms, clip.id))
@@ -366,6 +378,11 @@ def _atempo_filters(speed: float) -> List[str]:
     if abs(remaining - 1.0) > 1e-6:
         filters.append(f"atempo={remaining:.6f}")
     return filters
+
+
+# Public alias for callers/tests (Phase W1); behaviour identical.
+atempo_filters = _atempo_filters
+build_atempo_chain = _atempo_filters
 
 
 def _style_filter(
@@ -569,6 +586,15 @@ def _clip_video_filters(
 ) -> List[str]:
     offset = f"+{clip.start_ms / 1000.0:.3f}/TB" if absolute else ""
     filters = [f"setpts=(PTS-STARTPTS)/{clip.speed:.6f}{offset}"]
+    # Phase W1 smooth slow-motion (export only): interpolate frames on
+    # the slowed timestamps so motion stays smooth at the source rate.
+    # Identity cases (speed >= 1.0 or flag off) emit no extra filter.
+    if getattr(clip, "smooth_slowmo", False) and clip.speed < 1.0:
+        _fps = max(1.0, float(getattr(clip, "fps", 30.0) or 30.0))
+        filters.append(
+            f"minterpolate=fps={_fps:g}:mi_mode=mci:mc_mode=aobmc:"
+            f"me_mode=bidir:vsbmc=1"
+        )
     chroma_filter = build_chroma_filter(clip.chroma)
     if chroma_filter:
         filters.append(chroma_filter)

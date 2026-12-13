@@ -3788,3 +3788,74 @@ overlay stacks); overlapping cues render sequentially;
 Files touched: `WINDOWS_PROGRESS.md`, `REAL_AUDIT.md` only.
 Original media untouched (scratch copies only). Local commit,
 not pushed.
+
+## Phase W1 — Clip Speed & Smooth Slow-Motion — DONE (2026-12-13)
+
+Base `7849b25`. EC mai formal **Speed / Duration** group (Text Overlay
+se pehle): speed spinbox `0.25x`–`4.0x` (step `0.05`, default `1.0x`,
+attribute naam `panel._speed` barkaraar — purane tests) + preset
+buttons `0.25x`/`0.5x`/`1.0x`/`2.0x` + **Smooth Slow-Mo (Optical Flow /
+minterpolate)** checkbox + **Reset Speed** button + live label
+`Timeline duration: {ms} ms at {speed}x`. Speed optional effect nahi,
+core clip property hai — group body kabhi disabled nahi hota (disabled
+spinbox shortcut-focus test tod raha tha; toggle display-only, `_apply`
+hamesha spin value emit karta hai jab toggle on ho, warna neutral
+`1.0/False`). Spinbox haath se badalne par toggle auto-check hota hai
+(phase4/wiring compat: `setValue(1.5)` -> emit `1.5`).
+
+- **Timeline** (`timeline.update_clip`): `speed` clamp `0.25`–`4.0`,
+  `duration = (out-in)/speed`, start/trim bounds/neighbors untouched
+  (koi ripple nahi), snapshot `_commit` se undo/redo free.
+  `smooth_slowmo` string-aware bool coercion ke saath merged.
+- **Export** (`sequence_renderer`): `setpts=(PTS-STARTPTS)/{speed}` line
+  byte-identical rakhi (identity `1.0` par bhi `/1.000000` — existing
+  strings/tests unchanged). `minterpolate` sirf export par, sirf
+  `smooth_slowmo=True and speed < 1.0`: setpts ke baad
+  `minterpolate=fps={clip.fps:g}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`
+  (dono orders scratch ffmpeg par 3.983s par verify kiye; after-setpts
+  choose kiya). Audio `_atempo_filters` pehle se sahi chaining karta tha
+  (`0.25 -> atempo=0.5,atempo=0.500000`, `4.0 -> atempo=2.0,atempo=2.000000`,
+  `1.0 -> []`) — formatter untouched, public aliases
+  `atempo_filters`/`build_atempo_chain` add kiye.
+- **Preview**: `preview_command.py` untouched — live preview mein
+  `minterpolate` kabhi nahi (fast/non-blocking). `preview_timeline.py`
+  `smooth_slowmo` carry karta hai (`ClipMapping`, normalize, aur
+  `timeline_revision` hash) taaki toggle cache revision invalidate kare.
+- **Persistence**: `.tvs` clip dicts wholesale persist hote hain —
+  `speed`/`smooth_slowmo` automatically save hote hain, purane projects
+  jin mein keys nahi hain defaults (`1.0`/`False`) par load hote hain.
+  `PROJECT_VERSION` 1 hi raha.
+
+Tests: nayi `tests/test_core/test_clip_speed_w1.py` +
+`tests/test_ui/test_clip_speed_w1.py` (24: atempo exact+product+bounds,
+normalize smooth parsing, command identity/no-minterpolate cases,
+preview no-minterpolate + revision bump, **real ffmpeg renders**:
+source 2s -> `0.5x` ~4.0s, `2.0x` ~1.0s, smooth `0.5x` ~4.0s, sab par
+volumedetect audible; `.tvs` roundtrip; EC presets/reset/apply wiring;
+timeline door hone par neighbor intact + undo/redo). **Full suite
+900 passed, 16 skipped, 0 failed** (876 + 24); QSS parse warnings **0**.
+EXE rebuilt **2,196,835 B, 2026-12-13**, bundled `_internal\bin\ffmpeg.exe`
+present, `bin\` clean (sirf `.gitkeep`).
+
+**Asli EXE par verify kiya** (drivers/shots
+`scratch\talib_w1_probe\shots\` `w01`–`w19`, scratch `gui_src.mp4` 6s
+640x360 import): Speed / Duration group EC mai VISIBLE aur clip-selected
+par populated (`Timeline duration: 6000 ms at 1.00x`); spinbox keyboard
+entry `0.50` -> label **`Timeline duration: 12000 ms at 0.50x`** (live
+math EXE par proven); preset button keyboard Space activation proven
+(focused `0.25x` Space -> `24000 ms at 0.25x`, shot `w13`); Tab order
+spin -> presets -> Smooth checkbox (focus outline shots
+`w16_tab5`/`w18`); Save title `W1_VERIFY.TVS` + status `Saved`.
+**Unverified on EXE (automation limitation, app defect proven nahi):**
+EC mouse clicks (preset/Smooth checkbox/Apply to Clip) synthetic input
+par inert rahe — wahi purani EC pattern; is liye EXE par Apply -> `.tvs`
+mai `speed`/`smooth_slowmo` keys land nahi hue (saved `.tvs` mai clips
+`dur=6000`, keys absent). Apply path offscreen UI tests + `.tvs`
+roundtrip test se proven hai. Usability note: narrow EC dock width par
+Smooth checkbox text ka right hissa aur `2.0x` preset h-scrollbar ke
+peeche partially cut hote hain (F2 stopwatch wali class; is phase mein
+fix scope nahi tha).
+
+Original media untouched (scratch copies/generated hi use hue);
+`bin\` clean; zero orphan processes after shutdown. Local commit,
+not pushed.

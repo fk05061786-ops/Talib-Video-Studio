@@ -129,6 +129,12 @@ def _as_float(value: Any, default: float) -> float:
         return default
 
 
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 class EffectControlsPanel(BasePanel):
     """Per-clip effect controls wired to real render/clip state.
 
@@ -236,13 +242,6 @@ class EffectControlsPanel(BasePanel):
         self._info.setWordWrap(True)
         form_layout.addWidget(self._info)
 
-        self._speed = QDoubleSpinBox()
-        self._speed.setRange(0.25, 4.0)
-        self._speed.setSingleStep(0.05)
-        self._speed.setValue(1.0)
-        form_layout.addWidget(QLabel("Playback speed"))
-        form_layout.addWidget(self._speed)
-
         edge_row = QHBoxLayout()
         self._in_point = QSpinBox()
         self._out_point = QSpinBox()
@@ -255,6 +254,73 @@ class EffectControlsPanel(BasePanel):
         edge_row.addWidget(self._out_point, 1)
         form_layout.addLayout(edge_row)
         form.addWidget(frame)
+
+        # Speed / Duration (Phase W1): per-clip speed multiplier plus
+        # export-only smooth slow-motion. Non-unity speed auto-checks
+        # the group so the spinbox alone (existing tests / callers)
+        # is enough to take effect on Apply.
+        self._speed_toggle, speed_box = self._group(
+            form, "speed", "Speed / Duration"
+        )
+        # Speed is a core clip property: keep its body enabled at all
+        # times (a disabled spinbox cannot take keyboard focus, which
+        # would break MainWindow shortcut filtering). Unchecking the
+        # group still resets speed on Apply.
+        _speed_body = speed_box.parent()
+        if _speed_body is not None:
+            try:
+                self._speed_toggle.toggled.disconnect(_speed_body.setEnabled)
+            except (RuntimeError, TypeError):
+                pass
+            _speed_body.setEnabled(True)
+        self._speed_toggle.setChecked(True)
+        self._speed = QDoubleSpinBox()
+        self._speed.setObjectName("speed-spin")
+        self._speed.setRange(0.25, 4.0)
+        self._speed.setSingleStep(0.05)
+        self._speed.setDecimals(2)
+        self._speed.setSuffix("x")
+        self._speed.setValue(1.0)
+        self._speed.setToolTip("Clip speed: 0.25x slow motion to 4.0x fast motion")
+        speed_box.addWidget(QLabel("Playback speed"))
+        speed_box.addWidget(self._speed)
+        preset_row = QHBoxLayout()
+        self._speed_presets: Dict[float, QPushButton] = {}
+        for _preset in (0.25, 0.5, 1.0, 2.0):
+            _btn = QPushButton(f"{_preset:.2f}x" if _preset == 0.25 else f"{_preset:.1f}x")
+            _btn.setObjectName(
+                "speed-preset-" + f"{_preset:.2f}".replace(".", "_")
+            )
+            _btn.clicked.connect(
+                lambda _checked=False, v=_preset: self._set_speed_preset(v)
+            )
+            preset_row.addWidget(_btn)
+            self._speed_presets[_preset] = _btn
+        speed_box.addLayout(preset_row)
+        self._smooth_slowmo = QCheckBox(
+            "Smooth Slow-Mo (Optical Flow / minterpolate)"
+        )
+        self._smooth_slowmo.setObjectName("smooth-slowmo-check")
+        self._smooth_slowmo.setToolTip(
+            "Interpolate frames on export when speed is below 1.0x. "
+            "Live preview stays fast and never runs optical flow."
+        )
+        speed_box.addWidget(self._smooth_slowmo)
+        self._speed_duration = QLabel("")
+        self._speed_duration.setObjectName("muted-label")
+        speed_box.addWidget(self._speed_duration)
+        self._speed_reset_btn = QPushButton("Reset Speed")
+        self._speed_reset_btn.setObjectName("speed-reset-btn")
+        self._speed_reset_btn.clicked.connect(self._reset_speed)
+        speed_box.addWidget(self._speed_reset_btn)
+        self._speed.valueChanged.connect(self._on_speed_changed)
+        self._in_point.valueChanged.connect(
+            lambda _v=0: self._update_speed_duration()
+        )
+        self._out_point.valueChanged.connect(
+            lambda _v=0: self._update_speed_duration()
+        )
+        self._update_speed_duration()
 
         # Text overlay (core/text_styles TextStyle via drawtext).
         self._text_toggle, text_box = self._group(form, "text", "Text Overlay")
@@ -416,6 +482,9 @@ class EffectControlsPanel(BasePanel):
             self._keyframes = {}
             self._clip_start_ms = 0
             self._clip_duration_ms = 0
+            self._speed.setValue(1.0)
+            self._smooth_slowmo.setChecked(False)
+            self._speed_toggle.setChecked(False)
             self._sync_stopwatches()
             return
         self._name.setText(str(data.get("name", "Clip")))
@@ -433,6 +502,12 @@ class EffectControlsPanel(BasePanel):
         self._in_point.setValue(in_point)
         self._out_point.setValue(max(in_point, out_point))
         self._speed.setValue(float(data.get("speed", 1.0)))
+        self._smooth_slowmo.setChecked(_as_bool(data.get("smooth_slowmo", False)))
+        # Speed is a core clip property (not an optional effect), so
+        # its group stays expanded/enabled for every selected clip;
+        # unchecking it still resets speed on Apply (see _apply).
+        self._speed_toggle.setChecked(True)
+        self._update_speed_duration()
         self._info.setText(
             f"Track {data.get('track_index', 0)}  |  Start {start} ms  |  "
             f"Duration {duration} ms"
@@ -600,6 +675,36 @@ class EffectControlsPanel(BasePanel):
         )
         self._sync_stopwatches()
 
+    def _on_speed_changed(self, value: float) -> None:
+        if abs(float(value) - 1.0) > 1e-9:
+            self._speed_toggle.setChecked(True)
+        self._update_speed_duration()
+
+    def _update_speed_duration(self) -> None:
+        try:
+            speed = float(self._speed.value())
+            span = max(0, self._out_point.value() - self._in_point.value())
+        except Exception:
+            return
+        if speed > 0 and span > 0:
+            self._speed_duration.setText(
+                f"Timeline duration: {int(round(span / speed))} ms "
+                f"at {speed:.2f}x"
+            )
+        else:
+            self._speed_duration.setText("")
+
+    def _set_speed_preset(self, value: float) -> None:
+        self._speed.setValue(float(value))
+        self._speed_toggle.setChecked(True)
+        self._update_speed_duration()
+
+    def _reset_speed(self) -> None:
+        """Restore speed widgets to identity (1.0x, no smooth slow-mo)."""
+        self._speed.setValue(1.0)
+        self._smooth_slowmo.setChecked(False)
+        self._update_speed_duration()
+
     def _reset_motion(self) -> None:
         """Restore Motion/Transform widgets to identity values."""
         self._motion_scale.setValue(100)
@@ -678,11 +783,18 @@ class EffectControlsPanel(BasePanel):
         if not self._fade_toggle.isChecked():
             kf_out.pop("opacity", None)
 
+        if self._speed_toggle.isChecked():
+            speed_value = float(self._speed.value())
+            smooth_slowmo = bool(self._smooth_slowmo.isChecked())
+        else:
+            speed_value, smooth_slowmo = 1.0, False
+
         self.properties_changed.emit(
             {
                 "id": self._clip_id,
                 "keyframes": kf_out,
-                "speed": self._speed.value(),
+                "speed": speed_value,
+                "smooth_slowmo": smooth_slowmo,
                 "in_point_ms": self._in_point.value(),
                 "out_point_ms": self._out_point.value(),
                 "opacity": opacity,

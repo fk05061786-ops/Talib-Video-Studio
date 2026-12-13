@@ -47,6 +47,12 @@ def _int(value: Any, default: int = 0) -> int:
     return int(_number(value, default))
 
 
+def _as_bool_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _json_safe(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
@@ -90,6 +96,7 @@ class ClipMapping:
     pos_y: int = 0
     scale: float = 1.0
     rotation: float = 0.0
+    smooth_slowmo: bool = False
 
     @property
     def end_ms(self) -> int:
@@ -332,6 +339,12 @@ def normalize_preview_clips(
                     data.get("keyframes", effective_defaults.get("keyframes"))
                 ),
                 "source_fps": _number(data.get("fps", rate), rate),
+                "smooth_slowmo": _as_bool_value(
+                    data.get(
+                        "smooth_slowmo",
+                        effective_defaults.get("smooth_slowmo", False),
+                    )
+                ),
                 "hidden": track in hidden,
                 "fps": rate,
             }
@@ -400,6 +413,7 @@ def _clip_mapping(
         pos_y=int(clip.get("pos_y", 0)),
         scale=float(clip.get("scale", 1.0)),
         rotation=float(clip.get("rotation", 0.0)),
+        smooth_slowmo=_as_bool_value(clip.get("smooth_slowmo", False)),
     )
 
 
@@ -547,6 +561,7 @@ def timeline_revision(
             ),
             "track_index": _int(clip.get("track_index", 0)),
             "speed": round(_number(clip.get("speed", 1.0), 1.0), 6),
+            "smooth_slowmo": _as_bool_value(clip.get("smooth_slowmo", False)),
             "volume": round(_number(clip.get("volume", 1.0), 1.0), 6),
             "opacity": round(_number(clip.get("opacity", 1.0), 1.0), 6),
             "text_style": _json_safe(clip.get("text_style")),
@@ -594,6 +609,9 @@ def timeline_revision(
         "defaults": {
             "speed": round(
                 _number(effective_defaults.get("speed", 1.0), 1.0), 6
+            ),
+            "smooth_slowmo": _as_bool_value(
+                effective_defaults.get("smooth_slowmo", False)
             ),
             "volume": round(
                 _number(effective_defaults.get("volume", 1.0), 1.0), 6

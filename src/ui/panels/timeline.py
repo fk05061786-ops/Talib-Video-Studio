@@ -2043,6 +2043,17 @@ class TimelinePanel(BasePanel):
             "speed": speed,
             "duration": duration,
         }
+        if "smooth_slowmo" in updates:
+            _smooth = updates["smooth_slowmo"]
+            if isinstance(_smooth, str):
+                merged["smooth_slowmo"] = _smooth.strip().lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                )
+            else:
+                merged["smooth_slowmo"] = bool(_smooth)
         # Phase 4 Effect Controls keys: replaced wholesale with fresh
         # normalized copies (never mutated in place), which keeps
         # shallow snapshot copies safe for undo.
