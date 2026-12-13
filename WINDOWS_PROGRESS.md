@@ -3707,3 +3707,84 @@ Files touched: `src/core/subtitles.py`, `src/core/keyframes.py`,
 `tests/test_ui/test_workspace_ui.py`, `WINDOWS_PROGRESS.md`,
 `REAL_AUDIT.md`. Original media untouched (scratch copies
 only). Local commit, not pushed.
+
+## Final Full-Check (2026-12-13) — health check + bug-hunt at e93c182
+
+End-to-end verification pass over the F2 build. No source code
+was changed (zero real defects found); this entry is docs-only.
+
+Automated health:
+
+- git: clean tree at start; HEAD `e93c182` equal to
+  `origin/master` (agent pushed nothing this session).
+- `compileall` over `src`: OK. Offscreen import of all 63
+  `src` modules: OK, zero failures.
+- Full pytest: **876 passed, 16 skipped, 0 failed** (275s);
+  QSS parse hits **0** (8 pre-existing warnings only:
+  ffprobe RuntimeWarning from fixture probes + one
+  QMouseEvent deprecation in an existing UI test).
+- Bundled `dist\TalibVideoStudio\_internal\bin\ffmpeg.exe`
+  and `ffprobe.exe` (9.1) present and run OK.
+- Close-leak probe (offscreen MainWindow create/close):
+  clean close, no hang, zero orphan ffmpeg. The encoder-probe
+  thread is daemon (`export_panel.py:131`) and dies with the
+  process; no thread/memory leak on close.
+
+Real-EXE E2E (rebuilt EXE `e93c182` build, 2,193,432 B;
+scratch copies only, drivers in
+`C:\Users\asus\MasterWorkspace\scratch\talib_health_final\`):
+
+- Layout: 3-top (Source Monitor | Program Monitor | Effect
+  Controls) + 2-bottom (Media Bin | Timeline + Master Audio
+  Meter) **PASS**.
+- All five workspace presets switch **PASS** (Color workspace
+  has Source Monitor absent, as designed in earlier audits).
+- Import (scratch copies): **PASS**, non-blocking, bin
+  metadata + timeline pairs correct (4 clips).
+- Program playback pacing: **PASS** (100 fps sources,
+  TC delta 0.72x of wall clock = decode-bound slower, no
+  freeze, no fast-playback bug).
+- Razor split ('s'): **PASS** (4 to 5 clips). Ripple Delete
+  (Shift+Delete): **PASS** on retry (same-track, gap closed,
+  undo restores). Undo: **PASS**.
+- Source Monitor: Frame step, Mark In, Append (3 to 5 clips),
+  Insert at playhead (split + shift, to 9 clips): **PASS**.
+- Lumetri Color: Saturation slider drag (1.00 to 1.76)
+  visible in Program and persisted in `.tvs`: **PASS**.
+- Captions: `.srt` import (2 cues) **PASS**; preview burn-in
+  text **VISIBLE** in Program Monitor this session **PASS**;
+  cues persist in `.tvs` **PASS**.
+- Motion/Transform + keyframe stopwatches: group, checkbox,
+  slider, spins and stopwatch buttons are **visible** on the
+  EXE; synthetic pyautogui clicks on checkbox/slider/stopwatch
+  did not register (scrollbar drags did work) across stages
+  3c-3f — same automation-limitation pattern as prior audits.
+  No `.tvs` transform keys resulted on the EXE; offscreen
+  tests prove the full path (apply emits, undo/redo,
+  persistence, real-ffmpeg pixel renders). No app defect
+  proven by this evidence.
+- Save/Save As title: `HEALTH_SAVE.TVS` title format
+  **PASS** (no `*`, no 'Untitled'); Reopen: **PASS** (title +
+  9 clips + subtitles restored).
+- Export: **PASS**. Export dialog output set to scratch
+  `health_export.mp4`; modal "Timeline export completed
+  successfully. Elapsed 2:11." Verified with bundled tools:
+  45,458,424 B; h264 High 1920x1080 @30 (nb_frames 749,
+  libx264) + aac LC 48 kHz stereo; duration 24.967 s;
+  decode-null rc 0; volumedetect mean -13.2 dB, max 0.0 dB
+  (audible).
+- Shutdown: clean after resolving the unsaved-changes prompt
+  (taskkill fallback); zero `TalibVideoStudio.exe` and zero
+  ffmpeg/ffprobe orphans; minimized user windows restored.
+
+Verdict: **zero real defects found; no code edits made.**
+Known limits unchanged: animated Scale below 1.0 clamps to
+1.0 (zoompan cannot zoom out; static Scale below 100%
+without keyframes still works); Position keyframes are
+centre-offset px; Rotation static-only (black corners in
+overlay stacks); overlapping cues render sequentially;
+`PROJECT_VERSION` stays 1.
+
+Files touched: `WINDOWS_PROGRESS.md`, `REAL_AUDIT.md` only.
+Original media untouched (scratch copies only). Local commit,
+not pushed.

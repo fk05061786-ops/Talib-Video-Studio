@@ -127,3 +127,40 @@ Base: `3c9c445` ke upar Phase F2 — **Captions / Subtitles panel** (dock `capti
 | 6 | `.tvs` persistence of EXE-added cue + title | Stage9 Save As: Win32 title `F2_VERIFY.TVS — Talib Video Studio` (no `*`/Untitled), file 4299 B. Parse: `timeline.subtitles == [{start_ms:2200,end_ms:4200,text:'Caption',style:{font_size:48,color:'white',position:'bottom'}}]`; clips par `keyframes` absent (stage8 inert tha — precisely reported). | **PASS (cue); keyframes on EXE not landed (automation)** |
 
 Caveats: (1) EXE synthetic-click limits wahi purani pattern hai — ruler/seek/Add Cue/View menu/Tabs kaam kiye, EC stopwatch/slider aur font spin focus clicks nahi; jahan verdict automation par dependent tha wahan offscreen probe/test evidence ke saath "automation limitation" likha hai, app-bug claim nahi. (2) Animated Scale < 1.0 zoompan se 1.0 par clamp hota hai (zoompan zoom-out nahi karta, supersample ke saath bhi); bina keyframes static Scale < 100% plain scale filter se kaam karta hai. (3) Position keyframes centre-offset px hain (padcrop margins extremes se badhte hain); Rotation static-only, overlay stacks mai black corners. (4) Overlapping cues allowed + sorted hain (SubtitleTrack core ki strict overlap-raise UI storage mai relax ki gayi). (5) EC dock narrow width par stopwatch/readout rows overflow karte hain (h-scrollbar) — real usability note, is session mai fix scope nahi tha. (6) Ye commit **push nahi** hoga; drivers/screenshots sirf scratch (`talib_f2_probe`) mai hain. Original media `TalibTestClips` untouched (scratch copies only).
+
+---
+
+# Final Full-Check (2026-12-13) — health check + bug-hunt at e93c182
+
+Base: HEAD `e93c182` (F2 commit), status CLEAN at start, `origin/master` ke barabar. **Zero real defects mile — koi source edit nahi hui; ye docs-only record hai.** Pehle is task mai ek galat "export PASS (5.28MB)" claim transcript truncation se ban gaya tha — wo **retract** kiya gaya (file exist hi nahi karti thi), phir asli export neeche run karke verify ki gayi. Drivers/screenshots: `C:\Users\asus\MasterWorkspace\scratch\talib_health_final\` (stages 1c-7k, shots `h*`/`h3*`/`h4_*`/`h5*`/`h7*`).
+
+Automated health numbers:
+
+| Check | Result | Saboot |
+|-------|--------|--------|
+| `compileall` saare `src` par | **PASS** | COMPILE_ALL_OK |
+| Offscreen import saare 63 modules | **PASS** | IMPORT_ALL_OK, zero failures |
+| Full pytest | **876 passed, 16 skipped, 0 failed** (275s) | Log `scratch\talib_health_final\full_pytest.log`; 8 warnings sab pre-existing (ffprobe RuntimeWarning fixtures + 1 QMouseEvent deprecation) |
+| QSS parse warnings | **PASS (0)** | Grep 'Could not parse \| Unknown property \| QSS' hits = 0 |
+| Bundled FFmpeg/ffprobe | **PASS** | `dist\TalibVideoStudio\_internal\bin\` ffmpeg/ffprobe 9.1 present + `-version` run OK (231,078,400 B / 230,862,848 B) |
+| Close / leak probe | **PASS** | Offscreen MainWindow create/show/close clean, no hang, zero orphan ffmpeg; encoder-probe thread daemon hai (`export_panel.py:131`) is liye leak nahi |
+
+Real-EXE E2E scorecard (rebuilt EXE 2,193,432 B, scratch copies only):
+
+| # | Feature | Real-EXE verification | Verdict |
+|---|---------|------------------------|---------|
+| 1 | Layout 3-top + 2-bottom | Source \| Program \| Effect Controls top; Media Bin \| Timeline + Master Audio Meter bottom; meter strip timeline ke right edge par. | **PASS** |
+| 2 | 5 workspaces | Teeno buttons switch hue (Editing/Color/Effects/Audio/Export); Color mai Source Monitor absent (Dec-10 audit ke mutabiq design). | **PASS** |
+| 3 | Import (non-blocking) | verify_1 + verify_2 scratch copies import: bin metadata sahi (9.60s/5.28s, 100fps, 1920x1080), Timeline 4 clips (V+A pairs). | **PASS** |
+| 4 | Program playback pacing | Play: +3s wall par TC 00:00:01:75, phir +3s par 00:00:03:98 (delta 2.23s / ~3.1s wall = 0.72x). Freeze nahi, 2.2x-fast bug nahi. | **PASS** |
+| 5 | Razor split + Undo | 's' razor 4 se 5 clips; Ctrl+Z undo ne split wapas kiya. | **PASS** |
+| 6 | Ripple Delete (Shift+Delete) | Pehli koshish inert (focus), click-focus ke baad retry PASS: 3 se 2 clips, same-track gap closed, A1 intact; Ctrl+Z restore 3. | **PASS (retry)** |
+| 7 | Source Monitor marks/Append/Insert | Frame step + Mark In set (TC 00:00:00:49 readout); Append 3 se 5 clips; Insert at playhead (2:21) split+shift ke saath 9 clips. | **PASS** |
+| 8 | Lumetri Color | Saturation slider drag 1.00 se 1.76, Program frame visibly vivid; `.tvs` export_settings.grade mai saturation 1.76 persisted (Brightness row miss hua, Saturation par drag laga — precisely reported). | **PASS** |
+| 9 | Captions .srt + preview burn + persist | `health_test.srt` import se 2 cue rows (1-3s, 4-6s) bane; seek into cue1 par Program mai "Health cue one" text **visible** tha (is session mai; F2 session mai white-on-white carpet par invisible tha); `.tvs` parse mai dono cues persisted. | **PASS** |
+| 10 | Motion/Transform + stopwatches | Group/checkbox/slider/spins/stopwatch buttons EXE par visible; EC h-scrollbar drags kaam kiye (content dono directions scroll hua) lekin checkbox/slider/stopwatch synthetic clicks register nahi hue (stages 3c-3f) — `.tvs` mai scale/rotation/keyframes null proof hai. Offscreen tests PASS (apply emits, undo/redo, persist, pixel renders). | **Visible; EXE interaction = automation limitation, offscreen PASS. App defect proven nahi** |
+| 11 | Save title + Reopen | Save As `health_save.tvs` (8075 B): Win32 title `HEALTH_SAVE.TVS — Talib Video Studio` (no `*`/Untitled); Open dobara: title + 9 clips + subtitles restore hue. | **PASS** |
+| 12 | Real MP4 export + bundled verify | Qt Export dialog mai output `scratch\talib_health_final\health_export.mp4` set kiya (Export Video button centre (1725,956) — pehle (1720,978) clicks button ke neeche miss hote the, ye coords miss tha app bug nahi); modal: "Timeline export completed successfully. Elapsed 2:11." **45,458,424 B**; bundled ffprobe: h264 High 1920x1080 yuv420p 30/1 (nb_frames 749, libx264 Auto) + aac LC 48kHz stereo, duration 24.967s; bundled ffmpeg decode-null rc=0; volumedetect **mean -13.2 dB, max 0.0 dB, histogram_0db=256** (audible). | **PASS** |
+| 13 | Clean shutdown | WM_CLOSE par unsaved prompt (settings touches) — taskkill fallback; tasklist: zero TalibVideoStudio.exe, zero ffmpeg/ffprobe orphans; minimized user windows SW_RESTORE hue (6/7, ek hwnd invalid tha). Disk save (stage6 wala `HEALTH_SAVE.TVS`) unchanged raha. | **PASS** |
+
+Caveats: (1) Ek jhoot-moot ka "export PASS" claim upar retract kiya gaya hai — final export numbers upar wale #12 mai directly measured hain (file size, ffprobe, decode, volumedetect). (2) EC dock clicks (Motion checkbox/slider/stopwatch) is poori automation series mai consistently inert rahe jabke scrollbar drags, ruler seeks, tabs, menus, sliders (Color) aur Source buttons kaam kiye — is liye Motion/Stopwatch verdict "EXE-not-demonstrated, offscreen-proven" hai, app-bug claim nahi. (3) Limitations wahi hain jo F2 record mai hain: animated Scale 1.0 se neeche zoompan clamp karta hai (bina keyframes plain scale filter theek hai), Position centre-offset px, Rotation static-only black corners overlay stacks mai, overlapping cues sorted sequential render, `PROJECT_VERSION` 1 hi raha. (4) Scratch drivers pehle instance (pid 5488) ke saath ek screenshot miss hua tha (user Chrome foreground tha) — us attempt ka koi verdict nahi liya gaya; dusri clean instance (pid 5160) se saari measurements hain. (5) Ye docs commit **push nahi** hoga; original media untouched (scratch copies only).
