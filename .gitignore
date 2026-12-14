@@ -23,3 +23,5 @@ assets/thumbnails/
 bin/*.exe
 bin/ffmpeg
 bin/ffprobe
+# Inno Setup output: large Setup.exe built from dist\TalibVideoStudio\, never commit it
+dist/installer/

@@ -1,5 +1,15 @@
 # Talib Video Studio
 
+## Download & Install (Windows 10/11)
+
+No Python or FFmpeg required — the installer bundles everything.
+
+**Download:** [Talib Video Studio — latest release](https://github.com/fk05061786-ops/Talib-Video-Studio/releases/latest)
+
+1. **Download Setup.exe** — open the [latest GitHub Release](https://github.com/fk05061786-ops/Talib-Video-Studio/releases/latest) and download `TalibVideoStudio_Setup_v1.0.0.exe`.
+2. **Run Installer** — double-click the downloaded `Setup.exe` and follow the setup wizard (installs to `C:\Program Files\Talib Video Studio`).
+3. **Launch from Desktop** — start Talib Video Studio from the Desktop (or Start Menu) shortcut.
+
 Desktop video editor built with PySide6 and FFmpeg. This copy is installed at
 `C:\Users\asus\MasterWorkspace\projects\Talib-Video-Studio-main` and has been
 prepared to run on Windows.
