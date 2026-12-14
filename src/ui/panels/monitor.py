@@ -535,17 +535,24 @@ class MonitorPanel(BasePanel):
         self._fps = value if value > 0 else 30.0
         self._update_timecode(self._last_position)
 
-    def set_source_media(self, path: str, info=None) -> None:
-        """Load source media into the source monitor and select it."""
+    def set_source_media(self, path: str, info=None, preview_path=None) -> None:
+        """Load source media into the source monitor and select it.
+
+        ``_source_path`` always stays the original file (append/insert
+        matching); *preview_path* (an H.264 proxy) is what actually
+        decodes when the original would black-screen.
+        """
         self._source_path = str(path)
+        preview = str(preview_path) if preview_path else self._source_path
+        self._source_preview_path = preview
         if info is None:
             info = get_media_info(self._source_path)
         if isinstance(self._source_player, _FFmpegSourcePlayer):
             self._source_player.setSource(
-                QUrl.fromLocalFile(self._source_path), info=info
+                QUrl.fromLocalFile(preview), info=info
             )
         else:
-            self._source_player.setSource(QUrl.fromLocalFile(self._source_path))
+            self._source_player.setSource(QUrl.fromLocalFile(preview))
         self.set_fps(info.get("fps", 30.0))
         duration = info.get("duration", 0.0)
         if duration:
@@ -555,17 +562,19 @@ class MonitorPanel(BasePanel):
         self.set_active_monitor("source")
         self._update_timecode(0)
 
-    def set_program_media(self, path: str, info=None) -> None:
+    def set_program_media(self, path: str, info=None, preview_path=None) -> None:
         """Load program media into the program monitor and select it."""
         self._program_path = str(path)
+        preview = str(preview_path) if preview_path else self._program_path
+        self._program_preview_path = preview
         if info is None:
             info = get_media_info(self._program_path)
         if isinstance(self._program_player, _FFmpegSourcePlayer):
             self._program_player.setSource(
-                QUrl.fromLocalFile(self._program_path), info=info
+                QUrl.fromLocalFile(preview), info=info
             )
         else:
-            self._program_player.setSource(QUrl.fromLocalFile(self._program_path))
+            self._program_player.setSource(QUrl.fromLocalFile(preview))
         self.set_fps(info.get("fps", 30.0))
         duration = info.get("duration", 0.0)
         if duration:

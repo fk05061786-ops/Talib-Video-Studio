@@ -62,4 +62,47 @@ def has_audio(path: str | Path, ffprobe_bin: str) -> bool:
     return _has_audio_cached(target, str(ffprobe_bin), mtime)
 
 
-__all__ = ["has_audio"]
+@lru_cache(maxsize=256)
+def _has_video_cached(path: str, ffprobe_bin: str, mtime: float) -> bool:
+    try:
+        result = subprocess.run(
+            [
+                str(ffprobe_bin), "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=index", "-of", "csv=p=0", path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            creationflags=no_window_creationflags(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        warnings.warn(
+            f"ffprobe video check failed for {path!r} ({ffprobe_bin!r}): {exc}; "
+            "assuming no video.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return False
+    if result.returncode != 0:
+        warnings.warn(
+            f"ffprobe video check failed for {path!r} (exit "
+            f"{result.returncode}); assuming no video.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return False
+    return bool(result.stdout.strip())
+
+
+def has_video(path: str | Path, ffprobe_bin: str) -> bool:
+    """Return whether a media file contains a video stream (cached)."""
+    target = str(path)
+    try:
+        mtime = os.path.getmtime(target)
+    except OSError:
+        mtime = 0.0
+    return _has_video_cached(target, str(ffprobe_bin), mtime)
+
+
+__all__ = ["has_audio", "has_video"]

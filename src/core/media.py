@@ -43,6 +43,37 @@ _MEDIA_INFO_CACHE_MAX = 128
 _media_info_cache: "OrderedDict[tuple, Dict[str, Any]]" = OrderedDict()
 
 
+def _parse_frame_rate(value: Any) -> float:
+    """Parse an ffprobe frame-rate fraction (``"30000/1001"``) safely."""
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return 0.0
+    if "/" in text:
+        num, _, den = text.partition("/")
+        try:
+            denominator = float(den)
+            if denominator <= 0:
+                return 0.0
+            return float(num) / denominator
+        except (TypeError, ValueError):
+            return 0.0
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _media_info_cache_key(path_obj: Path) -> Optional[tuple]:
     try:
         stat = path_obj.stat()
@@ -65,6 +96,14 @@ def get_media_info(path: str | Path) -> Dict[str, Any]:
         "fps": 30.0,
         "format": path_obj.suffix.lstrip(".").lower(),
         "size": path_obj.stat().st_size if path_obj.exists() else 0,
+        "has_video": False,
+        "has_audio": False,
+        "video_codec": "",
+        "audio_codec": "",
+        "width": 0,
+        "height": 0,
+        "pix_fmt": "",
+        "bit_rate": 0,
     }
 
     if not path_obj.is_file():
@@ -88,23 +127,54 @@ def get_media_info(path: str | Path) -> Dict[str, Any]:
         data = json.loads(result.stdout)
 
         # Duration from format
-        if "format" in data and "duration" in data["format"]:
-            info["duration"] = float(data["format"]["duration"])
+        fmt = data.get("format") or {}
+        if "duration" in fmt:
+            info["duration"] = float(fmt["duration"])
+        format_bit_rate = _safe_int(fmt.get("bit_rate"))
 
-        # Video stream details
-        for stream in data.get("streams", []):
-            if stream.get("codec_type") == "video":
-                w = stream.get("width", 1920)
-                h = stream.get("height", 1080)
+        # Stream details: record every stream type (never stop at the
+        # first video stream) so callers know has_video/has_audio and
+        # whether the file needs a proxy (HEVC/10-bit/4K/>25Mbps).
+        # avg_frame_rate is preferred: mobile VFR files often report a
+        # useless 0/0 or inflated r_frame_rate.
+        streams = data.get("streams") or []
+        probed = False
+        for stream in streams:
+            codec_type = str(stream.get("codec_type") or "").lower()
+            if codec_type == "video":
+                disposition = stream.get("disposition") or {}
+                if disposition.get("attached_pic"):
+                    continue
+                probed = True
+                if info["has_video"]:
+                    continue
+                info["has_video"] = True
+                w = _safe_int(stream.get("width")) or 1920
+                h = _safe_int(stream.get("height")) or 1080
+                info["width"], info["height"] = w, h
                 info["resolution"] = f"{w}x{h}"
-
-                # Parse FPS from r_frame_rate (e.g. "30/1" or "30000/1001")
-                r_fps = stream.get("r_frame_rate", "30/1")
-                if "/" in r_fps:
-                    num, den = r_fps.split("/")
-                    if float(den) > 0:
-                        info["fps"] = float(num) / float(den)
-                break
+                info["video_codec"] = str(stream.get("codec_name") or "").lower()
+                info["pix_fmt"] = str(stream.get("pix_fmt") or "").lower()
+                fps = _parse_frame_rate(stream.get("avg_frame_rate"))
+                if fps <= 0:
+                    fps = _parse_frame_rate(stream.get("r_frame_rate"))
+                if fps > 0:
+                    info["fps"] = fps
+                info["bit_rate"] = _safe_int(stream.get("bit_rate")) or format_bit_rate
+            elif codec_type == "audio":
+                probed = True
+                if info["has_audio"]:
+                    continue
+                info["has_audio"] = True
+                info["audio_codec"] = str(stream.get("codec_name") or "").lower()
+                if not info["bit_rate"]:
+                    info["bit_rate"] = _safe_int(stream.get("bit_rate")) or format_bit_rate
+        if format_bit_rate and not info["bit_rate"]:
+            info["bit_rate"] = format_bit_rate
+        if probed and not info["has_video"]:
+            # Probed successfully but there is no video stream: do not
+            # pretend it is 1920x1080 (audio-only files).
+            info["resolution"] = ""
     except Exception:
         # Fallback defaults if ffprobe is unavailable or fails
         pass

@@ -1335,20 +1335,54 @@ class TimelinePanel(BasePanel):
             duration = 0
         if duration > 0:
             position_ms = int(self._drop_position_ms)
-            data = {
-                "id": f"clip_{Path(path).stem}_{position_ms}",
-                "name": Path(path).name,
-                "path": path,
-                "duration": duration,
-                "source_duration_ms": duration,
-                "in_point_ms": 0,
-                "out_point_ms": duration,
-                "speed": 1.0,
-            }
-            item = self.add_clip_to_timeline(
-                data, self._drop_track_index, position_ms
-            )
-            if item is not None:
+            info_dict = info if isinstance(info, dict) else {}
+            # Default True when the probe dict predates stream fields
+            # (legacy mocks) so existing drop behaviour is preserved.
+            has_video = info_dict.get("has_video", True)
+            has_audio = info_dict.get("has_audio", True)
+            drop_idx = int(self._drop_track_index)
+            drop_type = ""
+            try:
+                drop_type = str(self._track_types[drop_idx] or "").lower()
+            except Exception:
+                drop_type = ""
+            v_track = self.video_target()
+            if v_track is None and drop_type == "video":
+                v_track = drop_idx
+            a_track = self.audio_target()
+            if a_track is None and drop_type == "audio":
+                a_track = drop_idx
+            base_id = f"clip_{Path(path).stem}_{position_ms}"
+
+            def _data(clip_id: str) -> dict:
+                return {
+                    "id": clip_id,
+                    "name": Path(path).name,
+                    "path": path,
+                    "duration": duration,
+                    "source_duration_ms": duration,
+                    "in_point_ms": 0,
+                    "out_point_ms": duration,
+                    "speed": 1.0,
+                }
+
+            added = False
+            # A file with video ALWAYS lands a video clip on V1
+            # (never silently dropped / audio-only), plus A1 if audio.
+            if has_video and v_track is not None:
+                if self.add_clip_to_timeline(_data(base_id), v_track, position_ms) is not None:
+                    added = True
+            if has_audio and a_track is not None and a_track != v_track:
+                audio_id = f"{base_id}_a" if has_video else base_id
+                if self.add_clip_to_timeline(_data(audio_id), a_track, position_ms) is not None:
+                    added = True
+            if not added and drop_idx is not None:
+                # Fallback: honour the exact drop track (locked/off
+                # targets, or legacy info without stream fields).
+                if has_video or has_audio:
+                    if self.add_clip_to_timeline(_data(base_id), drop_idx, position_ms) is not None:
+                        added = True
+            if added:
                 self._drop_position_ms = position_ms + duration
         self._schedule_drop_probe()
 

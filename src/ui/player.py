@@ -427,18 +427,22 @@ class VideoPlayerWidget(QWidget):
         self._timeline_slider.blockSignals(False)
         self._update_time_labels()
 
-    def load_media(self, path: Path) -> None:
+    def load_media(self, path: Path, preview_path=None) -> None:
         """Load media file into the player.
 
         Parameters
         ----------
         path: Path
-            Path to the media file.
+            Original media file (kept in ``_media_path`` for export).
+        preview_path: optional
+            H.264 proxy to actually feed QMediaPlayer when the original
+            codec/resolution would black-screen; defaults to *path*.
         """
-        self._media_path = path
+        self._media_path = Path(path)
+        self._preview_path = Path(preview_path) if preview_path else self._media_path
         self._reset_shuttle()
         self.set_preview_active(False)
-        self._media_player.setSource(QUrl.fromLocalFile(str(path)))
+        self._media_player.setSource(QUrl.fromLocalFile(str(self._preview_path)))
         self._media_player.play()
         self._is_playing = True
         self._update_time_labels()

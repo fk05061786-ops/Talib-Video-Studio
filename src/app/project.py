@@ -31,6 +31,16 @@ class MediaClip:
     # Both carry defaults so pre-bin dictionaries still load via from_dict.
     display_name: str = ""
     bin_id: Optional[str] = None
+    # Stream composition from ffprobe (defaults keep legacy clips/projects
+    # loading and behaving as before: assumed video+audio present).
+    has_video: bool = True
+    has_audio: bool = True
+    video_codec: str = ""
+    audio_codec: str = ""
+    pix_fmt: str = ""
+    bit_rate: int = 0
+    width: int = 0
+    height: int = 0
 
     @property
     def label(self) -> str:

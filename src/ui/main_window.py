@@ -62,7 +62,15 @@ from src.core.project_file import (
     load_project,
     save_project as write_project,
 )
-from src.core.proxy import ProxyManager, normalize_proxy
+from src.core.proxy import (
+    ProxyManager,
+    choose_proxy_resolution,
+    default_proxy_dir,
+    generate_proxy as _generate_proxy_file,
+    needs_proxy,
+    normalize_proxy,
+    proxy_path_for,
+)
 from src.utils.packaging import user_projects_dir
 from src.core.timeline_ops import frame_from_ms
 from src.core.shortcuts import (
@@ -168,9 +176,111 @@ class _BulkProbeWorker(QRunnable):
                     "fps": float(info.get("fps", 0) or 0),
                     "format": str(info.get("format") or p.suffix.lstrip(".")),
                     "size": size,
+                    **_stream_fields(info),
                 }
             )
         self._signals.bulk_finished.emit(records, skipped, failed)
+
+
+class _ProxySignals(QObject):
+    """Signals emitted by the background auto-proxy worker."""
+
+    finished = Signal(str, str, bool, str)
+    progress = Signal(str, str)
+
+
+class _AutoProxyWorker(QRunnable):
+    """Generate one H.264 proxy off the GUI thread. Never raises.
+
+    The proxy is written only under *folder* (an absolute cache dir);
+    the original media is only read. Cancellation is cooperative via
+    the thread pool: ``MainWindow.closeEvent`` clears the pool and
+    waits a bounded 2s, same as the import pool.
+    """
+
+    def __init__(self, source, info, signals, ffmpeg_bin="ffmpeg", folder=None, resolution=None) -> None:
+        super().__init__()
+        self._source = str(source)
+        self._info = dict(info or {})
+        self._signals = signals
+        self._ffmpeg_bin = str(ffmpeg_bin or "ffmpeg")
+        self._folder = Path(folder) if folder is not None else default_proxy_dir()
+        self._resolution = resolution or choose_proxy_resolution(self._info)
+
+    @property
+    def source(self) -> str:
+        return self._source
+
+    @property
+    def output_path(self) -> Path:
+        return proxy_path_for(self._source, self._folder)
+
+    def run(self) -> None:
+        output = self.output_path
+        try:
+            self._signals.progress.emit(self._source, f"Generating proxy for {Path(self._source).name}…")
+            if output.is_file():
+                self._signals.finished.emit(self._source, str(output), True, "")
+                return
+            ok, message = _generate_proxy_file(
+                self._source, output, self._resolution, self._ffmpeg_bin
+            )
+            if ok and output.is_file():
+                self._signals.finished.emit(self._source, str(output), True, "")
+            else:
+                self._signals.finished.emit(
+                    self._source, str(output), False, str(message or "Proxy generation failed")
+                )
+        except Exception as exc:  # Worker must never raise into the pool.
+            try:
+                self._signals.finished.emit(self._source, str(output), False, str(exc))
+            except Exception:
+                pass
+
+
+def _stream_fields(info) -> dict:
+    """MediaClip stream kwargs from a probed *info* dict (legacy-safe)."""
+    info = info if isinstance(info, dict) else {}
+    width = info.get("width") or 0
+    height = info.get("height") or 0
+    if not width or not height:
+        res = str(info.get("resolution") or "")
+        if "x" in res:
+            try:
+                w_text, _, h_text = res.partition("x")
+                width = width or int(float(w_text))
+                height = height or int(float(h_text))
+            except (TypeError, ValueError):
+                pass
+    try:
+        bit_rate = int(float(info.get("bit_rate", 0) or 0))
+    except (TypeError, ValueError):
+        bit_rate = 0
+    return {
+        "has_video": bool(info.get("has_video", True)),
+        "has_audio": bool(info.get("has_audio", True)),
+        "video_codec": str(info.get("video_codec") or ""),
+        "audio_codec": str(info.get("audio_codec") or ""),
+        "pix_fmt": str(info.get("pix_fmt") or ""),
+        "bit_rate": bit_rate,
+        "width": int(width or 0),
+        "height": int(height or 0),
+    }
+
+
+def _clip_info(clip) -> dict:
+    """Info dict for needs_proxy() built from a MediaClip-like object."""
+    return {
+        "has_video": getattr(clip, "has_video", True),
+        "has_audio": getattr(clip, "has_audio", True),
+        "video_codec": getattr(clip, "video_codec", "") or "",
+        "audio_codec": getattr(clip, "audio_codec", "") or "",
+        "pix_fmt": getattr(clip, "pix_fmt", "") or "",
+        "bit_rate": getattr(clip, "bit_rate", 0) or 0,
+        "width": getattr(clip, "width", 0) or 0,
+        "height": getattr(clip, "height", 0) or 0,
+        "resolution": getattr(clip, "resolution", "") or "",
+    }
 
 
 class MainWindow(QMainWindow):
@@ -209,6 +319,12 @@ class MainWindow(QMainWindow):
         self._import_signals.bulk_finished.connect(self._on_bulk_finished)
         self._import_pending = False
         self._import_bin_id = None
+        self._proxy_pool = QThreadPool(self)
+        self._proxy_pool.setMaxThreadCount(2)
+        self._proxy_signals = _ProxySignals(self)
+        self._proxy_signals.finished.connect(self._on_auto_proxy_finished)
+        self._proxy_signals.progress.connect(self._on_auto_proxy_progress)
+        self._pending_proxies: set = set()
         self._main_splitter: Optional[QSplitter] = None
         self._project = Project()
         self._session = Session()
@@ -1658,7 +1774,7 @@ class MainWindow(QMainWindow):
                 continue
             if dur_ms <= 0:
                 continue
-            if video_target is not None:
+            if video_target is not None and getattr(clip, "has_video", True):
                 entries.append(
                     (
                         {
@@ -1675,7 +1791,7 @@ class MainWindow(QMainWindow):
                         video_target,
                     )
                 )
-            if audio_target is not None:
+            if audio_target is not None and getattr(clip, "has_audio", True):
                 entries.append(
                     (
                         {
@@ -1767,6 +1883,10 @@ class MainWindow(QMainWindow):
             ("a", panel.audio_target()),
         ):
             if track is None:
+                continue
+            if prefix == "v" and not getattr(match, "has_video", True):
+                continue
+            if prefix == "a" and not getattr(match, "has_audio", True):
                 continue
             entries.append(
                 (
@@ -1908,6 +2028,136 @@ class MainWindow(QMainWindow):
     # Proxy editing
     # ------------------------------------------------------------------
 
+    def _enable_proxy_for_auto(self) -> None:
+        try:
+            settings = dict(self._proxy_manager.settings.to_dict())
+        except Exception:
+            settings = {}
+        settings.update(enabled=True, folder=str(default_proxy_dir()))
+        try:
+            self._proxy_manager.set_settings(settings)
+        except Exception:
+            return
+        action = getattr(self, "_use_proxies_action", None)
+        if action is not None:
+            try:
+                action.blockSignals(True)
+                action.setChecked(True)
+            except Exception:
+                pass
+            finally:
+                try:
+                    action.blockSignals(False)
+                except Exception:
+                    pass
+        if self._export_panel is not None:
+            try:
+                self._export_panel.set_export_settings(
+                    {"proxy": self._proxy_manager.settings.to_dict()}
+                )
+            except Exception:
+                pass
+
+    def _queue_auto_proxy(self, clip) -> bool:
+        """Queue a background H.264 proxy for heavy/incompatible clips.
+
+        Never blocks and never raises: returns False when no proxy is
+        needed/already pending/available. The original file is only
+        read; the proxy is written under the LocalAppData cache dir.
+        """
+        try:
+            source = str(getattr(clip, "path", "") or "")
+            if not source:
+                return False
+            info = _clip_info(clip)
+            if not needs_proxy(info):
+                return False
+            folder = default_proxy_dir()
+            dest = proxy_path_for(source, folder)
+            if dest.is_file():
+                self._enable_proxy_for_auto()
+                return True
+            pending = getattr(self, "_pending_proxies", None)
+            if pending is None:
+                pending = set()
+                self._pending_proxies = pending
+            if source in pending:
+                return False
+            pool = getattr(self, "_proxy_pool", None)
+            signals = getattr(self, "_proxy_signals", None)
+            if pool is None or signals is None:
+                return False
+            pending.add(source)
+            try:
+                ffmpeg_bin = self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
+            except Exception:
+                ffmpeg_bin = getattr(self._proxy_manager, "ffmpeg_bin", "ffmpeg") or "ffmpeg"
+            worker = _AutoProxyWorker(
+                source,
+                info,
+                signals,
+                ffmpeg_bin=ffmpeg_bin,
+                folder=folder,
+                resolution=choose_proxy_resolution(info),
+            )
+            self.status_bar.showMessage(
+                f"Generating proxy for {Path(source).name}\u2026"
+            )
+            pool.start(worker)
+            return True
+        except Exception:
+            return False
+
+    def _on_auto_proxy_progress(self, source: str, message: str) -> None:
+        pending = getattr(self, "_pending_proxies", set())
+        if str(source) in pending:
+            try:
+                self.status_bar.showMessage(str(message))
+            except Exception:
+                pass
+
+    def _on_auto_proxy_finished(self, source, proxy, ok, message) -> None:
+        pending = getattr(self, "_pending_proxies", None)
+        if pending is not None:
+            pending.discard(str(source))
+        if ok and proxy and Path(str(proxy)).is_file():
+            self._enable_proxy_for_auto()
+            try:
+                self.status_bar.showMessage(
+                    "Proxy ready \u2014 using proxy media for preview "
+                    "(export uses original)",
+                    5000,
+                )
+            except Exception:
+                pass
+            # Reload previews that are showing this source onto the proxy.
+            try:
+                monitor = self._monitor_panel
+                if monitor is not None and str(
+                    getattr(monitor, "_source_path", "") or ""
+                ) == str(source):
+                    monitor.set_source_media(str(source), preview_path=str(proxy))
+            except Exception:
+                pass
+            try:
+                player = self._video_player
+                current = getattr(player, "_media_path", None) if player else None
+                if current is not None and str(current) == str(source):
+                    player.load_media(Path(str(source)), preview_path=Path(str(proxy)))
+            except Exception:
+                pass
+            try:
+                self._refresh_preview_after_edit()
+            except Exception:
+                pass
+        else:
+            try:
+                self.status_bar.showMessage(
+                    f"Proxy failed for {Path(str(source)).name}: {message}", 8000
+                )
+            except Exception:
+                pass
+
     def toggle_proxies(self, enabled: bool) -> None:
         """Enable/disable proxy playback using the export-panel settings."""
         settings = (
@@ -1916,6 +2166,9 @@ class MainWindow(QMainWindow):
             else {}
         )
         settings["enabled"] = bool(enabled)
+        _prev_folder = getattr(getattr(self._proxy_manager, "settings", None), "folder", "")
+        if _prev_folder and Path(str(_prev_folder)).is_absolute():
+            settings["folder"] = str(_prev_folder)
         self._proxy_manager.set_settings(settings)
         if self._export_panel is not None:
             current = self._export_panel.current_settings()
@@ -1966,11 +2219,18 @@ class MainWindow(QMainWindow):
         else:
             sources = [str(source)]
         try:
-            self._proxy_manager.set_settings(
+            _proxy_settings = (
                 self._export_panel.proxy_settings()
                 if self._export_panel is not None
                 else None
             )
+            _prev_folder = getattr(
+                getattr(self._proxy_manager, "settings", None), "folder", ""
+            )
+            if _proxy_settings and _prev_folder and Path(str(_prev_folder)).is_absolute():
+                _proxy_settings = dict(_proxy_settings)
+                _proxy_settings["folder"] = str(_prev_folder)
+            self._proxy_manager.set_settings(_proxy_settings)
             self._proxy_manager.ffmpeg_bin = (
                 self._ffmpeg_manager.resolve("ffmpeg") or "ffmpeg"
             )
@@ -2824,6 +3084,7 @@ class MainWindow(QMainWindow):
                 size=rec["size"],
                 imported_at=datetime.now(),
                 bin_id=self._import_bin_id,
+                **_stream_fields(rec),
             )
             self._project.add_clip(clip)
             created.append(clip)
@@ -2840,6 +3101,8 @@ class MainWindow(QMainWindow):
             if added:
                 message += f"; added {added} to timeline"
         self.status_bar.showMessage(message, 8000)
+        for _clip in created:
+            self._queue_auto_proxy(_clip)
 
     def _import_single_file(self, path, info=None) -> None:
         """Single-file import (D5): player side-effects + V+A append.
@@ -2852,11 +3115,20 @@ class MainWindow(QMainWindow):
         self.export_btn.setEnabled(True)
         # Load the chosen media into the player and the source monitor
         try:
-            self._video_player.load_media(path)
-            if self._monitor_panel is not None:
-                self._monitor_panel.set_source_media(str(path), info=info)
             if info is None:
                 info = get_media_info(str(path))
+            _preview_arg = None
+            try:
+                _resolved = self._proxy_manager.resolve(path)
+                if _resolved is not None and Path(_resolved) != path:
+                    _preview_arg = str(_resolved)
+            except Exception:
+                _preview_arg = None
+            self._video_player.load_media(path, preview_path=_preview_arg)
+            if self._monitor_panel is not None:
+                self._monitor_panel.set_source_media(
+                    str(path), info=info, preview_path=_preview_arg
+                )
             media_fps = float(info.get("fps", 30.0) or 30.0)
             self._project.settings["fps"] = media_fps
             if self._timeline_panel is not None:
@@ -2880,7 +3152,9 @@ class MainWindow(QMainWindow):
                 video_target = self._timeline_panel.video_target()
                 audio_target = self._timeline_panel.audio_target()
                 notes = []
-                if video_target is not None:
+                _has_video = info.get("has_video", True)
+                _has_audio = info.get("has_audio", True)
+                if video_target is not None and _has_video:
                     video_pos = self._timeline_panel.track_end_ms(
                         int(video_target)
                     )
@@ -2889,9 +3163,9 @@ class MainWindow(QMainWindow):
                         int(video_target),
                         video_pos,
                     )
-                else:
+                elif _has_video:
                     notes.append("Video target off — video in bin only")
-                if audio_target is not None:
+                if audio_target is not None and _has_audio:
                     audio_pos = self._timeline_panel.track_end_ms(
                         int(audio_target)
                     )
@@ -2900,7 +3174,7 @@ class MainWindow(QMainWindow):
                         int(audio_target),
                         audio_pos,
                     )
-                else:
+                elif _has_audio:
                     notes.append("Audio target off — audio in bin only")
                 if notes:
                     self.status_bar.showMessage("; ".join(notes), 5000)
@@ -2920,6 +3194,7 @@ class MainWindow(QMainWindow):
                 format=str(info.get("format", "") or path.suffix.lstrip(".")),
                 size=file_size,
                 imported_at=datetime.now(),
+                **_stream_fields(info),
             )
             self._project.add_clip(media_clip)
             self._media_bin_panel.set_clips(self._project.media_clips)
@@ -2932,6 +3207,7 @@ class MainWindow(QMainWindow):
                     }
                 )
             self._sync_program_preview(0)
+            self._queue_auto_proxy(media_clip)
         except Exception as exc:  # pragma: no cover
             self.status_bar.showMessage(f"Error loading media: {exc}")
 
@@ -2968,6 +3244,7 @@ class MainWindow(QMainWindow):
         }
         seen: set = set()
         imported = skipped = failed = 0
+        _created = []
         paths = list(paths or [])
         total = len(paths)
         for index, raw in enumerate(paths, 1):
@@ -3000,20 +3277,21 @@ class MainWindow(QMainWindow):
                 size = p.stat().st_size
             except OSError:
                 size = 0
-            self._project.add_clip(
-                MediaClip(
-                    id=f"m{self._import_seq}",
-                    name=p.name,
-                    path=p,
-                    duration=duration,
-                    resolution=str(info.get("resolution") or ""),
-                    fps=float(info.get("fps", 0) or 0),
-                    format=str(info.get("format") or p.suffix.lstrip(".")),
-                    size=size,
-                    imported_at=datetime.now(),
-                    bin_id=bin_id,
-                )
+            _clip = MediaClip(
+                id=f"m{self._import_seq}",
+                name=p.name,
+                path=p,
+                duration=duration,
+                resolution=str(info.get("resolution") or ""),
+                fps=float(info.get("fps", 0) or 0),
+                format=str(info.get("format") or p.suffix.lstrip(".")),
+                size=size,
+                imported_at=datetime.now(),
+                bin_id=bin_id,
+                **_stream_fields(info),
             )
+            self._project.add_clip(_clip)
+            _created.append(_clip)
             existing.add(key)
             imported += 1
         if imported:
@@ -3023,6 +3301,8 @@ class MainWindow(QMainWindow):
             f"Imported {imported}, skipped {skipped} (already in project), failed {failed}",
             8000,
         )
+        for _clip in _created:
+            self._queue_auto_proxy(_clip)
         return imported, skipped, failed
 
     def handle_export(self) -> None:
@@ -3168,6 +3448,13 @@ class MainWindow(QMainWindow):
         if import_pool is not None:
             import_pool.clear()
             import_pool.waitForDone(2000)
+        proxy_pool = getattr(self, "_proxy_pool", None)
+        if proxy_pool is not None:
+            proxy_pool.clear()
+            proxy_pool.waitForDone(2000)
+        _pending = getattr(self, "_pending_proxies", None)
+        if _pending is not None:
+            _pending.clear()
         # Stop media playback
         if self._video_player:
             self._video_player._media_player.stop()
