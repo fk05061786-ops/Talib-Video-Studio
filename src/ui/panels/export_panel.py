@@ -45,7 +45,13 @@ from src.core.export_helpers import (
     merge_export_settings,
     sequence_render_geometry,
 )
-from src.core.ffmpeg_capabilities import usable_hardware_encoders
+from src.core.ffmpeg_capabilities import (
+    ENCODER_CHOICES,
+    H264_HW_ENCODERS,
+    hardware_status,
+    human_status_from_works,
+    usable_hardware_encoders,
+)
 from src.ui.panels.base_panel import BasePanel
 from src.core.sequence_renderer import SequenceRenderer
 from src.utils.ffmpeg import (
@@ -55,6 +61,14 @@ from src.utils.ffmpeg import (
     export_kwargs,
 )
 from src.utils.ffmpeg_manager import FFmpegManager
+
+
+def set_combo_item_enabled(combo: QComboBox, index: int, enabled: bool) -> None:
+    """Enable/disable one combo entry (QComboBox has no per-item API)."""
+    model = combo.model()
+    item = model.item(index) if hasattr(model, "item") else None
+    if item is not None:
+        item.setEnabled(enabled)
 from src.app.project import MediaClip
 from src.ui.colors import expand
 
@@ -88,7 +102,7 @@ class ExportPanel(BasePanel):
     export_progress = Signal(float)
     export_completed = Signal(bool, str)
     proxy_requested = Signal(str)
-    _encoders_found = Signal(list)
+    _encoders_found = Signal(dict)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -133,23 +147,48 @@ class ExportPanel(BasePanel):
 
     def _probe_encoders(self, binary: str) -> None:
         try:
-            usable = usable_hardware_encoders(binary)
+            works = hardware_status(binary)
         except Exception:  # pragma: no cover - defensive, ffmpeg may be absent
-            usable = {}
-        names = [name for name, works in sorted(usable.items()) if works]
-        self._encoders_found.emit(names)
+            works = {name: False for name in H264_HW_ENCODERS}
+        self._encoders_found.emit(works)
 
-    def _apply_encoders(self, names: List[str]) -> None:
+    def _apply_encoders(self, works: Any) -> None:
+        """Enable verified GPU entries and show the detected status.
+
+        Accepts the probe dict ``{codec: works}`` (current) or a legacy
+        list of working encoder names (older callers/tests). Auto and CPU
+        stay selectable no matter what the probe found.
+        """
         combo = self._encoder_combo
-        current = combo.currentText()
+        if isinstance(works, dict):
+            works_map = {str(k): bool(v) for k, v in works.items()}
+        else:  # legacy list of encoder names that work
+            works_map = {str(name): True for name in (works or [])}
+        current_data = combo.currentData()
         combo.blockSignals(True)
-        combo.clear()
-        combo.addItem("Auto (render preset)")
-        combo.addItems(names)
-        combo.setCurrentText(
-            current if combo.findText(current) >= 0 else "Auto (render preset)"
-        )
+        for index in range(combo.count()):
+            data = combo.itemData(index)
+            if data in H264_HW_ENCODERS:
+                set_combo_item_enabled(
+                    combo, index, bool(works_map.get(str(data)))
+                )
+        if current_data is not None:
+            restored = combo.findData(current_data)
+            if restored >= 0:
+                combo.setCurrentIndex(restored)
+        if hasattr(self, "_encoder_status_label"):
+            self._encoder_status_label.setText(
+                human_status_from_works(works_map)
+            )
         combo.blockSignals(False)
+
+    def _select_encoder_data(self, data: str) -> bool:
+        """Select the combo item whose data token matches; report success."""
+        index = self._encoder_combo.findData(data)
+        if index < 0:
+            return False
+        self._encoder_combo.setCurrentIndex(index)
+        return True
 
     def set_sequence_provider(self, provider: Any) -> None:
         """Provide the current timeline state for sequence rendering."""
@@ -203,14 +242,20 @@ class ExportPanel(BasePanel):
         res_layout.addWidget(self._resolution_combo, 1)
         settings_layout.addLayout(res_layout)
 
-        # Encoder (auto or a verified hardware encoder)
+        # Encoder (Auto = verified GPU when available, else libx264)
         encoder_layout = QHBoxLayout()
         self._encoder_combo = QComboBox()
-        self._encoder_combo.addItem("Auto (render preset)")
+        self._encoder_combo.setObjectName("encoder-combo")
+        for label, token in ENCODER_CHOICES:
+            self._encoder_combo.addItem(label, token)
         self._encoders_found.connect(self._apply_encoders)
-        encoder_layout.addWidget(QLabel("Encoder:"))
+        encoder_layout.addWidget(QLabel("Video Encoder:"))
         encoder_layout.addWidget(self._encoder_combo, 1)
         settings_layout.addLayout(encoder_layout)
+
+        self._encoder_status_label = QLabel("Detecting hardware encoders...")
+        self._encoder_status_label.setObjectName("encoder-status-label")
+        settings_layout.addWidget(self._encoder_status_label)
 
         # FPS
         fps_layout = QHBoxLayout()
@@ -509,13 +554,20 @@ class ExportPanel(BasePanel):
         # Project load normalizes a missing codec to None first, so a
         # saved Auto still resets a previously used encoder.
         if "codec" in settings:
-            codec = str(settings.get("codec") or "")
-            if codec and codec != "Auto (render preset)":
-                if self._encoder_combo.findText(codec) < 0:
-                    self._encoder_combo.addItem(codec)
+            codec = str(settings.get("codec") or "").strip()
+            if not codec or codec == "Auto (render preset)":
+                codec = "auto"
+            if self._select_encoder_data(codec):
+                pass
+            elif self._select_encoder_data(codec.lower()):
+                pass
+            elif self._encoder_combo.findData(codec) >= 0:
                 self._encoder_combo.setCurrentText(codec)
             else:
-                self._encoder_combo.setCurrentText("Auto (render preset)")
+                # Legacy/unknown codec (e.g. hevc_nvenc from an old
+                # project): keep it reachable as a temporary entry.
+                self._encoder_combo.addItem(codec, codec)
+                self._encoder_combo.setCurrentText(codec)
         if "proxy" in settings:
             proxy = normalize_proxy(settings.get("proxy"))
             self._proxy_enabled.setChecked(proxy.enabled)
@@ -541,12 +593,12 @@ class ExportPanel(BasePanel):
             self._render_preset_labels.get(self._render_preset_combo.currentText())
             or "custom"
         )
-        encoder = self._encoder_combo.currentText()
-        if encoder and encoder != "Auto (render preset)":
-            settings["codec"] = encoder
+        encoder = self._encoder_combo.currentData()
+        if encoder:
+            settings["codec"] = str(encoder)
         else:
             # _current_settings may still hold a codec restored earlier;
-            # Auto must not leak it into the next save/export.
+            # an entry without a data token must not leak it onwards.
             settings.pop("codec", None)
         return settings
 

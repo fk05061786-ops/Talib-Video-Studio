@@ -33,7 +33,12 @@ from src.core.audio_fx import (
     clamp_duck_amount_db,
     clamp_eq_db,
 )
-from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
+from src.core.ffmpeg_capabilities import (
+    CRF_CODECS,
+    H264_HW_ENCODERS,
+    encoder_quality_args,
+    resolve_encoder,
+)
 from src.core.ffmpeg_runner import (
     format_elapsed,
     format_progress_status,
@@ -1143,21 +1148,40 @@ def build_sequence_command(
         return cmd, total_sec
     codec = str(options.get("codec") or "libx264")
     cmd.extend(["-c:v", codec])
-    if options.get("encoder_preset") and codec in ("libx264", "libx265"):
-        cmd.extend(["-preset", str(options["encoder_preset"])])
-    if options.get("video_bitrate"):
-        cmd.extend(["-b:v", str(options["video_bitrate"])])
+    if codec in H264_HW_ENCODERS:
+        # W4: GPU hardware encoders take their own quality flags.
+        cmd.extend(
+            encoder_quality_args(
+                codec,
+                bitrate=options.get("video_bitrate"),
+                crf=options.get("crf"),
+                preset=options.get("encoder_preset"),
+            )
+        )
     else:
-        crf = options.get("crf")
-        if crf is not None and codec in CRF_CODECS:
-            cmd.extend(["-crf", str(int(crf))])
+        if options.get("encoder_preset") and codec in ("libx264", "libx265"):
+            cmd.extend(["-preset", str(options["encoder_preset"])])
+        if options.get("video_bitrate"):
+            cmd.extend(["-b:v", str(options["video_bitrate"])])
         else:
-            cmd.extend(["-crf", "23"])
+            crf = options.get("crf")
+            if crf is not None and codec in CRF_CODECS:
+                cmd.extend(["-crf", str(int(crf))])
+            else:
+                cmd.extend(["-crf", "23"])
     cmd.extend(["-pix_fmt", str(options.get("pixel_format") or "yuv420p")])
     if Path(str(output)).suffix.lower() in (".mp4", ".mov", ".m4v"):
         cmd.extend(["-movflags", "+faststart"])
     cmd.append(str(output))
     return cmd, total_sec
+
+
+def _codec_from_command(command: Sequence[str]) -> str:
+    """Return the ``-c:v`` value in a built command (``""`` when absent)."""
+    for index, token in enumerate(command):
+        if token == "-c:v" and index + 1 < len(command):
+            return str(command[index + 1])
+    return ""
 
 
 class SequenceRenderer:
@@ -1305,6 +1329,46 @@ class SequenceRenderer:
             success_message="Timeline export completed successfully.",
         )
         if not result.ok:
+            # W4 runtime fallback: a GPU encoder that passed the probe but
+            # failed mid-export (driver/device quirks) gets ONE automatic
+            # retry with libx264 so the user never loses the export.
+            used_codec = _codec_from_command(command)
+            cancelled = bool(should_cancel is not None and should_cancel())
+            if used_codec in H264_HW_ENCODERS and not cancelled:
+                retry_options = {**(options or {}), "codec": "libx264"}
+                retry_command, retry_duration, retry_warnings = self.prepare(
+                    clips, output, fps, resolution, transitions, muted_tracks,
+                    defaults, track_types, retry_options,
+                    solo_tracks=solo_tracks,
+                    range_in_ms=range_in_ms, range_out_ms=range_out_ms,
+                    hidden_tracks=hidden_tracks,
+                )
+                if retry_command is not None:
+                    retry_result = run_ffmpeg(
+                        retry_command,
+                        target,
+                        total_sec=retry_duration,
+                        on_progress=report,
+                        should_cancel=should_cancel,
+                        success_message=(
+                            "Timeline export completed successfully."
+                        ),
+                    )
+                    if retry_result.ok:
+                        message = retry_result.message + (
+                            f" Hardware encoder {used_codec} failed during"
+                            " export; automatically retried with libx264"
+                            " (CPU)."
+                        )
+                        if retry_warnings:
+                            message += (
+                                " Warnings: " + " | ".join(retry_warnings)
+                            )
+                        message += (
+                            f" Elapsed {format_elapsed(retry_result.elapsed)}."
+                        )
+                        return True, message
+                    return False, retry_result.message
             return False, result.message
 
         message = result.message

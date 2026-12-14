@@ -6,6 +6,8 @@ Provides media import and export configuration dialogs used by MainWindow.
 from __future__ import annotations
 
 import os
+import shutil
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -24,10 +26,24 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QFrame,
 )
-from PySide6.QtCore import Qt, QRegularExpression
+from PySide6.QtCore import Qt, QRegularExpression, Signal
 from PySide6.QtGui import QRegularExpressionValidator
 
+from src.core.ffmpeg_capabilities import (
+    ENCODER_CHOICES,
+    H264_HW_ENCODERS,
+    hardware_status,
+    human_status_from_works,
+)
 from src.core.render_presets import preset_choices, preset_to_export_settings
+
+
+def _set_combo_item_enabled(combo: QComboBox, index: int, enabled: bool) -> None:
+    """Enable/disable one combo entry (QComboBox has no per-item API)."""
+    model = combo.model()
+    item = model.item(index) if hasattr(model, "item") else None
+    if item is not None:
+        item.setEnabled(enabled)
 from src.ui.colors import expand
 
 
@@ -155,6 +171,8 @@ class ExportSettingsDialog(QDialog):
         Parent widget.
     """
 
+    _encoders_found = Signal(dict)
+
     def __init__(
         self,
         input_path: Path,
@@ -222,6 +240,26 @@ class ExportSettingsDialog(QDialog):
         fps_layout.addWidget(self._fps_spin, 1)
         layout.addLayout(fps_layout)
 
+        # Video encoder (Auto = verified GPU when available, else libx264;
+        # detection is a real test encode on a background thread)
+        encoder_layout = QHBoxLayout()
+        self._encoder_combo = QComboBox()
+        self._encoder_combo.setObjectName("encoder-combo")
+        for label, token in ENCODER_CHOICES:
+            self._encoder_combo.addItem(label, token)
+        self._encoders_found.connect(self._apply_encoders)
+        encoder_layout.addWidget(QLabel("Video Encoder:"))
+        encoder_layout.addWidget(self._encoder_combo, 1)
+        layout.addLayout(encoder_layout)
+
+        self._encoder_status_label = QLabel("Detecting hardware encoders...")
+        self._encoder_status_label.setObjectName("encoder-status-label")
+        layout.addWidget(self._encoder_status_label)
+        binary = shutil.which("ffmpeg") or "ffmpeg"
+        threading.Thread(
+            target=self._probe_encoders, args=(binary,), daemon=True
+        ).start()
+
         # Trim range summary
         if trim_range_ms:
             tin, tout = trim_range_ms
@@ -280,7 +318,41 @@ class ExportSettingsDialog(QDialog):
             ):
                 if key in preset:
                     settings[key] = preset[key]
+        # The dialog's own encoder choice wins over the preset's codec.
+        encoder = self._encoder_combo.currentData()
+        settings["codec"] = str(encoder) if encoder else "auto"
         return settings
+
+    def _probe_encoders(self, binary: str) -> None:
+        try:
+            works = hardware_status(binary)
+        except Exception:  # pragma: no cover - defensive, ffmpeg may be absent
+            works = {name: False for name in H264_HW_ENCODERS}
+        self._encoders_found.emit(works)
+
+    def _apply_encoders(self, works) -> None:
+        """Enable verified GPU entries and show the detected status."""
+        combo = self._encoder_combo
+        if isinstance(works, dict):
+            works_map = {str(k): bool(v) for k, v in works.items()}
+        else:
+            works_map = {str(name): True for name in (works or [])}
+        current_data = combo.currentData()
+        combo.blockSignals(True)
+        for index in range(combo.count()):
+            data = combo.itemData(index)
+            if data in H264_HW_ENCODERS:
+                _set_combo_item_enabled(
+                    combo, index, bool(works_map.get(str(data)))
+                )
+        if current_data is not None:
+            restored = combo.findData(current_data)
+            if restored >= 0:
+                combo.setCurrentIndex(restored)
+        self._encoder_status_label.setText(
+            human_status_from_works(works_map)
+        )
+        combo.blockSignals(False)
 
     # ------------------------------------------------------------------
     # Internals

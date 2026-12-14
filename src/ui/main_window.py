@@ -2694,10 +2694,11 @@ class MainWindow(QMainWindow):
         if self._export_panel is not None:
             settings = dict(document.export_settings)
             settings["proxy"] = proxy.to_dict()
-            # A saved Auto encoder omits "codec" (and old projects omit
-            # "lut_path" entirely); normalize both so loading such a
-            # project resets the combo and clears the export LUT instead
-            # of leaking the previous project's values in this session.
+            # Old projects may omit "codec" entirely (saved Auto now
+            # stores "auto"; both map to the Auto combo entry) and omit
+            # "lut_path"; normalize both so loading such a project
+            # resets the combo and clears the export LUT instead of
+            # leaking the previous project's values in this session.
             settings.setdefault("codec", None)
             settings.setdefault("lut_path", None)
             if document.text_style is not None:

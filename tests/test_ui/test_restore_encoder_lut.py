@@ -79,7 +79,9 @@ class TestRestoreEncoderLut(unittest.TestCase):
         try:
             self._restore(second, target)
             panel = second._export_panel
-            self.assertEqual(panel._encoder_combo.currentText(), "h264_amf")
+            self.assertEqual(
+                panel._encoder_combo.currentText(), "AMD AMF (h264_amf)"
+            )
             self.assertEqual(panel.current_settings().get("codec"), "h264_amf")
             self.assertEqual(panel.current_settings().get("lut_path"), str(self.cube))
             self.assertEqual(second._color_panel._lut_path, str(self.cube))
@@ -107,14 +109,16 @@ class TestRestoreEncoderLut(unittest.TestCase):
         try:
             self._restore(window, with_encoder)
             self.assertEqual(
-                window._export_panel._encoder_combo.currentText(), "h264_amf"
+                window._export_panel._encoder_combo.currentText(),
+                "AMD AMF (h264_amf)",
             )
             self._restore(window, without_encoder)
             panel = window._export_panel
             self.assertEqual(
-                panel._encoder_combo.currentText(), "Auto (render preset)"
+                panel._encoder_combo.currentText(),
+                "Auto (GPU if available, else CPU)",
             )
-            self.assertNotIn("codec", panel.current_settings())
+            self.assertEqual(panel.current_settings().get("codec"), "auto")
             self.assertIsNone(window._color_panel._lut_path)
             self.assertEqual(window._color_panel._lut_label.text(), "No LUT")
         finally:
@@ -152,7 +156,8 @@ class TestRestoreEncoderLut(unittest.TestCase):
                 self.app.processEvents()
                 panel = window._export_panel
                 self.assertEqual(
-                    panel._encoder_combo.currentText(), "Auto (render preset)"
+                    panel._encoder_combo.currentText(),
+                    "Auto (GPU if available, else CPU)",
                 )
                 self.assertIsNone(panel.current_settings().get("lut_path"))
                 self.assertIsNone(window._color_panel._lut_path)
@@ -170,14 +175,20 @@ class TestRestoreEncoderLut(unittest.TestCase):
             panel.set_export_settings({"codec": "h264_amf"})
             # Partial dicts (import path) must not wipe the encoder.
             panel.set_export_settings({"fps": 30})
-            self.assertEqual(panel._encoder_combo.currentText(), "h264_amf")
+            self.assertEqual(
+                panel._encoder_combo.currentText(), "AMD AMF (h264_amf)"
+            )
             # The async encoder probe finishing later must keep it too.
             panel._apply_encoders(["h264_amf", "hevc_amf"])
-            self.assertEqual(panel._encoder_combo.currentText(), "h264_amf")
+            self.assertEqual(
+                panel._encoder_combo.currentText(), "AMD AMF (h264_amf)"
+            )
             self.assertEqual(panel.current_settings().get("codec"), "h264_amf")
-            # Explicitly returning to Auto drops the saved codec key.
-            panel._encoder_combo.setCurrentText("Auto (render preset)")
-            self.assertNotIn("codec", panel.current_settings())
+            # Explicitly returning to Auto stores the "auto" token.
+            panel._encoder_combo.setCurrentText(
+                "Auto (GPU if available, else CPU)"
+            )
+            self.assertEqual(panel.current_settings().get("codec"), "auto")
         finally:
             panel.close()
             panel.deleteLater()

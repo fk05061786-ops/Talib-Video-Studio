@@ -34,7 +34,12 @@ from src.core.audio_mixer import (
 )
 from src.core.export_helpers import write_sidecars
 from src.core.export_validation import validate_export_request
-from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
+from src.core.ffmpeg_capabilities import (
+    CRF_CODECS,
+    H264_HW_ENCODERS,
+    encoder_quality_args,
+    resolve_encoder,
+)
 from src.core.ffmpeg_runner import (  # noqa: F401 - re-exported for callers
     format_elapsed,
     format_progress_status,
@@ -75,6 +80,11 @@ def export_kwargs(settings: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             value = settings.get(key)
             if value is None or value == "":
+                value = preset[key]
+            if key == "codec" and value == "auto":
+                # W4: Auto defers to the preset's codec (e.g. HEVC
+                # presets stay HEVC); without a preset codec it resolves
+                # to the best verified GPU encoder downstream.
                 value = preset[key]
             kwargs[key] = value
     kwargs.setdefault("resolution", "1920x1080")
@@ -285,9 +295,25 @@ class FFmpegExporter:
 
         video_codec = codec or "libx264"
         cmd.extend(["-r", str(fps), "-c:v", video_codec])
-        if encoder_preset and video_codec in ("libx264", "libx265"):
+        if video_codec in H264_HW_ENCODERS:
+            # W4: GPU hardware encoders take their own quality flags.
+            cmd.extend(
+                encoder_quality_args(
+                    video_codec,
+                    bitrate=video_bitrate,
+                    crf=crf,
+                    preset=encoder_preset,
+                )
+            )
+        elif encoder_preset and video_codec in ("libx264", "libx265"):
             cmd.extend(["-preset", encoder_preset])
-        if video_bitrate:
+            if video_bitrate:
+                cmd.extend(["-b:v", video_bitrate])
+            elif crf is not None and video_codec in CRF_CODECS:
+                cmd.extend(["-crf", str(int(crf))])
+            elif video_codec in CRF_CODECS:
+                cmd.extend(["-crf", "23"])
+        elif video_bitrate:
             cmd.extend(["-b:v", video_bitrate])
         elif crf is not None and video_codec in CRF_CODECS:
             cmd.extend(["-crf", str(int(crf))])
@@ -524,10 +550,63 @@ class FFmpegExporter:
             should_cancel=should_cancel,
             success_message="Export completed successfully.",
         )
+        fallback_note = ""
         if not result.ok:
-            return False, result.message
+            # W4 runtime fallback: retry once with libx264 when a GPU
+            # encoder fails mid-export so the user still gets their file.
+            cancelled = bool(should_cancel is not None and should_cancel())
+            if codec in H264_HW_ENCODERS and not cancelled:
+                retry_cmd = self.build_command(
+                    input_path,
+                    output_path,
+                    resolution=resolution,
+                    fps=fps,
+                    start_sec=start_sec,
+                    duration_sec=duration_sec,
+                    speed=speed,
+                    volume=volume,
+                    fade_in=fade_in,
+                    fade_out=fade_out,
+                    brightness=brightness,
+                    contrast=contrast,
+                    saturation=saturation,
+                    opacity=opacity,
+                    scale=scale,
+                    text_overlay=text_overlay,
+                    text_style=text_style,
+                    grade=grade,
+                    chroma=chroma,
+                    lut_path=lut_path,
+                    audio_mix=audio_mix,
+                    loudnorm=loudnorm,
+                    encoder_preset=encoder_preset,
+                    video_bitrate=video_bitrate,
+                    audio_bitrate=audio_bitrate,
+                    codec="libx264",
+                    audio_codec=audio_codec,
+                    crf=crf,
+                    pixel_format=pixel_format,
+                    audio_only=audio_only,
+                )
+                retry_result = run_ffmpeg(
+                    retry_cmd,
+                    output_path,
+                    total_sec=duration_sec or 0.0,
+                    on_progress=report,
+                    should_cancel=should_cancel,
+                    success_message="Export completed successfully.",
+                )
+                if not retry_result.ok:
+                    return False, retry_result.message
+                result = retry_result
+                fallback_note = (
+                    f" Hardware encoder {codec} failed during export;"
+                    " automatically retried with libx264 (CPU)."
+                )
+            else:
+                return False, result.message
 
-        message = result.message
+        message = result.message + fallback_note
         if encoder_note:
             message += " " + encoder_note
         try:
