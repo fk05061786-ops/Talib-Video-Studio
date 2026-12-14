@@ -3919,3 +3919,24 @@ clip shift + combo refresh + clear). Save title
 Original media untouched (scratch generated clips hi use hue);
 `bin\` clean; zero orphan processes after shutdown. Local commit,
 not pushed.
+
+---
+
+# Phase W3 (2026-12-14) - Audio Denoise & Pro Mixing (afftdn + 3-Band EQ + Auto-Ducking)
+
+Base: `d7840a3` (Phase W2) ke upar Phase W3 - Effect Controls mai **Audio Enhancement** group (Audio Levels ke neeche): **Noise Reduction (Denoise)** checkbox + Strength slider `0-100%` (default `50%`), **3-Band EQ** Bass/Mid/Treble sliders `-12..+12 dB` (default `0 dB`), **Music Auto-Ducking (Duck under dialogue)** checkbox + Duck amount slider `-24..0 dB` (default `-12 dB`), **Reset Audio FX** button. Selected clip par apply hota hai; `.tvs` mai 7 naye clip keys persist (`denoise_enabled`, `denoise_strength`, `eq_bass_db`, `eq_mid_db`, `eq_treble_db`, `duck_under_dialogue`, `duck_amount_db`), `PROJECT_VERSION` 1 hi raha, purani `.tvs` files bina keys ke bhi load hoti hain. Timeline `update_clip` mai clamped merge + undo/redo (existing snapshot path).
+
+FFmpeg wiring (bundled FFmpeg 9.1 par empirically verified, scratch probes):
+- Denoise: `afftdn=nr=<s>:nf=<s>:rf=<s>` - strength se monotonic mapping (nr `0.01..97`, nf `-45..-20`, rf `-38..-20`; strength 50 -> nr 48.5 / nf -32.5 / rf -29). Real-ffmpeg: quiet hiss (amp 0.05) par strength 50 RMS <50% reh jata hai, tone (440 Hz) strength 100 par bhi >85% preserved.
+- 3-Band EQ: `bass=gain=<dB>:frequency=100`, `equalizer=frequency=1000:width_type=o:width=1:gain=<dB>`, `treble=gain=<dB>:frequency=3000`. Real-ffmpeg band response proven: har band apni frequency ko >1.5x boost karta hai, galat band ka asar negligible, treble `-12 dB` cut <0.6x.
+- Auto-ducking: export mix mai dialogue lanes (non-duck clips) submix + `asplit=2` -> `sidechaincompress=threshold=0.05:ratio=<duck se derived>:attack=20:release=250:makeup=1` per music lane. Default `-12 dB` -> ratio 5.8. `makeup=1` matlab koi makeup gain nahi, clipping nahi. Real-ffmpeg end-to-end: dialogue ke dauran music RMS <50% (intro ke muqable) lekin audible (>2%), unducked control se saaf farq, peak <= 1.0. Duck lane tabhi sidechain hota hai jab dialogue lane bhi present ho; warna plain chain.
+- Preview: EQ + ducking live preview mai bhi chalte hain (cheap biquad / sidechaincompress); **afftdn preview mai intentionally bypass** hai (heavy FFT, live playback fast rakhne ke liye) - ye `src/core/preview_audio.py` docstring mai documented hai; export mai denoise full lagta hai. `preview_command.py` video-only rawvideo path untouched.
+- Identity rule: denoise off + EQ 0 dB + duck off = zero extra audio filters; explicit-default graph omitted-default graph ke byte-identical (test-proven).
+
+Naya module: `src/core/audio_fx.py` (Qt-free builders: `build_denoise_filter`, `build_eq_filters`/`build_3band_eq_filters`, `build_audio_fx_filters`, `preview_audio_fx_filters`, `build_duck_filter`, clamps); `sequence_renderer.py` se re-exported.
+
+Tests: `tests/test_core/test_audio_fx_w3.py` + `tests/test_ui/test_audio_fx_w3.py` (26 naye). Full suite **956 passed, 16 skipped, 0 failed** (930 + 26); QSS parse warnings **0**. EXE rebuilt: `dist\TalibVideoStudio\TalibVideoStudio.exe` **2,218,859 B, 2026-12-14**, bundled `_internal\bin\ffmpeg.exe` present, `bin\` clean (.gitkeep only).
+
+Real-EXE verification (scratch generated media only, pyautogui): EXE launch, Import Media, clip select kaam kiya; Effect Controls mai Audio Enhancement group Tab-traversal screenshot mai clearly visible (`Noise Reduction (Denoise)`, sliders, `Music Auto-Ducking (Duck under dialogue)`, `Reset Audio FX`); EC wheel-scroll/scrollbar synthetic input inert raha (W1/W2 wali known automation limitation) is liye EXE par interactive toggling demonstrate nahi hua - wahi behavior offscreen UI tests mai PASS hai. Layout 3-top + 2-bottom unchanged.
+
+Honest caveats: (1) afftdn ki effectiveness noise level par depend karti hai (inherent property): nf curve quiet hiss par strong hai, boht loud noise par kamzor - mapping documented hai, tone preservation har strength par verify hua. (2) Duck exact dB dialogue level vs threshold (0.05) par depend karta hai; `-12 dB` duck ka matlab ratio 5.8 hai, measured reduction dialogue loudness se vary karegi (loud dialogue par ~-15 dB, quiet par kam) lekin music kabhi fully silent/clipped nahi hota (makeup=1). (3) Preview mai denoise bypass documented hai - preview/export parity sirf EQ + duck ke liye hai. (4) `PROJECT_VERSION` 1 hi raha. (5) Ye commit **push nahi** hoga; probe drivers/screenshots sirf scratch (`w3probe`) mai hain. Original media untouched (scratch/generated copies only). `bin\` clean; zero orphan processes after shutdown. Local commit, not pushed.

@@ -109,6 +109,13 @@ class ClipMapping:
     scale: float = 1.0
     rotation: float = 0.0
     smooth_slowmo: bool = False
+    denoise_enabled: bool = False
+    denoise_strength: float = 50.0
+    eq_bass_db: float = 0.0
+    eq_mid_db: float = 0.0
+    eq_treble_db: float = 0.0
+    duck_under_dialogue: bool = False
+    duck_amount_db: float = -12.0
 
     @property
     def end_ms(self) -> int:
@@ -357,6 +364,89 @@ def normalize_preview_clips(
                         effective_defaults.get("smooth_slowmo", False),
                     )
                 ),
+                "denoise_enabled": _as_bool_value(
+                    data.get(
+                        "denoise_enabled",
+                        effective_defaults.get("denoise_enabled", False),
+                    )
+                ),
+                "denoise_strength": max(
+                    0.0,
+                    min(
+                        100.0,
+                        _number(
+                            data.get(
+                                "denoise_strength",
+                                effective_defaults.get(
+                                    "denoise_strength", 50.0
+                                ),
+                            ),
+                            50.0,
+                        ),
+                    ),
+                ),
+                "eq_bass_db": max(
+                    -12.0,
+                    min(
+                        12.0,
+                        _number(
+                            data.get(
+                                "eq_bass_db",
+                                effective_defaults.get("eq_bass_db", 0.0),
+                            ),
+                            0.0,
+                        ),
+                    ),
+                ),
+                "eq_mid_db": max(
+                    -12.0,
+                    min(
+                        12.0,
+                        _number(
+                            data.get(
+                                "eq_mid_db",
+                                effective_defaults.get("eq_mid_db", 0.0),
+                            ),
+                            0.0,
+                        ),
+                    ),
+                ),
+                "eq_treble_db": max(
+                    -12.0,
+                    min(
+                        12.0,
+                        _number(
+                            data.get(
+                                "eq_treble_db",
+                                effective_defaults.get("eq_treble_db", 0.0),
+                            ),
+                            0.0,
+                        ),
+                    ),
+                ),
+                "duck_under_dialogue": _as_bool_value(
+                    data.get(
+                        "duck_under_dialogue",
+                        effective_defaults.get(
+                            "duck_under_dialogue", False
+                        ),
+                    )
+                ),
+                "duck_amount_db": max(
+                    -24.0,
+                    min(
+                        0.0,
+                        _number(
+                            data.get(
+                                "duck_amount_db",
+                                effective_defaults.get(
+                                    "duck_amount_db", -12.0
+                                ),
+                            ),
+                            -12.0,
+                        ),
+                    ),
+                ),
                 "hidden": track in hidden,
                 "fps": rate,
             }
@@ -426,6 +516,26 @@ def _clip_mapping(
         scale=float(clip.get("scale", 1.0)),
         rotation=float(clip.get("rotation", 0.0)),
         smooth_slowmo=_as_bool_value(clip.get("smooth_slowmo", False)),
+        denoise_enabled=_as_bool_value(clip.get("denoise_enabled", False)),
+        denoise_strength=max(
+            0.0, min(100.0, _number(clip.get("denoise_strength", 50.0), 50.0))
+        ),
+        eq_bass_db=max(
+            -12.0, min(12.0, _number(clip.get("eq_bass_db", 0.0), 0.0))
+        ),
+        eq_mid_db=max(
+            -12.0, min(12.0, _number(clip.get("eq_mid_db", 0.0), 0.0))
+        ),
+        eq_treble_db=max(
+            -12.0, min(12.0, _number(clip.get("eq_treble_db", 0.0), 0.0))
+        ),
+        duck_under_dialogue=_as_bool_value(
+            clip.get("duck_under_dialogue", False)
+        ),
+        duck_amount_db=max(
+            -24.0,
+            min(0.0, _number(clip.get("duck_amount_db", -12.0), -12.0)),
+        ),
     )
 
 
@@ -574,6 +684,53 @@ def timeline_revision(
             "track_index": _int(clip.get("track_index", 0)),
             "speed": round(_number(clip.get("speed", 1.0), 1.0), 6),
             "smooth_slowmo": _as_bool_value(clip.get("smooth_slowmo", False)),
+            "denoise_enabled": _as_bool_value(
+                clip.get("denoise_enabled", False)
+            ),
+            "denoise_strength": round(
+                max(
+                    0.0,
+                    min(
+                        100.0,
+                        _number(clip.get("denoise_strength", 50.0), 50.0),
+                    ),
+                ),
+                6,
+            ),
+            "eq_bass_db": round(
+                max(
+                    -12.0,
+                    min(12.0, _number(clip.get("eq_bass_db", 0.0), 0.0)),
+                ),
+                6,
+            ),
+            "eq_mid_db": round(
+                max(
+                    -12.0,
+                    min(12.0, _number(clip.get("eq_mid_db", 0.0), 0.0)),
+                ),
+                6,
+            ),
+            "eq_treble_db": round(
+                max(
+                    -12.0,
+                    min(12.0, _number(clip.get("eq_treble_db", 0.0), 0.0)),
+                ),
+                6,
+            ),
+            "duck_under_dialogue": _as_bool_value(
+                clip.get("duck_under_dialogue", False)
+            ),
+            "duck_amount_db": round(
+                max(
+                    -24.0,
+                    min(
+                        0.0,
+                        _number(clip.get("duck_amount_db", -12.0), -12.0),
+                    ),
+                ),
+                6,
+            ),
             "volume": round(_number(clip.get("volume", 1.0), 1.0), 6),
             "opacity": round(_number(clip.get("opacity", 1.0), 1.0), 6),
             "text_style": _json_safe(clip.get("text_style")),
@@ -624,6 +781,29 @@ def timeline_revision(
             ),
             "smooth_slowmo": _as_bool_value(
                 effective_defaults.get("smooth_slowmo", False)
+            ),
+            "denoise_enabled": _as_bool_value(
+                effective_defaults.get("denoise_enabled", False)
+            ),
+            "denoise_strength": round(
+                _number(effective_defaults.get("denoise_strength", 50.0), 50.0),
+                6,
+            ),
+            "eq_bass_db": round(
+                _number(effective_defaults.get("eq_bass_db", 0.0), 0.0), 6
+            ),
+            "eq_mid_db": round(
+                _number(effective_defaults.get("eq_mid_db", 0.0), 0.0), 6
+            ),
+            "eq_treble_db": round(
+                _number(effective_defaults.get("eq_treble_db", 0.0), 0.0), 6
+            ),
+            "duck_under_dialogue": _as_bool_value(
+                effective_defaults.get("duck_under_dialogue", False)
+            ),
+            "duck_amount_db": round(
+                _number(effective_defaults.get("duck_amount_db", -12.0), -12.0),
+                6,
             ),
             "volume": round(
                 _number(effective_defaults.get("volume", 1.0), 1.0), 6

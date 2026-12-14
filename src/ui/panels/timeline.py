@@ -2259,6 +2259,41 @@ class TimelinePanel(BasePanel):
             )
         if "volume" in updates:
             merged["volume"] = max(0.0, float(updates["volume"]))
+        # Phase W3 audio enhancement keys (clamped; undo via _commit).
+        for _bool_key in ("denoise_enabled", "duck_under_dialogue"):
+            if _bool_key in updates:
+                _v = updates[_bool_key]
+                if isinstance(_v, str):
+                    merged[_bool_key] = _v.strip().lower() in (
+                        "1",
+                        "true",
+                        "yes",
+                        "on",
+                    )
+                else:
+                    merged[_bool_key] = bool(_v)
+        if "denoise_strength" in updates:
+            try:
+                merged["denoise_strength"] = max(
+                    0.0, min(100.0, float(updates["denoise_strength"]))
+                )
+            except (TypeError, ValueError):
+                pass
+        for _eq_key in ("eq_bass_db", "eq_mid_db", "eq_treble_db"):
+            if _eq_key in updates:
+                try:
+                    merged[_eq_key] = max(
+                        -12.0, min(12.0, float(updates[_eq_key]))
+                    )
+                except (TypeError, ValueError):
+                    pass
+        if "duck_amount_db" in updates:
+            try:
+                merged["duck_amount_db"] = max(
+                    -24.0, min(0.0, float(updates["duck_amount_db"]))
+                )
+            except (TypeError, ValueError):
+                pass
         # Motion/Transform keys (Effect Controls Motion group).
         if "scale" in updates:
             merged["scale"] = max(0.1, min(4.0, float(updates["scale"])))

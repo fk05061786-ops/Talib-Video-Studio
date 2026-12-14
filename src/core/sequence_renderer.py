@@ -24,6 +24,15 @@ from src.core.transitions import (
     video_transition_fade_map,
     xfade_type_for,
 )
+from src.core.audio_fx import (
+    DENOISE_STRENGTH_DEFAULT,
+    DUCK_AMOUNT_DEFAULT_DB,
+    build_audio_fx_filters,
+    build_duck_filter,
+    clamp_denoise_strength,
+    clamp_duck_amount_db,
+    clamp_eq_db,
+)
 from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
 from src.core.ffmpeg_runner import (
     format_elapsed,
@@ -68,6 +77,13 @@ class SequenceClip:
     keyframes: Optional[Any] = None
     fps: float = 30.0
     smooth_slowmo: bool = False
+    denoise_enabled: bool = False
+    denoise_strength: float = DENOISE_STRENGTH_DEFAULT
+    eq_bass_db: float = 0.0
+    eq_mid_db: float = 0.0
+    eq_treble_db: float = 0.0
+    duck_under_dialogue: bool = False
+    duck_amount_db: float = DUCK_AMOUNT_DEFAULT_DB
 
     @property
     def end_ms(self) -> int:
@@ -266,6 +282,62 @@ def normalize_clips(
                         "smooth_slowmo", defaults.get("smooth_slowmo", False)
                     )
                 ),
+                denoise_enabled=_as_bool(
+                    data.get(
+                        "denoise_enabled",
+                        defaults.get("denoise_enabled", False),
+                    )
+                ),
+                denoise_strength=clamp_denoise_strength(
+                    _num(
+                        data.get(
+                            "denoise_strength",
+                            defaults.get(
+                                "denoise_strength", DENOISE_STRENGTH_DEFAULT
+                            ),
+                        ),
+                        DENOISE_STRENGTH_DEFAULT,
+                    )
+                ),
+                eq_bass_db=clamp_eq_db(
+                    _num(
+                        data.get(
+                            "eq_bass_db", defaults.get("eq_bass_db", 0.0)
+                        ),
+                        0.0,
+                    )
+                ),
+                eq_mid_db=clamp_eq_db(
+                    _num(
+                        data.get("eq_mid_db", defaults.get("eq_mid_db", 0.0)),
+                        0.0,
+                    )
+                ),
+                eq_treble_db=clamp_eq_db(
+                    _num(
+                        data.get(
+                            "eq_treble_db", defaults.get("eq_treble_db", 0.0)
+                        ),
+                        0.0,
+                    )
+                ),
+                duck_under_dialogue=_as_bool(
+                    data.get(
+                        "duck_under_dialogue",
+                        defaults.get("duck_under_dialogue", False),
+                    )
+                ),
+                duck_amount_db=clamp_duck_amount_db(
+                    _num(
+                        data.get(
+                            "duck_amount_db",
+                            defaults.get(
+                                "duck_amount_db", DUCK_AMOUNT_DEFAULT_DB
+                            ),
+                        ),
+                        DUCK_AMOUNT_DEFAULT_DB,
+                    )
+                ),
             )
         )
     usable.sort(key=lambda clip: (clip.track_index, clip.start_ms, clip.id))
@@ -434,6 +506,16 @@ def _atempo_filters(speed: float) -> List[str]:
 # Public alias for callers/tests (Phase W1); behaviour identical.
 atempo_filters = _atempo_filters
 build_atempo_chain = _atempo_filters
+
+# Audio FX builders (Phase W3), re-exported for callers/tests.
+from src.core.audio_fx import (  # noqa: E402
+    build_3band_eq_filters,
+    build_denoise_filter,
+    build_eq_filters,
+    build_equalizer_filters,
+    denoise_params_for_strength,
+    preview_audio_fx_filters,
+)
 
 
 def _style_filter(
@@ -708,11 +790,22 @@ def _clip_video_filters(
     return filters
 
 
+def _clip_audio_fx_filters(clip: SequenceClip) -> List[str]:
+    return build_audio_fx_filters(
+        clip.denoise_enabled,
+        clip.denoise_strength,
+        clip.eq_bass_db,
+        clip.eq_mid_db,
+        clip.eq_treble_db,
+    )
+
+
 def _clip_audio_filters(
     clip: SequenceClip, absolute: bool = True, total_sec: Optional[float] = None
 ) -> List[str]:
     filters = ["asetpts=PTS-STARTPTS"]
     filters.extend(_atempo_filters(clip.speed))
+    filters.extend(_clip_audio_fx_filters(clip))
     if clip.volume != 1.0:
         filters.append(f"volume={clip.volume:.3f}")
     if clip.audio_fade_in_ms > 0:
@@ -912,12 +1005,14 @@ def build_sequence_command(
     use_acrossfade = bool(use_xfade and audio_indexes == ordered_indexes)
 
     audio_labels: List[str] = []
+    _label_clips: List[SequenceClip] = []
     if use_acrossfade:
         labels: List[str] = []
         for position, index in enumerate(ordered_indexes):
             clip = clips[index]
             filters = ["asetpts=PTS-STARTPTS"]
             filters.extend(_atempo_filters(clip.speed))
+            filters.extend(_clip_audio_fx_filters(clip))
             if clip.volume != 1.0:
                 filters.append(f"volume={clip.volume:.3f}")
             # acrossfade owns the junctions; only the chain ends keep a
@@ -971,15 +1066,54 @@ def build_sequence_command(
                 f"[{index}:a]{','.join(_clip_audio_filters(clip, total_sec=total_sec))}[{label}]"
             )
             audio_labels.append(label)
+            _label_clips.append(clip)
 
     if use_acrossfade:
         pass
     elif audio_labels:
-        mixed = "".join(f"[{label}]" for label in audio_labels)
-        parts.append(
-            f"{mixed}amix=inputs={len(audio_labels)}:duration=longest:"
-            f"dropout_transition=0:normalize=0[amixed]"
-        )
+        _duck_pairs = [
+            (label, clip)
+            for label, clip in zip(audio_labels, _label_clips)
+            if clip.duck_under_dialogue
+        ]
+        _dialogue_labels = [
+            label
+            for label, clip in zip(audio_labels, _label_clips)
+            if not clip.duck_under_dialogue
+        ]
+        if _duck_pairs and _dialogue_labels:
+            # Auto-ducking (W3): dialogue = non-duck lanes (typically A1),
+            # music = duck-enabled lanes (typically A2). Split the dialogue
+            # mix so one copy drives the sidechains and the other reaches
+            # the final mix; each duck lane is compressed by the dialogue.
+            if len(_dialogue_labels) == 1:
+                _dlg_src = _dialogue_labels[0]
+            else:
+                _dlg_src = "dialogue_raw"
+                parts.append(
+                    "".join(f"[{label}]" for label in _dialogue_labels)
+                    + f"amix=inputs={len(_dialogue_labels)}:duration=longest:"
+                    f"dropout_transition=0:normalize=0[{_dlg_src}]"
+                )
+            parts.append(f"[{_dlg_src}]asplit=2[dialogue][duckkey]")
+            _final_labels = ["dialogue"]
+            for _n, (_label, _clip) in enumerate(_duck_pairs):
+                _out = f"ducked{_n}"
+                parts.append(
+                    f"[{_label}][duckkey]{build_duck_filter(_clip.duck_amount_db)}[{_out}]"
+                )
+                _final_labels.append(_out)
+            mixed = "".join(f"[{label}]" for label in _final_labels)
+            parts.append(
+                f"{mixed}amix=inputs={len(_final_labels)}:duration=longest:"
+                f"dropout_transition=0:normalize=0[amixed]"
+            )
+        else:
+            mixed = "".join(f"[{label}]" for label in audio_labels)
+            parts.append(
+                f"{mixed}amix=inputs={len(audio_labels)}:duration=longest:"
+                f"dropout_transition=0:normalize=0[amixed]"
+            )
         # pan to stereo at full level: the encoder's auto-inserted swr
         # downmix/upmix normalizes mono sources by -3 dB (1/sqrt(2) per
         # channel), so a 100% export measured 3 dB below the input.

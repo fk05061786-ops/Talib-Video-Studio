@@ -3,6 +3,11 @@
 Turns the clips active in a preview window into one FFmpeg command that emits
 raw interleaved PCM. The same command is used by the Program Monitor audio
 path and by headless tests, so preview mixing stays verifiable without Qt.
+
+Phase W3 note: live preview applies the cheap 3-band EQ biquads and
+sidechain ducking, but intentionally bypasses the FFT-based ``afftdn``
+denoiser for speed; denoise is applied on export (see
+:func:`src.core.audio_fx.preview_audio_fx_filters`).
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Deque, List, Mapping, Optional, Sequence, Tuple
 
+from src.core.audio_fx import build_duck_filter, preview_audio_fx_filters
 from src.core.media_probe import has_audio
 from src.core.preview_timeline import normalize_preview_clips
 from src.core.transitions import transition_fade_map
@@ -36,6 +42,13 @@ class AudioSegment:
     fade_in_ms: int
     fade_out_ms: int
     track_index: int
+    denoise_enabled: bool = False
+    denoise_strength: float = 50.0
+    eq_bass_db: float = 0.0
+    eq_mid_db: float = 0.0
+    eq_treble_db: float = 0.0
+    duck_under_dialogue: bool = False
+    duck_amount_db: float = -12.0
 
 
 @dataclass(frozen=True)
@@ -199,6 +212,13 @@ def _segment_for(
         fade_in_ms=fade_in,
         fade_out_ms=fade_out,
         track_index=int(clip["track_index"]),
+        denoise_enabled=bool(clip.get("denoise_enabled", False)),
+        denoise_strength=float(clip.get("denoise_strength", 50.0) or 0.0),
+        eq_bass_db=float(clip.get("eq_bass_db", 0.0) or 0.0),
+        eq_mid_db=float(clip.get("eq_mid_db", 0.0) or 0.0),
+        eq_treble_db=float(clip.get("eq_treble_db", 0.0) or 0.0),
+        duck_under_dialogue=bool(clip.get("duck_under_dialogue", False)),
+        duck_amount_db=float(clip.get("duck_amount_db", -12.0) if clip.get("duck_amount_db") is not None else -12.0),
     )
 
 
@@ -357,6 +377,15 @@ def build_preview_audio_command(
             f"aformat=sample_fmts=s16:channel_layouts={layout}",
         ]
         chain.extend(_atempo_chain(segment.speed))
+        chain.extend(
+            preview_audio_fx_filters(
+                segment.denoise_enabled,
+                segment.denoise_strength,
+                segment.eq_bass_db,
+                segment.eq_mid_db,
+                segment.eq_treble_db,
+            )
+        )
         if abs(segment.gain - 1.0) > 1e-6:
             chain.append(f"volume={segment.gain:.6f}")
         if segment.fade_in_ms > 0:
@@ -381,12 +410,44 @@ def build_preview_audio_command(
             )
         parts.append(f"[{index}:a]{','.join(chain)}[a{index}]")
 
-    mix_inputs = "".join(f"[a{index}]" for index in range(len(usable)))
-    parts.append(
-        f"{mix_inputs}amix=inputs={len(usable)}:normalize=0:"
-        f"dropout_transition=0:duration=longest,"
-        f"atrim=0:{window_sec:.6f},apad=whole_dur={window_sec:.6f}[aout]"
-    )
+    _duck_indexes = [
+        i for i, seg in enumerate(usable) if seg.duck_under_dialogue
+    ]
+    _dialogue_indexes = [
+        i for i, seg in enumerate(usable) if not seg.duck_under_dialogue
+    ]
+    if _duck_indexes and _dialogue_indexes:
+        if len(_dialogue_indexes) == 1:
+            _dlg_src = f"a{_dialogue_indexes[0]}"
+        else:
+            _dlg_src = "dialogue_raw"
+            parts.append(
+                "".join(f"[a{i}]" for i in _dialogue_indexes)
+                + f"amix=inputs={len(_dialogue_indexes)}:normalize=0:"
+                f"dropout_transition=0:duration=longest[{_dlg_src}]"
+            )
+        parts.append(f"[{_dlg_src}]asplit=2[dialogue][duckkey]")
+        _final_labels = ["dialogue"]
+        for _n, _idx in enumerate(_duck_indexes):
+            _out = f"ducked{_n}"
+            parts.append(
+                f"[a{_idx}][duckkey]"
+                f"{build_duck_filter(usable[_idx].duck_amount_db)}[{_out}]"
+            )
+            _final_labels.append(_out)
+        _mix = "".join(f"[{label}]" for label in _final_labels)
+        parts.append(
+            f"{_mix}amix=inputs={len(_final_labels)}:normalize=0:"
+            f"dropout_transition=0:duration=longest,"
+            f"atrim=0:{window_sec:.6f},apad=whole_dur={window_sec:.6f}[aout]"
+        )
+    else:
+        mix_inputs = "".join(f"[a{index}]" for index in range(len(usable)))
+        parts.append(
+            f"{mix_inputs}amix=inputs={len(usable)}:normalize=0:"
+            f"dropout_transition=0:duration=longest,"
+            f"atrim=0:{window_sec:.6f},apad=whole_dur={window_sec:.6f}[aout]"
+        )
 
     argv.extend(
         [

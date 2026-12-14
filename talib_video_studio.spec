@@ -40,6 +40,7 @@ hiddenimports = [
     "src.app.startup",
     "src.core",
     "src.core.audio",
+    "src.core.audio_fx",
     "src.core.audio_mixer",
     "src.core.chroma",
     "src.core.export",

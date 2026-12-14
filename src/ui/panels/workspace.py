@@ -47,6 +47,7 @@ EFFECT_TARGETS: Dict[str, str] = {
     "Speed / Time": "properties",
     "Fades & Opacity": "export",
     "Audio Levels": "export",
+    "Audio Enhancement": "export",
 }
 
 
@@ -537,6 +538,78 @@ class EffectControlsPanel(BasePanel):
             lambda v: self._volume_out.setText(f"{v}%")
         )
 
+        # Audio Enhancement (Phase W3): denoise (afftdn), 3-band EQ and
+        # music auto-ducking. Like Speed, the body stays enabled at all
+        # times; changing a slider auto-checks the group (and the
+        # relevant sub-checkbox) so the value alone takes effect on
+        # Apply. Unchecking the group resets every W3 value to identity.
+        self._audio_fx_toggle, audio_fx_box = self._group(
+            form, "audio_fx", "Audio Enhancement"
+        )
+        _audio_fx_body = audio_fx_box.parent()
+        if _audio_fx_body is not None:
+            try:
+                self._audio_fx_toggle.toggled.disconnect(
+                    _audio_fx_body.setEnabled
+                )
+            except (RuntimeError, TypeError):
+                pass
+            _audio_fx_body.setEnabled(True)
+        self._denoise_check = QCheckBox("Noise Reduction (Denoise)")
+        self._denoise_check.setObjectName("denoise-check")
+        self._denoise_check.setToolTip(
+            "FFmpeg afftdn noise reduction (applied on export; "
+            "live preview keeps EQ/ducking but bypasses denoise for speed)"
+        )
+        audio_fx_box.addWidget(self._denoise_check)
+        self._denoise_strength, self._denoise_strength_out = self._slider_row(
+            audio_fx_box, "Denoise Strength", 0, 100, 50
+        )
+        self._denoise_strength.setObjectName("denoise-strength-slider")
+        self._denoise_strength_out.setText("50%")
+        self._denoise_strength.valueChanged.connect(self._on_denoise_strength_changed)
+        self._eq_bass, self._eq_bass_out = self._slider_row(
+            audio_fx_box, "Bass", -12, 12, 0
+        )
+        self._eq_bass.setObjectName("eq-bass-slider")
+        self._eq_bass_out.setText("0 dB")
+        self._eq_bass.valueChanged.connect(
+            lambda v: self._on_eq_changed(self._eq_bass_out, v)
+        )
+        self._eq_mid, self._eq_mid_out = self._slider_row(
+            audio_fx_box, "Mid", -12, 12, 0
+        )
+        self._eq_mid.setObjectName("eq-mid-slider")
+        self._eq_mid_out.setText("0 dB")
+        self._eq_mid.valueChanged.connect(
+            lambda v: self._on_eq_changed(self._eq_mid_out, v)
+        )
+        self._eq_treble, self._eq_treble_out = self._slider_row(
+            audio_fx_box, "Treble", -12, 12, 0
+        )
+        self._eq_treble.setObjectName("eq-treble-slider")
+        self._eq_treble_out.setText("0 dB")
+        self._eq_treble.valueChanged.connect(
+            lambda v: self._on_eq_changed(self._eq_treble_out, v)
+        )
+        self._duck_check = QCheckBox("Music Auto-Ducking (Duck under dialogue)")
+        self._duck_check.setObjectName("duck-check")
+        self._duck_check.setToolTip(
+            "Lower this (music) clip automatically while non-ducked "
+            "dialogue (typically A1) is playing, via sidechaincompress"
+        )
+        audio_fx_box.addWidget(self._duck_check)
+        self._duck_amount, self._duck_amount_out = self._slider_row(
+            audio_fx_box, "Duck Amount", -24, 0, -12
+        )
+        self._duck_amount.setObjectName("duck-amount-slider")
+        self._duck_amount_out.setText("-12 dB")
+        self._duck_amount.valueChanged.connect(self._on_duck_amount_changed)
+        self._audio_fx_reset_btn = QPushButton("Reset Audio FX")
+        self._audio_fx_reset_btn.setObjectName("audio-fx-reset-btn")
+        self._audio_fx_reset_btn.clicked.connect(self._reset_audio_fx)
+        audio_fx_box.addWidget(self._audio_fx_reset_btn)
+
         scroll.setWidget(body)
         layout.addWidget(scroll, 1)
 
@@ -561,6 +634,8 @@ class EffectControlsPanel(BasePanel):
             self._speed.setValue(1.0)
             self._smooth_slowmo.setChecked(False)
             self._speed_toggle.setChecked(False)
+            self._reset_audio_fx()
+            self._audio_fx_toggle.setChecked(False)
             self._sync_stopwatches()
             return
         self._name.setText(str(data.get("name", "Clip")))
@@ -649,6 +724,41 @@ class EffectControlsPanel(BasePanel):
         self._volume.setValue(percent)
         self._volume_out.setText(f"{percent}%")
         self._audio_toggle.setChecked(abs(volume - 1.0) > 1e-9)
+
+        # Audio Enhancement (Phase W3).
+        _fx_denoise_on = _as_bool(data.get("denoise_enabled", False))
+        _fx_strength = max(
+            0, min(100, int(round(_as_float(data.get("denoise_strength"), 50.0))))
+        )
+        _fx_bass = max(-12, min(12, int(round(_as_float(data.get("eq_bass_db"), 0.0)))))
+        _fx_mid = max(-12, min(12, int(round(_as_float(data.get("eq_mid_db"), 0.0)))))
+        _fx_treble = max(
+            -12, min(12, int(round(_as_float(data.get("eq_treble_db"), 0.0))))
+        )
+        _fx_duck_on = _as_bool(data.get("duck_under_dialogue", False))
+        _fx_duck_amt = max(
+            -24, min(0, int(round(_as_float(data.get("duck_amount_db"), -12.0))))
+        )
+        self._denoise_strength.setValue(_fx_strength)
+        self._denoise_strength_out.setText(f"{_fx_strength}%")
+        self._eq_bass.setValue(_fx_bass)
+        self._eq_bass_out.setText(f"{_fx_bass} dB")
+        self._eq_mid.setValue(_fx_mid)
+        self._eq_mid_out.setText(f"{_fx_mid} dB")
+        self._eq_treble.setValue(_fx_treble)
+        self._eq_treble_out.setText(f"{_fx_treble} dB")
+        self._duck_amount.setValue(_fx_duck_amt)
+        self._duck_amount_out.setText(f"{_fx_duck_amt} dB")
+        # Explicit final state (slider handlers auto-checked above).
+        self._denoise_check.setChecked(_fx_denoise_on)
+        self._duck_check.setChecked(_fx_duck_on)
+        self._audio_fx_toggle.setChecked(
+            _fx_denoise_on
+            or _fx_duck_on
+            or _fx_bass != 0
+            or _fx_mid != 0
+            or _fx_treble != 0
+        )
 
         # Motion / Transform.
         m_scale = max(0.1, min(4.0, _as_float(data.get("scale"), 1.0)))
@@ -781,6 +891,37 @@ class EffectControlsPanel(BasePanel):
         self._smooth_slowmo.setChecked(False)
         self._update_speed_duration()
 
+    def _on_denoise_strength_changed(self, value: int) -> None:
+        self._denoise_strength_out.setText(f"{value}%")
+        if value > 0:
+            self._denoise_check.setChecked(True)
+            self._audio_fx_toggle.setChecked(True)
+
+    def _on_eq_changed(self, readout, value: int) -> None:
+        readout.setText(f"{value} dB")
+        self._audio_fx_toggle.setChecked(True)
+
+    def _on_duck_amount_changed(self, value: int) -> None:
+        self._duck_amount_out.setText(f"{value} dB")
+        self._duck_check.setChecked(True)
+        self._audio_fx_toggle.setChecked(True)
+
+    def _reset_audio_fx(self) -> None:
+        """Restore Audio Enhancement widgets to identity values."""
+        self._denoise_strength.setValue(50)
+        self._denoise_strength_out.setText("50%")
+        self._eq_bass.setValue(0)
+        self._eq_bass_out.setText("0 dB")
+        self._eq_mid.setValue(0)
+        self._eq_mid_out.setText("0 dB")
+        self._eq_treble.setValue(0)
+        self._eq_treble_out.setText("0 dB")
+        self._duck_amount.setValue(-12)
+        self._duck_amount_out.setText("-12 dB")
+        # Uncheck last: slider handlers auto-check on change.
+        self._denoise_check.setChecked(False)
+        self._duck_check.setChecked(False)
+
     def _reset_motion(self) -> None:
         """Restore Motion/Transform widgets to identity values."""
         self._motion_scale.setValue(100)
@@ -865,12 +1006,34 @@ class EffectControlsPanel(BasePanel):
         else:
             speed_value, smooth_slowmo = 1.0, False
 
+        if self._audio_fx_toggle.isChecked():
+            fx_denoise_enabled = bool(self._denoise_check.isChecked())
+            fx_denoise_strength = float(self._denoise_strength.value())
+            fx_eq_bass = float(self._eq_bass.value())
+            fx_eq_mid = float(self._eq_mid.value())
+            fx_eq_treble = float(self._eq_treble.value())
+            fx_duck_on = bool(self._duck_check.isChecked())
+            fx_duck_amount = float(self._duck_amount.value())
+        else:
+            fx_denoise_enabled = False
+            fx_denoise_strength = 50.0
+            fx_eq_bass = fx_eq_mid = fx_eq_treble = 0.0
+            fx_duck_on = False
+            fx_duck_amount = -12.0
+
         self.properties_changed.emit(
             {
                 "id": self._clip_id,
                 "keyframes": kf_out,
                 "speed": speed_value,
                 "smooth_slowmo": smooth_slowmo,
+                "denoise_enabled": fx_denoise_enabled,
+                "denoise_strength": fx_denoise_strength,
+                "eq_bass_db": fx_eq_bass,
+                "eq_mid_db": fx_eq_mid,
+                "eq_treble_db": fx_eq_treble,
+                "duck_under_dialogue": fx_duck_on,
+                "duck_amount_db": fx_duck_amount,
                 "in_point_ms": self._in_point.value(),
                 "out_point_ms": self._out_point.value(),
                 "opacity": opacity,
