@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.core.media_cache import MediaAssetCache
+from src.core.media_cache import CACHE_DIR, MediaAssetCache
+from src.utils.packaging import user_data_dir
 
 
 class TestMediaCachePrune(unittest.TestCase):
@@ -42,6 +43,13 @@ class TestMediaCachePrune(unittest.TestCase):
         self.assertTrue((self.tmp / "thumbs" / "key2").exists())
         self.assertFalse((self.tmp / "waveforms" / "w0.json").exists())
         self.assertTrue((self.tmp / "waveforms" / "w2.json").exists())
+
+    def test_default_cache_dir_is_user_data_dir_not_install_dir(self):
+        # Default cache must be per-user writable (%LOCALAPPDATA%\
+        # TalibVideoStudio\cache), never inside the EXE install folder.
+        self.assertEqual(CACHE_DIR, user_data_dir() / "cache")
+        self.assertEqual(CACHE_DIR.name, "cache")
+        self.assertEqual(CACHE_DIR.parent.name, "TalibVideoStudio")
 
     def test_prune_noop_when_within_bounds(self):
         self._touch(self.tmp / "waveforms" / "w0.json", 1_700_000_000.0)

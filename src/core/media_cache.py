@@ -15,9 +15,11 @@ from typing import List, Optional
 
 from src.core.audio import extract_waveform_peaks
 from src.core.ffmpeg_runner import no_window_creationflags
-from src.utils.packaging import resolve_binary
+from src.utils.packaging import resolve_binary, user_cache_dir
 
-CACHE_DIR = Path.home() / ".talib-video-studio" / "cache"
+# Per-user cache under %LOCALAPPDATA%\TalibVideoStudio\cache: writable even
+# when the frozen EXE runs from read-only C:\Program Files.
+CACHE_DIR = user_cache_dir()
 
 # Disk-cache bounds: oldest entries are pruned once a cache grows past
 # these counts (entries are regenerable, so eviction is always safe).

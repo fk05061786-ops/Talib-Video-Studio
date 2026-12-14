@@ -885,7 +885,7 @@ class ExportPanel(BasePanel):
     def _open_output_folder(self) -> None:
         """Reveal the rendered file in the system file browser."""
         output = str(self._current_settings.get("output_path") or "")
-        folder = Path(output).parent if output else Path.cwd()
+        folder = Path(output).parent if output else Path.home()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _on_export_finished(

@@ -137,10 +137,23 @@ class TestFFmpegManager(unittest.TestCase):
         self.assertIn("ffmpeg 6.1.1", text)
         self.assertIn("ffprobe 6.1.1", text)
 
-    def test_default_config_path_is_home_based(self):
+    def test_default_config_path_is_user_data_based(self):
+        # Must live under %LOCALAPPDATA%\TalibVideoStudio (not the install
+        # dir / CWD, not the legacy ~/.talib-video-studio) so it stays
+        # writable when running from C:\Program Files.
+        import os
+
+        from src.utils.packaging import user_data_dir
+
         path = default_config_path()
-        self.assertIn(".talib-video-studio", str(path))
-        self.assertEqual(path.parent.parent, Path.home())
+        self.assertEqual(path, user_data_dir() / "ffmpeg.json")
+        self.assertEqual(path.parent.name, "TalibVideoStudio")
+        self.assertEqual(path.name, "ffmpeg.json")
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            self.assertEqual(
+                path.parent.parent, Path(local_appdata)
+            )
 
 
 if __name__ == "__main__":

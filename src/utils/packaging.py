@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
@@ -20,6 +21,37 @@ def bundle_dir() -> Path:
 def is_frozen() -> bool:
     """Return whether the app is running from a PyInstaller bundle."""
     return bool(getattr(sys, "frozen", False))
+
+
+def user_data_dir() -> Path:
+    """Return the per-user writable data directory.
+
+    On Windows this is ``%LOCALAPPDATA%\\TalibVideoStudio`` (falling back to
+    ``~/AppData/Local/TalibVideoStudio`` when the env var is unset), so a
+    frozen EXE installed into the read-only ``C:\\Program Files`` can still
+    write logs, settings and caches. Last resort is the system temp dir.
+    """
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        return Path(local_appdata) / "TalibVideoStudio"
+    if os.name == "nt":
+        return Path.home() / "AppData" / "Local" / "TalibVideoStudio"
+    return Path(tempfile.gettempdir()) / "TalibVideoStudio"
+
+
+def user_log_dir() -> Path:
+    """Return the per-user log directory (``<user_data_dir>/logs``)."""
+    return user_data_dir() / "logs"
+
+
+def user_cache_dir() -> Path:
+    """Return the per-user cache directory (``<user_data_dir>/cache``)."""
+    return user_data_dir() / "cache"
+
+
+def user_projects_dir() -> Path:
+    """Return the per-user default project folder (``<user_data_dir>/projects``)."""
+    return user_data_dir() / "projects"
 
 
 def _candidate_names(name: str) -> List[str]:

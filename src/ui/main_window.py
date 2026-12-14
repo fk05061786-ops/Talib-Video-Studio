@@ -63,6 +63,7 @@ from src.core.project_file import (
     save_project as write_project,
 )
 from src.core.proxy import ProxyManager, normalize_proxy
+from src.utils.packaging import user_projects_dir
 from src.core.timeline_ops import frame_from_ms
 from src.core.shortcuts import (
     SHORTCUTS,
@@ -2478,7 +2479,14 @@ class MainWindow(QMainWindow):
 
     def save_as_project(self) -> bool:
         """Prompt for a ``.tvs`` path and save the project there."""
-        default = Path.cwd() / f"{self._project.name.replace(' ', '_')}{PROJECT_EXTENSION}"
+        # Default to the per-user projects folder, never the CWD: when the
+        # frozen EXE runs from C:\Program Files the CWD may be read-only.
+        projects_dir = user_projects_dir()
+        try:
+            projects_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            projects_dir = Path.home()
+        default = projects_dir / f"{self._project.name.replace(' ', '_')}{PROJECT_EXTENSION}"
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Project",
@@ -2518,7 +2526,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Open Project",
-            str(self._session.project_path or Path.cwd()),
+            str(self._session.project_path or Path.home()),
             f"Talib Video Studio Project (*{PROJECT_EXTENSION})",
         )
         if not path:
