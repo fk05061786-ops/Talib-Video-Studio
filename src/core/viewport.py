@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Tuple
 
+from src.core.timeline_ops import zoom_around as _anchored_zoom_scale
+
 
 @dataclass(frozen=True)
 class ViewportState:
@@ -41,9 +43,18 @@ def calculate_visible_range(state: ViewportState) -> Tuple[int, int]:
 def zoom_around(
     state: ViewportState, zoom_delta: float, anchor_ms: int
 ) -> ViewportState:
-    """Calculate new scroll_x to keep anchor_ms centered or fixed during zoom."""
+    """Calculate new scroll_x to keep anchor_ms centered or fixed during zoom.
+
+    The anchored-zoom scale math (factor + clamping) is delegated to
+    :func:`src.core.timeline_ops.zoom_around`, the single source of truth
+    also used by the timeline UI; this helper only adapts that scale to
+    the ``ViewportState`` pixel-scroll model. (Audit item: duplicate
+    zoom implementations unified.)
+    """
     old_zoom = state.zoom_level
-    new_zoom = max(0.01, old_zoom * zoom_delta)
+    new_zoom, _left_ms = _anchored_zoom_scale(
+        anchor_ms, old_zoom, zoom_delta, 0.01, float("inf")
+    )
 
     # Calculate anchor X in current view
     anchor_x = ms_to_px(anchor_ms, old_zoom) - state.scroll_x

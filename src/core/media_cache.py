@@ -8,14 +8,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import List, Optional
 
 from src.core.audio import extract_waveform_peaks
-from src.utils.packaging import resolve_binary
+from src.core.ffmpeg_runner import no_window_creationflags
+from src.utils.packaging import resolve_binary, user_cache_dir
 
-CACHE_DIR = Path.home() / ".talib-video-studio" / "cache"
+# Per-user cache under %LOCALAPPDATA%\TalibVideoStudio\cache: writable even
+# when the frozen EXE runs from read-only C:\Program Files.
+CACHE_DIR = user_cache_dir()
+
+# Disk-cache bounds: oldest entries are pruned once a cache grows past
+# these counts (entries are regenerable, so eviction is always safe).
+MAX_THUMB_DIRS = 256
+MAX_WAVEFORM_FILES = 512
 
 
 def cache_key(*parts: object) -> str:
@@ -37,6 +46,7 @@ def probe_duration(path: str | Path, ffprobe_bin: Optional[str] = None) -> float
             text=True,
             timeout=15,
             check=False,
+            creationflags=no_window_creationflags(),
         )
         return max(0.0, float(result.stdout.strip())) if result.returncode == 0 else 0.0
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -55,6 +65,43 @@ class MediaAssetCache:
         self.folder = Path(folder) if folder else CACHE_DIR
         self.ffmpeg_bin = ffmpeg_bin or resolve_binary("ffmpeg") or "ffmpeg"
         self.ffprobe_bin = ffprobe_bin or resolve_binary("ffprobe") or "ffprobe"
+
+    def prune(
+        self,
+        max_thumbs: int = MAX_THUMB_DIRS,
+        max_waveforms: int = MAX_WAVEFORM_FILES,
+    ) -> int:
+        """Delete oldest cache entries beyond the configured bounds.
+
+        Returns the number of removed entries. Pruning only ever removes
+        regenerable cache data; failures are ignored.
+        """
+        removed = 0
+        thumbs_dir = self.folder / "thumbs"
+        if thumbs_dir.is_dir():
+            entries = sorted(
+                (d for d in thumbs_dir.iterdir() if d.is_dir()),
+                key=lambda d: d.stat().st_mtime,
+            )
+            for entry in entries[: max(0, len(entries) - max_thumbs)]:
+                try:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    removed += 1
+                except OSError:
+                    pass
+        waveforms_dir = self.folder / "waveforms"
+        if waveforms_dir.is_dir():
+            files = sorted(
+                (f for f in waveforms_dir.iterdir() if f.is_file()),
+                key=lambda f: f.stat().st_mtime,
+            )
+            for entry in files[: max(0, len(files) - max_waveforms)]:
+                try:
+                    entry.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
 
     def thumbnails(
         self,
@@ -98,14 +145,18 @@ class MediaAssetCache:
             ]
             try:
                 result = subprocess.run(
-                    command, capture_output=True, timeout=30, check=False
+                    command, capture_output=True, timeout=30, check=False,
+                    creationflags=no_window_creationflags(),
                 )
             except (OSError, subprocess.TimeoutExpired):
                 break
             if result.returncode != 0 or not target.is_file():
                 break
             created.append(target)
-        return created if len(created) == count else []
+        if len(created) == count:
+            self.prune()
+            return created
+        return []
 
     def waveform(
         self,
@@ -148,6 +199,7 @@ class MediaAssetCache:
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(peaks), encoding="utf-8")
+            self.prune()
         except OSError:
             pass
         return peaks

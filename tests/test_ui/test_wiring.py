@@ -62,8 +62,9 @@ class TestStaticWiring(unittest.TestCase):
             "def zoom_at(self, factor: float, anchor_ms: Optional[float] = None) -> None:",
             "def select_all(self) -> None:",
             "def nudge_selected(self, delta_frames: int) -> None:",
-            "self._asset_cache.waveform(",
-            "self._asset_cache.thumbnails(",
+            "self._cache.waveform(**self._params)",
+            "self._cache.thumbnails(**self._params)",
+            "self._asset_pool.start(worker)",
             "hidden_tracks=sorted(self._hidden_tracks)",
             "def view_state(self) -> Dict[str, float]:",
             "def apply_view_state(self, state: Optional[Dict[str, Any]]) -> None:",
@@ -288,6 +289,97 @@ class TestDynamicUIConnections(unittest.TestCase):
         self.assertIsNotNone(window._timeline_panel)
         self.assertIsNotNone(window._video_player)
         window.close()
+
+    def test_shortcut_filter_uses_focus_for_window_level_key_events(self):
+        # Regression (real-app QA): on Windows, physical key input reaches
+        # QApplication filters with the top-level QWindow as obj while the
+        # spinbox holds keyboard focus. Ctrl+A / S must reach the focused
+        # field, not dispatch timeline shortcuts (select-all / split).
+        try:
+            from src.ui.main_window import MainWindow
+
+            window = MainWindow(config={})
+        except Exception as exc:  # pragma: no cover - multimedia backend
+            self.skipTest(f"MainWindow could not start offscreen: {exc}")
+        try:
+            from PySide6.QtCore import QEvent, Qt
+            from PySide6.QtGui import QKeyEvent
+
+            window.show()
+            window.activateWindow()
+            self.app.processEvents()
+            window_obj = window.windowHandle()
+            self.assertIsNotNone(window_obj)
+
+            def key_event(key, modifiers, text):
+                return QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text)
+
+            # Spinbox focused: bound keys must NOT be consumed/dispatched.
+            window._properties_panel._speed.setFocus()
+            self.app.processEvents()
+            self.assertFalse(window.eventFilter(
+                window_obj,
+                key_event(Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier, "a"),
+            ))
+            self.assertFalse(window.eventFilter(
+                window_obj,
+                key_event(Qt.Key.Key_S, Qt.KeyboardModifier.NoModifier, "s"),
+            ))
+            # Timeline focused: 's' still dispatches (event consumed).
+            window._timeline_panel.setFocus()
+            self.app.processEvents()
+            self.assertTrue(window.eventFilter(
+                window_obj,
+                key_event(Qt.Key.Key_S, Qt.KeyboardModifier.NoModifier, "s"),
+            ))
+        finally:
+            window.close()
+
+    def test_modifier_bits_uses_value_not_int(self):
+        # Regression (Item 4): PySide6 6.12 event.modifiers() returns a
+        # plain KeyboardModifier enum -- int() on it raises TypeError.
+        # The conversion must go through .value for every combination.
+        try:
+            from src.ui.main_window import MainWindow
+        except Exception as exc:  # pragma: no cover - multimedia backend
+            self.skipTest(f"MainWindow could not start offscreen: {exc}")
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        def key_event(modifiers):
+            return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, modifiers, "a")
+
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        shift = Qt.KeyboardModifier.ShiftModifier
+        self.assertEqual(
+            MainWindow._modifier_bits(
+                key_event(Qt.KeyboardModifier.NoModifier)
+            ),
+            0,
+        )
+        self.assertEqual(
+            MainWindow._modifier_bits(key_event(ctrl)), ctrl.value
+        )
+        self.assertEqual(
+            MainWindow._modifier_bits(key_event(ctrl | shift)),
+            ctrl.value | shift.value,
+        )
+
+        class _EnumLike:
+            """Mimics KeyboardModifier: .value exists, int() raises."""
+
+            value = ctrl.value
+
+            def __int__(self):
+                raise TypeError("int() argument must not be EnumLike")
+
+        class _StubEvent:
+            def modifiers(self):
+                return _EnumLike()
+
+        self.assertEqual(
+            MainWindow._modifier_bits(_StubEvent()), ctrl.value
+        )
 
 
 if __name__ == "__main__":

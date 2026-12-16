@@ -44,4 +44,14 @@ def normalize_workspace(state: Any) -> Dict[str, Any]:
         result["panels"] = {
             str(name): bool(visible) for name, visible in panels.items()
         }
+    # Phase 2 (D6): active named workspace, tolerant read (key optional).
+    workspace = state.get("workspace")
+    if isinstance(workspace, str) and workspace in {
+        "editing",
+        "color",
+        "effects",
+        "audio",
+        "export",
+    }:
+        result["workspace"] = workspace
     return result

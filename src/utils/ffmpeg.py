@@ -16,13 +16,16 @@ from PySide6.QtCore import QThread, Signal
 from src.core.text_styles import (
     TextStyle,
     build_drawtext,
-    escape_drawtext,
     strip_fontweight,
     style_from_dict,
 )
 from src.core.sequence_renderer import _atempo_filters
-from src.core.transitions import xfade_offsets
-from src.core.grading import build_grade_filter, merge_grade, normalize_grade
+from src.core.grading import (
+    build_grade_filter,
+    build_lut_filter,
+    merge_grade,
+    normalize_grade,
+)
 from src.core.chroma import build_chroma_filter
 from src.core.audio_mixer import (
     build_audio_filter,
@@ -31,7 +34,12 @@ from src.core.audio_mixer import (
 )
 from src.core.export_helpers import write_sidecars
 from src.core.export_validation import validate_export_request
-from src.core.ffmpeg_capabilities import CRF_CODECS, resolve_encoder
+from src.core.ffmpeg_capabilities import (
+    CRF_CODECS,
+    H264_HW_ENCODERS,
+    encoder_quality_args,
+    resolve_encoder,
+)
 from src.core.ffmpeg_runner import (  # noqa: F401 - re-exported for callers
     format_elapsed,
     format_progress_status,
@@ -42,13 +50,13 @@ from src.core.ffmpeg_runner import (  # noqa: F401 - re-exported for callers
 from src.core.render_presets import preset_to_export_settings
 from src.utils.packaging import resolve_binary
 
-_XFADE_KINDS = {"crossfade": "fade", "dissolve": "dissolve"}
 
 
 _EXPORT_KEYS = (
     "resolution", "fps", "start_sec", "duration_sec", "speed", "volume",
     "fade_in", "fade_out", "brightness", "contrast", "saturation", "opacity",
     "scale", "text_overlay", "text_style", "grade", "chroma", "audio_mix",
+    "lut_path",
     "loudnorm", "subtitle_cues", "chapter_markers", "encoder_preset",
     "video_bitrate", "audio_bitrate", "codec", "audio_codec", "crf",
     "pixel_format", "audio_only",
@@ -72,6 +80,11 @@ def export_kwargs(settings: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             value = settings.get(key)
             if value is None or value == "":
+                value = preset[key]
+            if key == "codec" and value == "auto":
+                # W4: Auto defers to the preset's codec (e.g. HEVC
+                # presets stay HEVC); without a preset codec it resolves
+                # to the best verified GPU encoder downstream.
                 value = preset[key]
             kwargs[key] = value
     kwargs.setdefault("resolution", "1920x1080")
@@ -134,6 +147,7 @@ class FFmpegExporter:
         text_style: Optional[Any] = None,
         grade: Optional[Any] = None,
         chroma: Optional[Any] = None,
+        lut_path: Optional[Any] = None,
         audio_mix: Optional[Any] = None,
         loudnorm: bool = False,
         encoder_preset: Optional[str] = None,
@@ -220,6 +234,9 @@ class FFmpegExporter:
         grade_filter = build_grade_filter(grade_settings)
         if grade_filter:
             v_filters.append(grade_filter)
+        lut_filter = build_lut_filter(lut_path)
+        if lut_filter:
+            v_filters.append(lut_filter)
 
         if opacity < 1.0:
             v_filters.append(f"format=rgba,colorchannelmixer=aa={opacity}")
@@ -244,7 +261,9 @@ class FFmpegExporter:
                 drawtext = strip_fontweight(build_drawtext(style))
                 v_filters.append(drawtext)
         elif text_overlay:
-            v_filters.append(f"drawtext=text='{escape_drawtext(text_overlay)}':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2")
+            v_filters.append(
+                strip_fontweight(build_drawtext(TextStyle(text=text_overlay)))
+            )
 
         # Final Scale/Pad to target resolution
         v_filters.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease")
@@ -276,9 +295,25 @@ class FFmpegExporter:
 
         video_codec = codec or "libx264"
         cmd.extend(["-r", str(fps), "-c:v", video_codec])
-        if encoder_preset and video_codec in ("libx264", "libx265"):
+        if video_codec in H264_HW_ENCODERS:
+            # W4: GPU hardware encoders take their own quality flags.
+            cmd.extend(
+                encoder_quality_args(
+                    video_codec,
+                    bitrate=video_bitrate,
+                    crf=crf,
+                    preset=encoder_preset,
+                )
+            )
+        elif encoder_preset and video_codec in ("libx264", "libx265"):
             cmd.extend(["-preset", encoder_preset])
-        if video_bitrate:
+            if video_bitrate:
+                cmd.extend(["-b:v", video_bitrate])
+            elif crf is not None and video_codec in CRF_CODECS:
+                cmd.extend(["-crf", str(int(crf))])
+            elif video_codec in CRF_CODECS:
+                cmd.extend(["-crf", "23"])
+        elif video_bitrate:
             cmd.extend(["-b:v", video_bitrate])
         elif crf is not None and video_codec in CRF_CODECS:
             cmd.extend(["-crf", str(int(crf))])
@@ -303,84 +338,119 @@ class FFmpegExporter:
         muted_tracks: Optional[List[int]] = None,
         transitions: Optional[List[Dict[str, Any]]] = None,
     ) -> List[str]:
-        """Build a concat (or crossfade) command, skipping muted tracks."""
-        # Filter clips by muted tracks
-        active_clips = [
-            c for c in clips
-            if muted_tracks is None or c.get("track_index") not in muted_tracks
-        ]
-        if not active_clips:
-            raise ValueError("No active clips to export (all tracks may be muted)")
+        """Build a concat (or crossfade) command, skipping muted tracks.
 
-        cmd: List[str] = [self.ffmpeg_bin, "-y"]
+        Legacy playlist-style clips (``path`` plus optional ``start_sec``
+        / ``duration_sec`` source trims) are laid out back-to-back on
+        the timeline and rendered through the active sequence pipeline
+        (:func:`src.core.sequence_renderer.build_sequence_command`), so
+        format/fps normalization, silent-audio padding and per-clip
+        grade/chroma/LUT/text apply. Kept for API compatibility; the
+        app's own exports use ``SequenceRenderer`` directly.
 
-        # Inputs
-        for clip in active_clips:
-            if clip.get("start_sec") is not None:
-                cmd.extend(["-ss", f"{clip['start_sec']:.3f}"])
-            cmd.extend(["-i", str(clip["path"])])
-            if clip.get("duration_sec") is not None:
-                cmd.extend(["-t", f"{clip['duration_sec']:.3f}"])
-
-        # Filter complex for concatenation, with optional crossfades
-        scale_spec = resolution.replace("x", ":")
-        filter_parts = []
-        for i, _ in enumerate(active_clips):
-            filter_parts.append(
-                f"[{i}:v]scale={scale_spec}:force_original_aspect_ratio=decrease,"
-                f"pad={scale_spec}:(ow-iw)/2:(oh-ih)/2[v{i}];"
-            )
-
-        durations_ms = [
-            int(float(clip.get("duration_sec", 0)) * 1000) for clip in active_clips
-        ]
-        transition_durations = [
-            int(t.get("duration_ms", 0)) for t in (transitions or [])
-        ]
-        offsets = (
-            xfade_offsets(durations_ms, transition_durations)
-            if transitions
-            else []
+        Clips without ``duration_sec`` are probed with ffprobe; clips
+        whose files are missing or unprobeable are skipped, and a
+        ``ValueError`` is raised when nothing usable remains.
+        ``transitions[i]`` crossfades clip *i* into clip *i+1* (after
+        muted tracks are removed).
+        """
+        from src.core.media import get_media_info
+        from src.core.media_probe import has_audio
+        from src.core.sequence_renderer import (
+            build_sequence_command,
+            normalize_clips,
         )
 
-        if offsets and len(offsets) == len(active_clips) - 1:
-            last_v = "v0"
-            last_a = "0:a"
-            for index, (transition, offset) in enumerate(
-                zip(transitions, offsets)
-            ):
-                duration = transition_durations[index] / 1000.0
-                kind = _XFADE_KINDS.get(transition.get("kind", "crossfade"), "fade")
-                filter_parts.append(
-                    f"[{last_v}][v{index + 1}]xfade=transition={kind}:"
-                    f"duration={duration:.3f}:offset={offset:.3f}[x{index}];"
-                )
-                filter_parts.append(
-                    f"[{last_a}][{index + 1}:a]acrossfade=d={duration:.3f}:"
-                    f"c1=tri:c2=tri[a{index}];"
-                )
-                last_v = f"x{index}"
-                last_a = f"a{index}"
-            filter_parts.append(f"[{last_v}]null[outv];")
-            filter_parts.append(f"[{last_a}]anull[outa]")
-        else:
-            concat_v = "".join(f"[v{i}]" for i in range(len(active_clips)))
-            concat_a = "".join(f"[{i}:a]" for i in range(len(active_clips)))
-            filter_parts.append(
-                f"{concat_v}concat=n={len(active_clips)}:v=1:a=0[outv];"
+        muted = set()
+        for track in muted_tracks or []:
+            try:
+                muted.add(int(track))
+            except (TypeError, ValueError):
+                continue
+
+        converted: List[Dict[str, Any]] = []
+        cursor_ms = 0
+        previous_start_ms = 0
+        previous_duration_ms = 0
+        for clip in clips:
+            try:
+                track = int(clip.get("track_index", 0) or 0)
+            except (TypeError, ValueError):
+                track = 0
+            if track in muted:
+                continue
+            try:
+                speed = float(clip.get("speed", 1.0) or 1.0)
+            except (TypeError, ValueError):
+                speed = 1.0
+            if speed <= 0:
+                speed = 1.0
+            in_ms = max(
+                0, int(round(float(clip.get("start_sec") or 0) * 1000))
             )
-            filter_parts.append(
-                f"{concat_a}concat=n={len(active_clips)}:v=0:a=1[outa]"
+            duration_sec = clip.get("duration_sec")
+            if duration_sec is None:
+                duration_sec = float(
+                    get_media_info(clip.get("path", "")).get("duration") or 0
+                )
+            src_ms = max(0, int(round(float(duration_sec or 0) * 1000)))
+
+            item = dict(clip)
+            item.setdefault("id", f"clip_{len(converted)}")
+            item["in_point_ms"] = in_ms
+            if src_ms > 0:
+                item["out_point_ms"] = in_ms + src_ms
+                item["duration_ms"] = int(round(src_ms / speed))
+            else:
+                item.pop("out_point_ms", None)
+                item.pop("duration_ms", None)
+
+            if converted and transitions:
+                index = len(converted) - 1
+                if index < len(transitions):
+                    overlap = int(transitions[index].get("duration_ms", 0) or 0)
+                    overlap = max(0, min(overlap, previous_duration_ms))
+                    cursor_ms = max(previous_start_ms, cursor_ms - overlap)
+            item["start_ms"] = cursor_ms
+            previous_start_ms = cursor_ms
+            previous_duration_ms = item.get("duration_ms", 0)
+            cursor_ms += previous_duration_ms
+            converted.append(item)
+
+        synth_transitions = []
+        for index in range(len(converted) - 1):
+            if not transitions or index >= len(transitions):
+                break
+            transition = transitions[index]
+            synth_transitions.append(
+                {
+                    "from_id": converted[index]["id"],
+                    "to_id": converted[index + 1]["id"],
+                    "kind": transition.get("kind", "crossfade"),
+                    "duration_ms": int(transition.get("duration_ms", 0) or 0),
+                }
             )
 
-        cmd.extend(["-filter_complex", "".join(filter_parts)])
-        cmd.extend([
-            "-map", "[outv]", "-map", "[outa]",
-            "-r", str(fps),
-            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k",
-            str(output_path)
-        ])
+        usable, _warnings = normalize_clips(
+            converted, transitions=synth_transitions or None
+        )
+        if not usable:
+            raise ValueError(
+                "No active clips to export (all tracks may be muted)"
+            )
+        ffprobe_bin = resolve_binary("ffprobe") or "ffprobe"
+        audio_clips = {
+            clip.id: has_audio(clip.path, ffprobe_bin) for clip in usable
+        }
+        cmd, _duration = build_sequence_command(
+            usable,
+            output_path,
+            fps=fps,
+            resolution=resolution,
+            ffmpeg_bin=self.ffmpeg_bin,
+            ffprobe_bin=ffprobe_bin,
+            audio_clips=audio_clips,
+        )
         return cmd
 
     # ------------------------------------------------------------------
@@ -407,6 +477,7 @@ class FFmpegExporter:
         text_style: Optional[Any] = None,
         grade: Optional[Any] = None,
         chroma: Optional[Any] = None,
+        lut_path: Optional[Any] = None,
         audio_mix: Optional[Any] = None,
         loudnorm: bool = False,
         subtitle_cues: Optional[Any] = None,
@@ -453,6 +524,7 @@ class FFmpegExporter:
             text_style=text_style,
             grade=grade,
             chroma=chroma,
+            lut_path=lut_path,
             audio_mix=audio_mix,
             loudnorm=loudnorm,
             encoder_preset=encoder_preset,
@@ -478,10 +550,63 @@ class FFmpegExporter:
             should_cancel=should_cancel,
             success_message="Export completed successfully.",
         )
+        fallback_note = ""
         if not result.ok:
-            return False, result.message
+            # W4 runtime fallback: retry once with libx264 when a GPU
+            # encoder fails mid-export so the user still gets their file.
+            cancelled = bool(should_cancel is not None and should_cancel())
+            if codec in H264_HW_ENCODERS and not cancelled:
+                retry_cmd = self.build_command(
+                    input_path,
+                    output_path,
+                    resolution=resolution,
+                    fps=fps,
+                    start_sec=start_sec,
+                    duration_sec=duration_sec,
+                    speed=speed,
+                    volume=volume,
+                    fade_in=fade_in,
+                    fade_out=fade_out,
+                    brightness=brightness,
+                    contrast=contrast,
+                    saturation=saturation,
+                    opacity=opacity,
+                    scale=scale,
+                    text_overlay=text_overlay,
+                    text_style=text_style,
+                    grade=grade,
+                    chroma=chroma,
+                    lut_path=lut_path,
+                    audio_mix=audio_mix,
+                    loudnorm=loudnorm,
+                    encoder_preset=encoder_preset,
+                    video_bitrate=video_bitrate,
+                    audio_bitrate=audio_bitrate,
+                    codec="libx264",
+                    audio_codec=audio_codec,
+                    crf=crf,
+                    pixel_format=pixel_format,
+                    audio_only=audio_only,
+                )
+                retry_result = run_ffmpeg(
+                    retry_cmd,
+                    output_path,
+                    total_sec=duration_sec or 0.0,
+                    on_progress=report,
+                    should_cancel=should_cancel,
+                    success_message="Export completed successfully.",
+                )
+                if not retry_result.ok:
+                    return False, retry_result.message
+                result = retry_result
+                fallback_note = (
+                    f" Hardware encoder {codec} failed during export;"
+                    " automatically retried with libx264 (CPU)."
+                )
+            else:
+                return False, result.message
 
-        message = result.message
+        message = result.message + fallback_note
         if encoder_note:
             message += " " + encoder_note
         try:
@@ -499,7 +624,7 @@ class FFmpegExporter:
 class ExportWorkerThread(QThread):
     """Runs FFmpeg export in a background thread."""
 
-    finished_export = Signal(bool, str)
+    finished_export = Signal(bool, str, bool)
     progress = Signal(int)
     status = Signal(str)
 
@@ -605,12 +730,15 @@ class ExportWorkerThread(QThread):
             )
         except Exception as exc:  # never let a worker die silently
             success, message = False, f"Unexpected export error: {exc}"
-        self.finished_export.emit(success, message)
+        cancelled = (
+            not success and self._cancelled and "cancel" in str(message).lower()
+        )
+        self.finished_export.emit(success, message, cancelled)
 
 class SequenceRenderWorker(QThread):
     """Render a whole timeline in the background without blocking the GUI."""
 
-    finished_export = Signal(bool, str)
+    finished_export = Signal(bool, str, bool)
     progress = Signal(int)
     status = Signal(str)
 
@@ -627,6 +755,10 @@ class SequenceRenderWorker(QThread):
         track_types: Optional[Dict[int, str]] = None,
         options: Optional[Dict[str, Any]] = None,
         parent=None,
+        solo_tracks: Optional[List[int]] = None,
+        range_in_ms: Optional[int] = None,
+        range_out_ms: Optional[int] = None,
+        hidden_tracks: Optional[List[int]] = None,
     ) -> None:
         super().__init__(parent)
         self.renderer = renderer
@@ -636,9 +768,13 @@ class SequenceRenderWorker(QThread):
         self.resolution = resolution
         self.transitions = transitions or []
         self.muted_tracks = muted_tracks or []
+        self.hidden_tracks = hidden_tracks or []
+        self.solo_tracks = solo_tracks or []
         self.defaults = defaults or {}
         self.track_types = track_types or {}
         self.options = options or {}
+        self.range_in_ms = range_in_ms
+        self.range_out_ms = range_out_ms
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -659,12 +795,19 @@ class SequenceRenderWorker(QThread):
                 resolution=self.resolution,
                 transitions=self.transitions,
                 muted_tracks=self.muted_tracks,
+                hidden_tracks=self.hidden_tracks,
+                solo_tracks=self.solo_tracks,
                 defaults=self.defaults,
                 track_types=self.track_types,
                 options=self.options,
                 on_progress=on_progress,
                 should_cancel=lambda: self._cancelled,
+                range_in_ms=self.range_in_ms,
+                range_out_ms=self.range_out_ms,
             )
         except Exception as exc:  # never leave the GUI waiting on a dead worker
             success, message = False, f"Unexpected sequence render error: {exc}"
-        self.finished_export.emit(success, message)
+        cancelled = (
+            not success and self._cancelled and "cancel" in str(message).lower()
+        )
+        self.finished_export.emit(success, message, cancelled)

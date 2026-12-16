@@ -61,10 +61,17 @@ def sequence_render_geometry(
 ) -> tuple[str, float]:
     """Return ``(resolution, fps)`` for a timeline render.
 
-    A concrete render preset defines the output geometry (a Shorts preset
-    renders vertically); without a preset the timeline keeps the project's
-    own resolution and frame rate. Fractional frame rates (29.97, 23.976,
-    59.94) are preserved; invalid values fall back to 30.
+    A concrete render preset defines the output resolution (a Shorts
+    preset renders vertically); without a preset the timeline keeps the
+    project's own resolution. Frame rate is different: the export
+    panel's FPS setting always wins, because it is the control the user
+    sees and edits (a preset choice mirrors itself into the panel FPS,
+    and a dialog preset overwrites the panel settings wholesale, so
+    both paths still reach the preset's fps through the panel value).
+    The sequence fps (detected from the source clips) is only a
+    fallback for programmatic callers that pass no panel fps.
+    Fractional frame rates (29.97, 23.976, 59.94) are preserved;
+    invalid values fall back to 30.
     """
     preset = preset_to_export_settings(str(settings.get("preset") or "")) or {}
     resolution = str(
@@ -74,9 +81,9 @@ def sequence_render_geometry(
         or "1920x1080"
     )
     fps_raw = (
-        preset.get("fps")
+        settings.get("fps")
+        or preset.get("fps")
         or sequence.get("fps")
-        or settings.get("fps")
         or 30
     )
     try:

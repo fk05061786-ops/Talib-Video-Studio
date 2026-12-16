@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 
@@ -94,6 +98,168 @@ def escape_drawtext(text: str) -> str:
     )
 
 
+_FONT_FAMILIES: Dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "sans": (
+        (
+            "arial.ttf",
+            "segoeui.ttf",
+            "tahoma.ttf",
+            "verdana.ttf",
+            "calibri.ttf",
+            "DejaVuSans.ttf",
+            "LiberationSans-Regular.ttf",
+            "NotoSans-Regular.ttf",
+        ),
+        (
+            "arialbd.ttf",
+            "segoeuib.ttf",
+            "tahomabd.ttf",
+            "verdanab.ttf",
+            "calibrib.ttf",
+            "DejaVuSans-Bold.ttf",
+            "LiberationSans-Bold.ttf",
+            "NotoSans-Bold.ttf",
+        ),
+    ),
+    "serif": (
+        (
+            "times.ttf",
+            "georgia.ttf",
+            "DejaVuSerif.ttf",
+            "LiberationSerif-Regular.ttf",
+            "NotoSerif-Regular.ttf",
+        ),
+        (
+            "timesbd.ttf",
+            "georgiab.ttf",
+            "DejaVuSerif-Bold.ttf",
+            "LiberationSerif-Bold.ttf",
+            "NotoSerif-Bold.ttf",
+        ),
+    ),
+    "mono": (
+        (
+            "consola.ttf",
+            "cour.ttf",
+            "lucon.ttf",
+            "DejaVuSansMono.ttf",
+            "LiberationMono-Regular.ttf",
+            "NotoSansMono-Regular.ttf",
+        ),
+        (
+            "consolab.ttf",
+            "courbd.ttf",
+            "luconb.ttf",
+            "DejaVuSansMono-Bold.ttf",
+            "LiberationMono-Bold.ttf",
+            "NotoSansMono-Bold.ttf",
+        ),
+    ),
+}
+
+
+def _font_directories() -> tuple[Path, ...]:
+    """Return plausible system font directories for this platform."""
+    directories: list[Path] = []
+    if os.name == "nt":
+        windows = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        directories.extend((windows / "Fonts",))
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            directories.append(
+                Path(local_app_data) / "Microsoft" / "Windows" / "Fonts"
+            )
+    elif sys.platform == "darwin":
+        directories.extend(
+            (
+                Path("/System/Library/Fonts"),
+                Path("/System/Library/Fonts/Supplemental"),
+                Path("/Library/Fonts"),
+                Path.home() / "Library" / "Fonts",
+            )
+        )
+    else:
+        directories.extend(
+            (
+                Path("/usr/share/fonts"),
+                Path("/usr/local/share/fonts"),
+                Path.home() / ".local" / "share" / "fonts",
+                Path.home() / ".fonts",
+            )
+        )
+
+    unique: list[Path] = []
+    for directory in directories:
+        if directory.is_dir() and directory not in unique:
+            unique.append(directory)
+    return tuple(unique)
+
+
+def _font_candidates(font: str, bold: bool) -> tuple[str, ...]:
+    requested = (font or "").strip()
+    key = requested.casefold()
+    if any(token in key for token in ("mono", "courier", "consol")):
+        family = "mono"
+    elif any(token in key for token in ("serif", "times", "georgia")):
+        family = "serif"
+    else:
+        family = "sans"
+
+    regular, bold_names = _FONT_FAMILIES[family]
+    names: list[str] = []
+    if requested and not requested.startswith(("/", "\\")):
+        raw_name = Path(requested).name
+        if "." not in raw_name:
+            raw_name += ".ttf"
+        names.append(raw_name)
+    names.extend(bold_names if bold else regular)
+    # A missing bold face should still render with the regular family.
+    if bold:
+        names.extend(regular)
+    # Last resort: any family that is commonly present on the platform.
+    for fallback in ("sans", "serif", "mono"):
+        names.extend(_FONT_FAMILIES[fallback][0])
+    return tuple(dict.fromkeys(names))
+
+
+@lru_cache(maxsize=64)
+def resolve_fontfile(font: str = "", bold: bool = False) -> Optional[str]:
+    """Resolve a font name or path to a real font file for ``drawtext``.
+
+    FFmpeg's Windows builds often ship without a working Fontconfig default,
+    so ``drawtext`` must receive an explicit ``fontfile``.  ``TALIB_FONT_FILE``
+    can be set to override resolution with a known font.
+    """
+    requested = os.environ.get("TALIB_FONT_FILE", "").strip() or (font or "").strip()
+    if requested:
+        direct = Path(requested).expanduser()
+        try:
+            if direct.is_file():
+                return str(direct.resolve())
+        except OSError:
+            pass
+
+    for directory in _font_directories():
+        for name in _font_candidates(requested, bold):
+            candidate = directory / name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _escape_fontfile(path: str) -> str:
+    """Escape a font path for use as one ``drawtext`` option value."""
+    return (
+        path.replace("\\", "/")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace(",", "\\,")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace(";", "\\;")
+    )
+
+
 def build_drawtext(style: TextStyle) -> str:
     """Build a complete ``drawtext`` video-filter string."""
     x, y = POSITIONS.get(style.position, POSITIONS["center"])
@@ -104,6 +270,11 @@ def build_drawtext(style: TextStyle) -> str:
         f"x={x}",
         f"y={y}",
     ]
+    fontfile = resolve_fontfile(style.font, style.bold)
+    if fontfile:
+        # Quote the option value: FFmpeg then accepts the escaped drive colon
+        # (``C\:/...``) without treating the path as a new filter option.
+        parts.insert(1, f"fontfile='{_escape_fontfile(fontfile)}'")
     if style.bold:
         # shortcut: FFmpeg drawtext has no fontweight option; stripped when
         # building the command. Upgrade to a bold fontfile when required.

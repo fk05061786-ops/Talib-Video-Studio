@@ -11,6 +11,8 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from src.core.ffmpeg_runner import no_window_creationflags
+
 
 def pcm_to_peaks(
     data: bytes,
@@ -94,8 +96,11 @@ def extract_waveform_peaks(
         cmd.extend(["-t", f"{duration_sec:.3f}"])
     cmd.extend(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
     try:
-        result = subprocess.run(cmd, capture_output=True, check=False)
-    except (OSError, FileNotFoundError):
+        result = subprocess.run(
+            cmd, capture_output=True, check=False, timeout=30,
+            creationflags=no_window_creationflags(),
+        )
+    except (OSError, FileNotFoundError, subprocess.TimeoutExpired):
         return []
     if result.returncode != 0:
         return []

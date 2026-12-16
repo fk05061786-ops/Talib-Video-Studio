@@ -17,17 +17,29 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.core.ffmpeg_capabilities import clear_encoder_cache
-from src.utils.packaging import resolve_binary
+from src.core.ffmpeg_runner import no_window_creationflags
+from src.utils.packaging import resolve_binary, user_data_dir
 
+# Legacy (pre-LOCALAPPDATA) per-user config dir; still read as a fallback so
+# a saved FFmpeg path from an older install is not lost on upgrade.
 APP_CONFIG_DIR = ".talib-video-studio"
 CONFIG_FILENAME = "ffmpeg.json"
 _VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?)\b")
 _PROBE_TIMEOUT = 15
 
 
-def default_config_path() -> Path:
-    """Return the per-user settings file, independent of install location."""
+def legacy_config_path() -> Path:
+    """Return the pre-redirect per-user settings file (read fallback only)."""
     return Path.home() / APP_CONFIG_DIR / CONFIG_FILENAME
+
+
+def default_config_path() -> Path:
+    """Return the per-user settings file, independent of install location.
+
+    Lives under ``%LOCALAPPDATA%\\TalibVideoStudio`` so it stays writable
+    when the app runs from read-only ``C:\\Program Files``.
+    """
+    return user_data_dir() / CONFIG_FILENAME
 
 
 @dataclass
@@ -82,6 +94,7 @@ def probe_binary(path: str | Path, timeout: int = _PROBE_TIMEOUT) -> ProbeResult
             text=True,
             timeout=max(1, int(timeout)),
             check=False,
+            creationflags=no_window_creationflags(),
         )
     except FileNotFoundError:
         return ProbeResult(path=binary, error=f"executable not found: '{binary}'")
@@ -129,7 +142,19 @@ class FFmpegManager:
         try:
             data = json.loads(self.config_file.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
-            return {}
+            # Upgrade fallback: read the legacy home-based file when using
+            # the default (LOCALAPPDATA) location and it does not exist yet.
+            # Writes never go to the legacy location.
+            try:
+                is_default = self.config_file == default_config_path()
+            except Exception:
+                is_default = False
+            if not is_default:
+                return {}
+            try:
+                data = json.loads(legacy_config_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                return {}
         if not isinstance(data, dict):
             return {}
         return {

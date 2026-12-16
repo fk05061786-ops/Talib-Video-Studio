@@ -1,0 +1,5 @@
+# Build + test dependencies (not needed to run the app from source
+# beyond the runtime requirements, and not shipped in the EXE).
+-r requirements.txt
+pyinstaller>=6.0,<7
+pytest>=7,<9

@@ -2,9 +2,10 @@
 """PyInstaller spec file for Talib Video Studio (Windows GUI executable).
 
 Entry point: src/main.py. Bundles PySide6, all ``src`` packages, the Qt
-stylesheet and ``.env.hub``. If optional ``bin/ffmpeg.exe`` /
-``bin/ffprobe.exe`` files exist they are bundled under ``bin/`` and take
-precedence over PATH at runtime.
+stylesheet and ``.env.hub``. ``bin/ffmpeg.exe`` / ``bin/ffprobe.exe`` are
+bundled under ``bin/`` and take precedence over PATH at runtime; the
+build script (scripts/build_exe.py) refuses to build without them unless
+``--allow-no-ffmpeg`` is passed.
 """
 
 from pathlib import Path
@@ -16,6 +17,9 @@ ROOT = Path(SPECPATH)
 datas = [
     (str(ROOT / ".env.hub"), "."),
     (str(ROOT / "src" / "ui" / "theme.qss"), "src/ui"),
+    (str(ROOT / "src" / "ui" / "assets" / "spin_up.png"), "src/ui/assets"),
+    (str(ROOT / "src" / "ui" / "assets" / "spin_down.png"), "src/ui/assets"),
+    (str(ROOT / "src" / "ui" / "assets" / "app.ico"), "src/ui/assets"),
 ]
 for _binary in ("ffmpeg.exe", "ffprobe.exe", "ffmpeg", "ffprobe"):
     _path = ROOT / "bin" / _binary
@@ -33,8 +37,10 @@ hiddenimports = [
     "src.app",
     "src.app.project",
     "src.app.session",
+    "src.app.startup",
     "src.core",
     "src.core.audio",
+    "src.core.audio_fx",
     "src.core.audio_mixer",
     "src.core.chroma",
     "src.core.export",
@@ -51,7 +57,6 @@ hiddenimports = [
     "src.core.preview_audio",
     "src.core.preview_cache",
     "src.core.preview_pacing",
-    "src.core.preview_cache",
     "src.core.preview_command",
     "src.core.preview_timeline",
     "src.core.sequence_renderer",
@@ -117,7 +122,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon=str(ROOT / "src" / "ui" / "assets" / "app.ico"),
+    version=str(ROOT / "version_info.txt"),
 )
 
 coll = COLLECT(

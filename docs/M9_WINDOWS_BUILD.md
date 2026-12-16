@@ -1,8 +1,11 @@
 # M9 Windows build (reproducible; not a claimed Windows release)
 
-This milestone does **not** verify a Windows EXE on Windows. This document
-lets a Windows host reproduce the build. Do not claim Windows success until
-the EXE is built **and launched on Windows**.
+**2026-12-05 update:** the EXE was built and launched on Windows using this
+document's steps. See `docs/WINDOWS_FIXES.md`.
+
+The original M9 milestone did **not** verify a Windows EXE on Windows. This
+document lets a Windows host reproduce the build. Do not claim Windows success
+until the EXE is built **and launched on Windows**.
 
 ## Host prerequisites (Windows)
 
@@ -16,8 +19,10 @@ the EXE is built **and launched on Windows**.
   Verify `ffmpeg -version` and `ffprobe -version`.
 - Visual C++ Redistributable for Qt. QtMultimedia Windows backend must be
   present in the PySide6 wheel; verify `QMediaPlayer` plays a short mp4.
-- Fonts: `font='Sans'` drawtext needs a `fontconfig`-compatible font; on
-  Windows set a known font. Not verified here.
+- Fonts: text overlays now resolve an explicit system font file
+  (`resolve_fontfile`) and emit `fontfile=...` to FFmpeg, avoiding the Windows
+  `drawtext` crash. Override with `TALIB_FONT_FILE=C:\path\font.ttf` if needed.
+  See `docs/WINDOWS_FIXES.md`.
 
 ## Reproducible build
 

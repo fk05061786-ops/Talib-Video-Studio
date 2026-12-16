@@ -1,0 +1,3 @@
+# Optional bundled FFmpeg: place ffmpeg.exe and ffprobe.exe in this
+# folder before building (see README "Build a Windows EXE"). The spec
+# bundles them under bin/ when present; binaries are git-ignored.

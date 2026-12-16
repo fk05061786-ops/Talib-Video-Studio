@@ -210,15 +210,15 @@ class TestTrackSemantics(PreviewMappingTestBase):
             timeline_revision(visible), timeline_revision(muted)
         )
 
-    def test_hidden_video_track_stays_active(self):
+    def test_hidden_video_track_is_excluded(self):
         clip = self.clip("v", 0, 1000, track=0)
         visible = self.state([clip])
         hidden = self.state([clip], hidden=(0,))
         result = map_frame(hidden, 0, 30)
-        self.assertEqual(len(result.video_clips), 1)
-        self.assertTrue(result.video_clips[0].hidden)
+        self.assertEqual(result.video_clips, ())
+        self.assertTrue(any("hidden" in warning for warning in result.warnings))
         self.assertFalse(map_frame(visible, 0, 30).video_clips[0].hidden)
-        self.assertEqual(
+        self.assertNotEqual(
             timeline_revision(visible), timeline_revision(hidden)
         )
 
@@ -486,15 +486,15 @@ class TestM0RegressionFixes(PreviewMappingTestBase):
         self.assertEqual(fast_result.video_clips[0].source_ms, 932)
         self.assertEqual(map_frame(fast, 8, 30).video_clips, ())
 
-    def test_hidden_state_uses_same_render_cache_key(self):
+    def test_hidden_state_changes_render_cache_key(self):
         clip = self.clip("v", 0, 1000, track=0)
         visible = self.state([clip])
         hidden = self.state([clip], hidden=(0,))
-        self.assertEqual(
+        self.assertNotEqual(
             frame_cache_key(visible, 0, 30), frame_cache_key(hidden, 0, 30)
         )
         self.assertFalse(map_frame(visible, 0, 30).video_clips[0].hidden)
-        self.assertTrue(map_frame(hidden, 0, 30).video_clips[0].hidden)
+        self.assertEqual(map_frame(hidden, 0, 30).video_clips, ())
 
 
 if __name__ == "__main__":

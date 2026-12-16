@@ -1,8 +1,10 @@
 """Tests for FFmpeg encoder detection and verified hardware fallback."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from src.core.ffmpeg_capabilities import (
     CRF_CODECS,
@@ -12,6 +14,11 @@ from src.core.ffmpeg_capabilities import (
     resolve_encoder,
     usable_hardware_encoders,
     verified_hardware_encoder,
+)
+
+
+POSIX_ONLY = unittest.skipIf(
+    os.name == "nt", "requires a POSIX /bin/sh fake executable"
 )
 
 
@@ -34,6 +41,7 @@ class TestEncoderDetection(unittest.TestCase):
         self.assertIn("libx265", CRF_CODECS)
         self.assertNotIn("mpeg4", CRF_CODECS)
 
+    @POSIX_ONLY
     def test_list_video_encoders_parses_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = scripted_binary(
@@ -47,6 +55,7 @@ class TestEncoderDetection(unittest.TestCase):
             self.assertIn("h264_nvenc", names)
             self.assertNotIn("aac", names)
 
+    @POSIX_ONLY
     def test_encoder_works_uses_real_exit_code(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = scripted_binary(
@@ -58,6 +67,7 @@ class TestEncoderDetection(unittest.TestCase):
             self.assertTrue(encoder_works(str(binary), "libx264"))
             self.assertFalse(encoder_works(str(binary), "h264_nvenc"))
 
+    @POSIX_ONLY
     def test_usable_hardware_encoders_only_claims_working_ones(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = scripted_binary(
@@ -75,8 +85,23 @@ class TestEncoderDetection(unittest.TestCase):
             self.assertFalse(usable["h264_nvenc"])
             self.assertIsNone(verified_hardware_encoder(str(binary)))
 
+    def test_encoder_probe_uses_realistic_frame_size(self):
+        """AMF rejects 64x64 probes; the probe must use a real size."""
+        encoder_works.cache_clear()
+        with mock.patch(
+            "src.core.ffmpeg_capabilities.subprocess.run",
+            return_value=mock.Mock(returncode=0),
+        ) as run:
+            self.assertTrue(encoder_works("ffmpeg", "h264_amf"))
+        cmd = run.call_args[0][0]
+        self.assertTrue(
+            any("s=256x256" in str(part) for part in cmd), cmd
+        )
+        self.assertFalse(any("64x64" in str(part) for part in cmd), cmd)
+
 
 class TestResolveEncoder(unittest.TestCase):
+    @POSIX_ONLY
     def test_cpu_encoder_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = scripted_binary(
@@ -103,6 +128,7 @@ class TestResolveEncoder(unittest.TestCase):
             self.assertEqual(encoder, "libx264")
             self.assertIn("not usable", note)
 
+    @POSIX_ONLY
     def test_unknown_encoder_falls_back_with_a_note(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = scripted_binary(
@@ -113,6 +139,7 @@ class TestResolveEncoder(unittest.TestCase):
             self.assertEqual(encoder, "libx264")
             self.assertIn("not available", note)
 
+    @POSIX_ONLY
     def test_encoder_parser_skips_the_header_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = scripted_binary(

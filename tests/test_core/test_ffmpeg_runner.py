@@ -1,5 +1,6 @@
 """Tests for the Qt-free FFmpeg runner: atomic output, cancel, diagnostics."""
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -18,6 +19,11 @@ from src.core.ffmpeg_runner import (
 
 HAS_FFMPEG = bool(shutil.which("ffmpeg"))
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
+
+
+POSIX_ONLY = unittest.skipIf(
+    os.name == "nt", "requires a POSIX /bin/sh fake executable"
+)
 
 
 def scripted_binary(path: Path, body: str) -> Path:
@@ -78,6 +84,7 @@ class TestRunFFmpeg(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("not found", result.message)
 
+    @POSIX_ONLY
     def test_success_moves_part_file_onto_target(self):
         binary = scripted_binary(
             self.root / "ffmpeg",
@@ -89,6 +96,7 @@ class TestRunFFmpeg(unittest.TestCase):
         self.assertEqual(self.output.read_text().strip(), "rendered")
         self.assertFalse(temp_output_path(self.output).exists())
 
+    @POSIX_ONLY
     def test_failure_keeps_previous_file_and_removes_part(self):
         binary = scripted_binary(
             self.root / "ffmpeg",
@@ -102,6 +110,7 @@ class TestRunFFmpeg(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"previous")
         self.assertFalse(temp_output_path(self.output).exists())
 
+    @POSIX_ONLY
     def test_cancel_stops_a_silent_ffmpeg(self):
         binary = scripted_binary(self.root / "ffmpeg", "sleep 30")
         result = run_ffmpeg(
@@ -115,6 +124,7 @@ class TestRunFFmpeg(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertFalse(temp_output_path(self.output).exists())
 
+    @POSIX_ONLY
     def test_stderr_tail_is_bounded(self):
         binary = scripted_binary(
             self.root / "ffmpeg",

@@ -8,6 +8,7 @@ in a bounded LRU cache keyed by timeline revision, frame and preview mode.
 from __future__ import annotations
 
 import math
+from collections import deque
 from functools import partial
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -25,16 +26,23 @@ from src.core.preview_audio import (
 from src.core.preview_cache import PreviewFrameCache, preview_frame_key
 from src.core.preview_command import (
     PreviewCommand,
+    auto_preview_mode,
     build_composed_preview_command,
     normalize_mode,
     preview_dimensions,
 )
+from src.core.ffmpeg_runner import no_window_creationflags, wait_bounded
 from src.core.preview_pacing import FramePacer
 from src.core.preview_timeline import map_frame, timeline_revision
 from src.core.timeline_ops import ms_from_frame
 from src.core.undo import TimelineState
 
 SEEK_THROTTLE_MS = 12
+
+# Bounded QThread waits on the shutdown path: no single wait exceeds 3 s,
+# so closing the app never hangs on a stuck preview worker.
+WORKER_WAIT_MS = 2000
+WORKER_TERMINATE_WAIT_MS = 1000
 
 
 class FrameDisplayWidget(QWidget):
@@ -129,12 +137,19 @@ class PreviewDecodeWorker(QThread):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 bufsize=0,
+                creationflags=no_window_creationflags(),
             )
             self._process = process
             assert process.stdout is not None
+            frame_size = self.command.frame_size
             while not self._cancelled and (cap is None or emitted < cap):
-                raw = process.stdout.read(self.command.frame_size)
-                if len(raw) < self.command.frame_size:
+                chunks = bytearray()
+                while len(chunks) < frame_size and not self._cancelled:
+                    chunk = process.stdout.read(frame_size - len(chunks))
+                    if not chunk:
+                        break
+                    chunks.extend(chunk)
+                if len(chunks) < frame_size:
                     break
                 if pacer is not None:
                     sleep, drop, index = pacer.schedule(time.monotonic())
@@ -144,15 +159,11 @@ class PreviewDecodeWorker(QThread):
                         continue
                 else:
                     index = emitted
-                self.frame_ready.emit(self.generation, index, bytes(raw))
+                self.frame_ready.emit(self.generation, index, bytes(chunks))
                 emitted += 1
             if process.poll() is None:
                 process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            wait_bounded(process)
             stderr = b""
             if process.stderr is not None:
                 stderr = process.stderr.read()
@@ -163,8 +174,11 @@ class PreviewDecodeWorker(QThread):
             success = False
             message = str(exc)
             if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                wait_bounded(process)
         finally:
             if process is not None:
                 if process.stdout is not None:
@@ -237,6 +251,7 @@ class PreviewAudioWorker(QThread):
                 command.argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                creationflags=no_window_creationflags(),
             )
             self._process = process
             assert process.stdout is not None
@@ -248,15 +263,14 @@ class PreviewAudioWorker(QThread):
                     break
             if process.poll() is None:
                 process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            wait_bounded(process)
         except Exception:
             if process is not None and process.poll() is None:
-                process.kill()
-                process.wait()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                wait_bounded(process)
         finally:
             if process is not None and process.stdout is not None:
                 process.stdout.close()
@@ -270,6 +284,10 @@ class PreviewEngine(QObject):
     position_changed = Signal(int)
     error = Signal(str)
     playing_changed = Signal(bool)
+    mode_changed = Signal(str)
+    # Phase 2: live per-channel PCM peaks (linear 0..1) tapped from the
+    # exact bytes written to the audio sink; (0.0, 0.0) when audio stops.
+    audio_level_changed = Signal(float, float)
 
     def __init__(
         self,
@@ -285,9 +303,15 @@ class PreviewEngine(QObject):
         self.ffprobe_bin = str(ffprobe_bin)
         self._fps = self._normalise_fps(fps, 30.0)
         self._resolution = str(resolution or "1920x1080")
-        self._mode = "full"
+        self._mode = auto_preview_mode(self._resolution)
+        self._explicit_mode = False
+        self._pending = deque(maxlen=3)
+        self._dropped_frames = 0
+        self._display_timer = QTimer(self)
+        self._display_timer.timeout.connect(self._drain_pending)
         self._frame = 0
         self._display_frame = 0
+        self._duration_frames = 0
         self._generation = 0
         self._seek_token = 0
         self._worker: Optional[PreviewDecodeWorker] = None
@@ -304,6 +328,12 @@ class PreviewEngine(QObject):
         self._audio_timer = QTimer(self)
         self._audio_timer.setInterval(20)
         self._audio_timer.timeout.connect(self._pump_audio)
+        # Phase 3 J/K/L shuttle: rates other than 0/1 step frame-by-frame
+        # (single seeks, audio off) — the decode worker has no native
+        # reverse playback, so stepping is the genuine mechanism.
+        self._shuttle_rate = 0.0
+        self._shuttle_timer = QTimer(self)
+        self._shuttle_timer.timeout.connect(self._shuttle_tick)
 
     def set_state_provider(self, provider: Callable[[], Optional[Dict[str, Any]]]) -> None:
         self._state_provider = provider
@@ -319,11 +349,24 @@ class PreviewEngine(QObject):
             return fallback
         return rate
 
+    def _refresh_auto_mode(self, resolution: str) -> bool:
+        """Adopt the scaled default mode for ``resolution`` when the user
+        has not explicitly chosen one; emits ``mode_changed`` on change."""
+        if self._explicit_mode:
+            return False
+        new_mode = auto_preview_mode(resolution)
+        if new_mode == self._mode:
+            return False
+        self._mode = new_mode
+        self.mode_changed.emit(new_mode)
+        return True
+
     def set_project(self, fps: float, resolution: str) -> None:
         rate = self._normalise_fps(fps, self._fps)
         if rate != self._fps or str(resolution) != self._resolution:
             self._fps = rate
             self._resolution = str(resolution or self._resolution)
+            self._refresh_auto_mode(self._resolution)
             self.invalidate_cache()
 
     def set_bins(self, ffmpeg_bin: str, ffprobe_bin: str) -> None:
@@ -332,8 +375,10 @@ class PreviewEngine(QObject):
 
     def set_mode(self, mode: str) -> None:
         mode = normalize_mode(mode)
+        self._explicit_mode = True
         if mode != self._mode:
             self._mode = mode
+            self.mode_changed.emit(mode)
             self.invalidate_cache()
 
     @property
@@ -353,7 +398,9 @@ class PreviewEngine(QObject):
         return self._playing
 
     def cache_stats(self) -> Dict[str, int]:
-        return self._cache.stats()
+        stats = self._cache.stats()
+        stats["dropped_frames"] = self._dropped_frames
+        return stats
 
     def invalidate_cache(self) -> None:
         self._cache.clear()
@@ -362,6 +409,8 @@ class PreviewEngine(QObject):
         self.seek(target)
 
     def _cancel_worker(self) -> None:
+        self._pending.clear()
+        self._display_timer.stop()
         self._generation += 1
         worker = self._worker
         if worker is not None:
@@ -375,11 +424,37 @@ class PreviewEngine(QObject):
 
     def _emit_position(self, frame: int) -> None:
         self._display_frame = max(0, int(frame))
+        if self._duration_frames > 0:
+            self._display_frame = min(self._display_frame, self._duration_frames)
         position_ms = ms_from_frame(self._display_frame, self._fps)
         # Signal(int) is a 32-bit C++ int; huge frames must not overflow it.
+        # (Last-resort guard only: seeks/frames are clamped to the
+        # timeline duration above, so this should never engage.)
         self.position_changed.emit(min(position_ms, 2147483647))
 
+    @staticmethod
+    def _channel_peaks(data: bytes, channels: int = 2) -> tuple:
+        """Per-channel peaks (linear 0..1) of interleaved Int16 PCM."""
+        from array import array
+
+        usable = len(data) - (len(data) % 2)
+        if usable <= 0:
+            return (0.0, 0.0)
+        samples = array("h")
+        samples.frombytes(bytes(data[:usable]))
+        if channels and channels > 1:
+            peaks = []
+            for channel in range(min(channels, 2)):
+                chunk = samples[channel::channels]
+                peaks.append((max(map(abs, chunk)) / 32768.0) if chunk else 0.0)
+            while len(peaks) < 2:
+                peaks.append(peaks[0] if peaks else 0.0)
+            return (peaks[0], peaks[1])
+        peak = (max(map(abs, samples)) / 32768.0) if samples else 0.0
+        return (peak, peak)
+
     def _stop_audio(self, wait: bool = False) -> None:
+        self.audio_level_changed.emit(0.0, 0.0)
         self._audio_timer.stop()
         self._audio_generation += 1
         worker = self._audio_worker
@@ -390,9 +465,9 @@ class PreviewEngine(QObject):
             stream.close()
         if worker is not None:
             worker.cancel()
-            if wait and not worker.wait(2000):
+            if wait and not worker.wait(WORKER_WAIT_MS):
                 worker.terminate()
-                worker.wait(1000)
+                worker.wait(WORKER_TERMINATE_WAIT_MS)
         sink = self._audio_sink
         self._audio_sink = None
         self._audio_io = None
@@ -495,6 +570,8 @@ class PreviewEngine(QObject):
             return
         data = stream.read(free)
         if data:
+            left, right = self._channel_peaks(bytes(data), DEFAULT_CHANNELS)
+            self.audio_level_changed.emit(left, right)
             io.write(data)
         if stream.closed and stream.buffered_bytes == 0:
             self._audio_timer.stop()
@@ -510,7 +587,11 @@ class PreviewEngine(QObject):
             clips=[dict(clip) for clip in data.get("clips", [])],
             transitions=[dict(item) for item in data.get("transitions", [])],
             muted_tracks=list(data.get("muted_tracks", [])),
-            hidden_tracks=[],
+            solo_tracks=list(data.get("solo_tracks", [])),
+            hidden_tracks=list(data.get("hidden_tracks", [])),
+            subtitles=[
+                dict(cue) for cue in (data.get("subtitles", []) or [])
+            ],
         )
         track_types = {
             int(index): str(value)
@@ -527,9 +608,31 @@ class PreviewEngine(QObject):
         track_types: Dict[int, str],
         defaults: Optional[Dict[str, Any]] = None,
     ) -> None:
+        # Adopt the sequence fps so position echoes and the display-timer
+        # pacing stay in sync with the media (e.g. a 100 fps clip imported
+        # into a 30 fps project must still play at true 1.0x).
+        rate = self._normalise_fps(fps, self._fps)
+        if rate != self._fps:
+            self._fps = rate
+            if self._display_timer.isActive():
+                self._display_timer.setInterval(max(1, int(1000.0 / rate)) if rate > 0 else 33)
+        self._refresh_auto_mode(resolution)
         width, height = preview_dimensions(resolution, self._mode)
         revision = timeline_revision(state, track_types, defaults)
         self._context = (revision, width, height, self._mode, dict(track_types))
+        # Timeline end in frames (0 = unknown/empty): seeks and emitted
+        # positions are clamped to it so a bogus huge frame can never
+        # reach the timeline as a 596-hour timecode.
+        end_ms = 0
+        for clip in getattr(state, "clips", ()) or ():
+            try:
+                start = int(clip.get("start", clip.get("start_ms", 0)) or 0)
+                dur = int(clip.get("duration", clip.get("duration_ms", 0)) or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            end_ms = max(end_ms, start + dur)
+        rate = float(fps) if fps and float(fps) > 0 else 30.0
+        self._duration_frames = int(math.ceil(end_ms * rate / 1000.0)) if end_ms > 0 else 0
 
     def _key_for(self, frame: int) -> Optional[str]:
         if self._context is None:
@@ -563,6 +666,8 @@ class PreviewEngine(QObject):
 
     def seek(self, frame: int) -> None:
         self._frame = max(0, int(frame))
+        if self._duration_frames > 0:
+            self._frame = min(self._frame, self._duration_frames)
         self._ended = False
         self._cancel_worker()
         self._seek_token += 1
@@ -657,6 +762,22 @@ class PreviewEngine(QObject):
         if generation != frame_generation or generation != self._generation:
             return
         display_frame = start_frame + offset
+        if self._playing:
+            # Bounded prefetch ring: buffer at most 3 frames and let the
+            # display timer show the newest, dropping stale frames when
+            # decode cannot keep up with the wall clock (4K60 lag).
+            if len(self._pending) == self._pending.maxlen:
+                self._dropped_frames += 1
+            self._pending.append((display_frame, raw))
+            if not self._display_timer.isActive():
+                self._display_timer.setInterval(
+                    max(1, int(1000.0 / self._fps)) if self._fps > 0 else 33
+                )
+                self._display_timer.start()
+            return
+        self._display_raw(display_frame, raw)
+
+    def _display_raw(self, display_frame: int, raw: bytes) -> None:
         key = self._key_for(display_frame)
         if key is not None:
             self._cache.put(
@@ -670,6 +791,17 @@ class PreviewEngine(QObject):
         self._emit_position(display_frame)
         self._emit_bytes(raw)
 
+    def _drain_pending(self) -> None:
+        """Show only the newest buffered frame; discard the rest as dropped."""
+        if not self._pending:
+            self._display_timer.stop()
+            return
+        display_frame, raw = self._pending.pop()
+        if self._pending:
+            self._dropped_frames += len(self._pending)
+            self._pending.clear()
+        self._display_raw(display_frame, raw)
+
     def _on_finished(
         self,
         generation: int,
@@ -680,6 +812,9 @@ class PreviewEngine(QObject):
     ) -> None:
         if generation != job_generation or generation != self._generation:
             return
+        if self._pending:
+            self._drain_pending()
+            self._display_timer.stop()
         if message and not success:
             self.error.emit(message)
         if self._playing:
@@ -688,14 +823,67 @@ class PreviewEngine(QObject):
             self._stop_audio()
             self.playing_changed.emit(False)
 
+    def _stop_shuttle(self) -> None:
+        """Cancel stepping shuttle mode (timer + rate), leaving _playing."""
+        self._shuttle_timer.stop()
+        self._shuttle_rate = 0.0
+
+    def set_shuttle_rate(self, rate: float) -> float:
+        """Apply a J/K/L shuttle rate; returns the applied rate.
+
+        0 pauses, 1 plays normally. Other rates (including negative)
+        step the playhead by ``int(rate)`` frames per frame-time tick
+        with audio stopped; hitting either end stops the shuttle.
+        """
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            rate = 0.0
+        if rate == 0.0:
+            self._stop_shuttle()
+            self.pause()
+            return 0.0
+        if rate == 1.0:
+            self._stop_shuttle()
+            self.play()
+            return 1.0
+        if self._playing:
+            self.pause()
+        self._stop_shuttle()
+        self._shuttle_rate = rate
+        interval = max(1, int(round(1000.0 / self._fps))) if self._fps > 0 else 33
+        self._shuttle_timer.setInterval(interval)
+        self._shuttle_timer.start()
+        return rate
+
+    def get_shuttle_rate(self) -> float:
+        return self._shuttle_rate
+
+    def _shuttle_tick(self) -> None:
+        step = int(self._shuttle_rate)
+        if step == 0:
+            self._stop_shuttle()
+            return
+        target = self._frame + step
+        if target < 0:
+            target = 0
+        if self._duration_frames > 0:
+            target = min(target, self._duration_frames)
+        if target == self._frame:
+            self._stop_shuttle()
+            return
+        self.seek(target)
+
     def play(self) -> None:
         if self._playing:
             return
+        self._stop_shuttle()
         self._playing = True
         self.playing_changed.emit(True)
         self.seek(0 if self._ended else self._display_frame)
 
     def pause(self) -> None:
+        self._stop_shuttle()
         if not self._playing:
             return
         self._playing = False
@@ -704,6 +892,7 @@ class PreviewEngine(QObject):
         self.playing_changed.emit(False)
 
     def stop(self) -> None:
+        self._stop_shuttle()
         self._playing = False
         self._ended = False
         self._cancel_worker()
@@ -716,12 +905,13 @@ class PreviewEngine(QObject):
         self._emit_position(0)
 
     def shutdown(self) -> None:
+        self._stop_shuttle()
         self._playing = False
         worker = self._worker
         self._cancel_worker()
-        if worker is not None and not worker.wait(2000):
+        if worker is not None and not worker.wait(WORKER_WAIT_MS):
             worker.terminate()
-            worker.wait(1000)
+            worker.wait(WORKER_TERMINATE_WAIT_MS)
         self._stop_audio(wait=True)
         self._seek_token += 1
         self._state_provider = None

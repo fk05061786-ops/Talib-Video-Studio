@@ -192,7 +192,7 @@ without a matching enter and logs the warning.
 **Tests:**
 - `tests/test_ui/test_m9_1_dragleave.py` — a leave event dispatched without
   a prior enter is accepted. **PASS offscreen.**
-- Full suite: **514 tests, OK, 0 skipped.**
+- Full suite at that time: **514 tests, OK, 0 skipped.**
 
 **Status:** Linux offscreen verified. Windows runtime: **unverified**.
 
@@ -204,3 +204,13 @@ Remaining: **manual Windows verification of every wave** (each section above
 is marked unverified) — test on the Windows build with the tag `m9-rc1-safe`
 as rollback. **M10 not started** (user instruction). Local commits only; no
 push.
+
+## Windows verification update (2026-12-05)
+
+Fresh copy installed at
+`C:\Users\asus\MasterWorkspace\projects\Talib-Video-Studio-main` with Python
+3.12 and PySide6 6.12.1. The real GUI launches. The FFmpeg 9.1 `drawtext`
+font crash is fixed by resolving an explicit system font file. Full suite:
+**515 tests, 0 failures, 20 skipped** (POSIX-only fake-binary tests skipped on
+Windows). Details: `docs/WINDOWS_FIXES.md`. The earlier "unverified" notes
+above are retained as historical M9.1 status.

@@ -118,3 +118,106 @@ class KeyframeTrack:
                 return interpolate_keyframe_pair(k1, k2, time_ms)
 
         return self.default_value
+
+
+def keyframe_entries(data: Any, param: str) -> List[Keyframe]:
+    """Parse raw keyframe data for *param* into sorted ``Keyframe`` objects.
+
+    Accepts the persisted schema ``{param: [{time_ms, value, interpolation}]}``
+    as well as already-built ``Keyframe`` objects. Malformed entries are
+    skipped so a hand-edited ``.tvs`` cannot break rendering.
+    """
+    raw = (data or {}).get(param) if isinstance(data, dict) else data
+    out: List[Keyframe] = []
+    for entry in raw or ():
+        try:
+            if isinstance(entry, Keyframe):
+                out.append(entry)
+            elif isinstance(entry, dict):
+                out.append(
+                    Keyframe(
+                        time_ms=max(0, int(entry["time_ms"])),
+                        value=float(entry["value"]),
+                        interpolation=str(entry.get("interpolation", "linear")),
+                    )
+                )
+        except (KeyError, TypeError, ValueError):
+            continue
+    out.sort(key=lambda k: k.time_ms)
+    # De-duplicate identical times (last wins, matching add_keyframe).
+    deduped: List[Keyframe] = []
+    for kf in out:
+        if deduped and deduped[-1].time_ms == kf.time_ms:
+            deduped[-1] = kf
+        else:
+            deduped.append(kf)
+    return deduped
+
+
+def _num_text(value: float) -> str:
+    return f"{float(value):.6f}"
+
+
+def keyframe_expression(
+    entries: Any,
+    var: str = "t",
+    offset: float = 0.0,
+    rate: float = 1.0,
+    escape_commas: bool = False,
+) -> Optional[str]:
+    """Build an FFmpeg expression evaluating keyframed *value* over time.
+
+    ``local_sec = var * rate + offset`` is the clip-local time in seconds
+    (keyframe ``time_ms`` are clip-local). The result uses a clip-sum form
+    ``v0 + Σ (v1-v0)·f(u)`` with ``u = clip((local-s0)/(s1-s0), 0, 1)`` and
+    ``f`` matching :func:`interpolate_keyframe_pair` for the segment-start
+    keyframe's interpolation (hold/step jumps at the segment end). Returns
+    ``None`` when there are no entries; a single entry is a constant.
+    """
+    items: List[Keyframe] = []
+    for entry in entries or ():
+        if isinstance(entry, Keyframe):
+            items.append(entry)
+        elif isinstance(entry, dict):
+            try:
+                items.append(
+                    Keyframe(
+                        time_ms=int(entry["time_ms"]),
+                        value=float(entry["value"]),
+                        interpolation=str(entry.get("interpolation", "linear")),
+                    )
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+    if not items:
+        return None
+    items.sort(key=lambda k: k.time_ms)
+    if len(items) == 1:
+        return _num_text(items[0].value)
+    local = f"({var}*{_num_text(rate)}{float(offset):+.6f})"
+    parts: List[str] = [_num_text(items[0].value)]
+    for first, second in zip(items, items[1:]):
+        delta = second.value - first.value
+        if delta == 0.0:
+            continue
+        s0 = first.time_ms / 1000.0
+        s1 = second.time_ms / 1000.0
+        interp = str(first.interpolation or "linear").lower()
+        if interp in ("hold", "step"):
+            factor = f"if(lt({local},{_num_text(s1)}),0,1)"
+        else:
+            span = max(1e-9, s1 - s0)
+            u = f"clip(({local}-{_num_text(s0)})/{_num_text(span)},0,1)"
+            if interp == "ease_in":
+                factor = f"({u})*({u})"
+            elif interp == "ease_out":
+                factor = f"({u})*(2-({u}))"
+            elif interp == "smoothstep":
+                factor = f"({u})*({u})*(3-2*({u}))"
+            else:
+                factor = u
+        parts.append(f"+({_num_text(delta)})*({factor})")
+    expr = "".join(parts)
+    if escape_commas:
+        expr = expr.replace(",", r"\,")
+    return expr

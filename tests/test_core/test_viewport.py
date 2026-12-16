@@ -36,6 +36,22 @@ class TestViewport(unittest.TestCase):
         # To keep it at x=100, scroll_x must be 100
         self.assertEqual(new_state.scroll_x, 100)
 
+    def test_zoom_around_keeps_anchor_with_scroll(self):
+        # Non-zero scroll: anchor at x=500 (1000ms at zoom 1.0, scroll 500)
+        # must stay at x=500 after 2x zoom -> scroll_x = 2000-500 = 1500.
+        state = ViewportState(zoom_level=1.0, scroll_x=500, view_width=800)
+        new_state = zoom_around(state, 2.0, 1000)
+        self.assertEqual(new_state.zoom_level, 2.0)
+        self.assertEqual(new_state.scroll_x, 1500)
+        self.assertEqual(new_state.view_width, 800)
+
+    def test_zoom_around_clamps_to_minimum_zoom(self):
+        # Scale delegation: timeline_ops clamps to the 0.01 floor passed in.
+        state = ViewportState(zoom_level=1.0, scroll_x=0, view_width=800)
+        new_state = zoom_around(state, 0.0001, 100)
+        self.assertEqual(new_state.zoom_level, 0.01)
+        self.assertEqual(new_state.scroll_x, 0)
+
     def test_zoom_to_fit(self):
         # 10s duration (10000ms) + 1s padding = 11000ms
         # 1100px view width

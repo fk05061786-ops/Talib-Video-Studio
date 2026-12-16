@@ -397,9 +397,10 @@ class TestComposedPreview(unittest.TestCase):
         self.assertIn("drawtext=text='HELLO'", argv)
 
     def test_two_video_tracks_match_export_frame(self):
+        # Track 0 is the top UI row (V2): green must win over red here.
         clips = [
-            self.clip("base", "red", 0, 0),
-            self.clip("top", "green", 0, 1),
+            self.clip("base", "red", 0, 1),
+            self.clip("top", "green", 0, 0),
         ]
         state = TimelineState(clips=clips)
         command = build_composed_preview_command(
@@ -412,10 +413,11 @@ class TestComposedPreview(unittest.TestCase):
         self.assertGreater(preview[1], 80)
 
     def test_three_overlapping_clips_and_opacity(self):
+        # Track 0 on top; all three blend, none is fully covered away.
         clips = [
-            self.clip("a", "red", 0, 0),
+            self.clip("a", "red", 0, 2),
             self.clip("b", "green", 0, 1, opacity=0.5),
-            self.clip("c", "blue", 0, 2, opacity=0.5),
+            self.clip("c", "blue", 0, 0, opacity=0.5),
         ]
         state = TimelineState(clips=clips)
         command = build_composed_preview_command(
@@ -437,17 +439,20 @@ class TestComposedPreview(unittest.TestCase):
         frame = self.decode_command(command, 1)[0]
         self.assertEqual(set(frame), {0})
 
-    def test_hidden_track_keeps_rendering_per_project_semantics(self):
+    def test_hidden_track_excluded_from_preview_rendering(self):
         clips = [
-            self.clip("base", "red", 0, 0),
-            self.clip("hidden", "green", 0, 1),
+            self.clip("base", "red", 0, 1),
+            self.clip("hidden", "green", 0, 0),
         ]
-        state = TimelineState(clips=clips, hidden_tracks=[1])
+        state = TimelineState(clips=clips, hidden_tracks=[0])
         command = build_composed_preview_command(
             state, 5, 10, "64x48", "full", frame_limit=1
         )
         frame = self.decode_command(command, 1)[0]
-        self.assertGreater(frame[1], 80)
+        # Only the visible red base clip renders; the hidden green track
+        # contributes nothing (previously this asserted the opposite).
+        self.assertGreater(frame[0], 80)
+        self.assertLess(max(frame[1::3]), 80)
 
     def test_transition_does_not_break_preview(self):
         clips = [
@@ -619,8 +624,8 @@ class TestComposedPreview(unittest.TestCase):
         self.assertGreater(preview[0], 200)
 
     def test_chroma_key_matches_export(self):
-        base = self.clip("base", "red", 0, 0)
-        top = self.clip("top", "green", 0, 1)
+        base = self.clip("base", "red", 0, 1)
+        top = self.clip("top", "green", 0, 0)
         top["chroma"] = {
             "enabled": True,
             "color": "green",
@@ -650,12 +655,18 @@ class TestComposedPreview(unittest.TestCase):
         preview = self.preview_frame(state, 10, defaults)
         exported = self.export_frame([clip], 10, {0: "video"}, defaults=defaults)
         self.assert_frames_match(preview, exported, "text-timing")
-        center = (24 * 64 + 32) * 3
-        self.assertGreater(min(preview[center : center + 3]), 150)
+        # Sample a small patch around the centre: the exact centre pixel can
+        # be an anti-aliased edge (grey) depending on the resolved font.
+        greens = [
+            preview[(y * 64 + x) * 3 + 1]
+            for y in range(20, 29)
+            for x in range(26, 39)
+        ]
+        self.assertGreater(max(greens), 150)
 
     def test_opacity_and_position_match_export(self):
-        base = self.clip("base", "red", 0, 0)
-        top = self.clip("top", "green", 0, 1, opacity=0.5)
+        base = self.clip("base", "red", 0, 1)
+        top = self.clip("top", "green", 0, 0, opacity=0.5)
         top["pos_x"] = 8
         top["pos_y"] = 6
         state = TimelineState(clips=[base, top])
@@ -666,8 +677,8 @@ class TestComposedPreview(unittest.TestCase):
         self.assertGreater(preview[center + 1], 30)
 
     def test_overlay_transition_fade_matches_export(self):
-        first = self.clip("a", "red", 0, 0)
-        second = self.clip("b", "green", 600, 1)
+        first = self.clip("a", "red", 0, 1)
+        second = self.clip("b", "green", 600, 0)
         transitions = [
             {
                 "kind": "crossfade",

@@ -6,6 +6,7 @@ from src.core.text_styles import (
     TEXT_PRESETS,
     build_drawtext,
     escape_drawtext,
+    resolve_fontfile,
     style_from_dict,
     style_from_preset,
 )
@@ -63,6 +64,13 @@ class TestTextStyles(unittest.TestCase):
         self.assertIn("fontweight=bold", filter_text)
         self.assertIn("borderw=2", filter_text)
         self.assertIn("x=(w-text_w)/2", filter_text)
+
+    def test_drawtext_uses_explicit_fontfile_when_available(self):
+        if not resolve_fontfile("Sans"):
+            self.skipTest("no system font available to resolve")
+        filter_text = build_drawtext(style_from_preset("centered", "Hi"))
+        self.assertIn("fontfile=", filter_text)
+        self.assertIn("fontfile='", filter_text)
 
     def test_drawtext_position_and_enable(self):
         style = style_from_preset("centered", "Later", position="top", start_sec=1, end_sec=3)

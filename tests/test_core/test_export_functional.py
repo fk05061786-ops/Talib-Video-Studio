@@ -1,5 +1,6 @@
 """Tests for functional export: settings, command generation, errors, cancel."""
 
+import os
 import shutil
 import sys
 import tempfile
@@ -42,9 +43,29 @@ from src.utils.ffmpeg import (  # noqa: E402
 )
 
 
+POSIX_ONLY = unittest.skipIf(
+    os.name == "nt", "requires a POSIX /bin/sh fake executable"
+)
+
+
 def scripted_binary(path: Path, body: str) -> Path:
+    """Create a fake ffmpeg executable.
+
+    *body* is Python code (cross-platform). The script receives sys.argv.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    py = path.with_suffix(".py")
+    py.write_text(body, encoding="utf-8")
+    if os.name == "nt":
+        cmd = path.with_suffix(".cmd")
+        cmd.write_text(
+            f'@echo off\r\n"{sys.executable}" "{py}" %*\r\n', encoding="utf-8"
+        )
+        return cmd
+    path.write_text(
+        f"#!/bin/sh\nexec \"{sys.executable}\" \"{py}\" \"$@\"\n",
+        encoding="utf-8",
+    )
     path.chmod(0o755)
     return path
 
@@ -266,7 +287,8 @@ class TestExportExecution(unittest.TestCase):
 
     def test_ffmpeg_error_details_reported(self):
         binary = scripted_binary(
-            self.root / "ffmpeg", "echo 'Error: invalid filter' 1>&2\nexit 1"
+            self.root / "ffmpeg",
+            "import sys\nsys.stderr.write('Error: invalid filter\\n')\nsys.exit(1)\n",
         )
         exporter = FFmpegExporter(str(binary))
         ok, message = exporter.export_video(self.source, self.output)
@@ -276,9 +298,11 @@ class TestExportExecution(unittest.TestCase):
     def test_cancel_keeps_previous_output_and_leaves_no_part_file(self):
         binary = scripted_binary(
             self.root / "ffmpeg",
-            "echo 'Duration: 00:00:02.00' 1>&2\n"
-            "echo 'frame= 1 time=00:00:00.50' 1>&2\n"
-            "sleep 5",
+            "import sys, time\n"
+            "sys.stderr.write('Duration: 00:00:02.00\\n')\n"
+            "sys.stderr.write('frame= 1 time=00:00:00.50\\n')\n"
+            "sys.stderr.flush()\n"
+            "time.sleep(5)\n",
         )
         exporter = FFmpegExporter(str(binary))
         self.output.write_bytes(b"previous render")
@@ -302,7 +326,8 @@ class TestExportExecution(unittest.TestCase):
 
     def test_failed_export_leaves_previous_output_untouched(self):
         binary = scripted_binary(
-            self.root / "ffmpeg", "echo 'Error: invalid filter' 1>&2\nexit 1"
+            self.root / "ffmpeg",
+            "import sys\nsys.stderr.write('Error: invalid filter\\n')\nsys.exit(1)\n",
         )
         exporter = FFmpegExporter(str(binary))
         self.output.write_bytes(b"previous render")
@@ -315,8 +340,9 @@ class TestExportExecution(unittest.TestCase):
     def test_proxy_generation_with_configured_binary(self):
         binary = scripted_binary(
             self.root / "ffmpeg",
-            "last=''\nfor arg in \"$@\"; do last=\"$arg\"; done\n"
-            "echo proxy > \"$last\"",
+            "import sys\n"
+            "last = sys.argv[-1] if sys.argv else ''\n"
+            "open(last, 'w', encoding='utf-8').write('proxy')\n",
         )
         command = build_proxy_command(
             self.source, self.root / "proxy.mp4", "960x540", str(binary)

@@ -9,3 +9,19 @@ dist/
 *.egg-info/
 .env
 *.local
+.venv/
+test-output*.txt
+gui-smoke*.txt
+exe-smoke*.txt
+talib_video_studio_error.log
+build-exe.log
+docs/zip_artifacts/
+*.log
+assets/thumbnails/
+# Optional bundled FFmpeg binaries: copy ffmpeg.exe/ffprobe.exe into bin/
+# before building to ship them in the EXE; never commit the binaries.
+bin/*.exe
+bin/ffmpeg
+bin/ffprobe
+# Inno Setup output: large Setup.exe built from dist\TalibVideoStudio\, never commit it
+dist/installer/

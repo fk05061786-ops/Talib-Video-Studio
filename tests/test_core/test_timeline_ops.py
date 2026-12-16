@@ -133,6 +133,21 @@ class TestProfessionalEditHelpers(unittest.TestCase):
         self.assertEqual(trim_clip(clip, "start", -500, 10)["start"], 0)
         self.assertEqual(trim_clip(clip, "end", -500, 10)["duration"], 100)
 
+    def test_trim_never_extends_past_source_length(self):
+        clip = self.clip("a", 0, 1000, effects={"source_duration_ms": 1000})
+        extended = trim_clip(clip, "end", 500, 10)
+        self.assertEqual(extended["duration"], 1000)
+        self.assertEqual(extended["out_point_ms"], 1000)
+        shifted = self.clip("b", 2000, 1000, effects={"source_duration_ms": 1000})
+        clamped = trim_clip(shifted, "start", -500, 10)
+        self.assertEqual(clamped["start"], 2000)
+        self.assertEqual(clamped["duration"], 1000)
+        self.assertEqual(clamped["in_point_ms"], 0)
+        fast = self.clip(
+            "c", 0, 1000, speed=2.0, effects={"source_duration_ms": 2000}
+        )
+        self.assertEqual(trim_clip(fast, "end", 500, 10)["duration"], 1000)
+
     def test_roll_moves_shared_boundary(self):
         first = self.clip("a", 0, 1000)
         second = self.clip("b", 1000, 1000)

@@ -20,9 +20,22 @@ from src.core.timeline_ops import (
     frame_from_ms,
     ms_from_frame,
 )
+from src.core.subtitles import normalize_cues
 from src.core.undo import TimelineState
 
-_SUPPORTED_TRANSITIONS = ("crossfade", "dissolve")
+_SUPPORTED_TRANSITIONS = (
+    "crossfade",
+    "dissolve",
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "wipeleft",
+    "wiperight",
+    "slideleft",
+    "slideright",
+    "smoothleft",
+    "circleopen",
+)
 
 
 def _number(value: Any, default: float) -> float:
@@ -44,6 +57,12 @@ def _text(value: Any, default: str = "") -> str:
 
 def _int(value: Any, default: int = 0) -> int:
     return int(_number(value, default))
+
+
+def _as_bool_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 def _json_safe(value: Any) -> Any:
@@ -85,6 +104,18 @@ class ClipMapping:
     volume: float
     opacity: float
     hidden: bool
+    pos_x: int = 0
+    pos_y: int = 0
+    scale: float = 1.0
+    rotation: float = 0.0
+    smooth_slowmo: bool = False
+    denoise_enabled: bool = False
+    denoise_strength: float = 50.0
+    eq_bass_db: float = 0.0
+    eq_mid_db: float = 0.0
+    eq_treble_db: float = 0.0
+    duck_under_dialogue: bool = False
+    duck_amount_db: float = -12.0
 
     @property
     def end_ms(self) -> int:
@@ -177,6 +208,7 @@ def normalize_preview_clips(
     mapped_types = dict(track_types or {})
     effective_defaults = dict(defaults or {})
     muted = _track_set(getattr(state, "muted_tracks", ()))
+    solo = _track_set(getattr(state, "solo_tracks", ()))
     hidden = _track_set(getattr(state, "hidden_tracks", ()))
     warnings: List[str] = []
     usable: List[Dict[str, Any]] = []
@@ -193,6 +225,18 @@ def normalize_preview_clips(
         track = _int(data.get("track_index", 0))
         if track in muted:
             warnings.append(f"Skipped clip '{clip_id}': track {track} is muted")
+            continue
+        if track in hidden:
+            warnings.append(f"Skipped clip '{clip_id}': track {track} is hidden")
+            continue
+        if (
+            solo
+            and track not in solo
+            and _text(mapped_types.get(track, "video"), "video") == "audio"
+        ):
+            warnings.append(
+                f"Skipped clip '{clip_id}': track {track} is not soloed"
+            )
             continue
 
         in_ms = max(0, _int(data.get("in_point_ms", 0)))
@@ -265,6 +309,38 @@ def normalize_preview_clips(
                 ),
                 "pos_x": _int(data.get("pos_x", 0)),
                 "pos_y": _int(data.get("pos_y", 0)),
+                "scale": round(
+                    min(
+                        4.0,
+                        max(
+                            0.1,
+                            _number(
+                                data.get(
+                                    "scale",
+                                    effective_defaults.get("scale", 1.0),
+                                ),
+                                1.0,
+                            ),
+                        ),
+                    ),
+                    6,
+                ),
+                "rotation": round(
+                    min(
+                        360.0,
+                        max(
+                            -360.0,
+                            _number(
+                                data.get(
+                                    "rotation",
+                                    effective_defaults.get("rotation", 0.0),
+                                ),
+                                0.0,
+                            ),
+                        ),
+                    ),
+                    6,
+                ),
                 "text_style": _json_safe(text_style),
                 "text_overlay": _text(data.get("text_overlay")),
                 "grade": _json_safe(
@@ -273,8 +349,104 @@ def normalize_preview_clips(
                 "chroma": _json_safe(
                     data.get("chroma", effective_defaults.get("chroma"))
                 ),
+                "lut_path": _text(
+                    data.get("lut_path", effective_defaults.get("lut_path"))
+                ),
                 "fade_in_ms": _int(data.get("fade_in_ms", 0)),
                 "fade_out_ms": _int(data.get("fade_out_ms", 0)),
+                "keyframes": _json_safe(
+                    data.get("keyframes", effective_defaults.get("keyframes"))
+                ),
+                "source_fps": _number(data.get("fps", rate), rate),
+                "smooth_slowmo": _as_bool_value(
+                    data.get(
+                        "smooth_slowmo",
+                        effective_defaults.get("smooth_slowmo", False),
+                    )
+                ),
+                "denoise_enabled": _as_bool_value(
+                    data.get(
+                        "denoise_enabled",
+                        effective_defaults.get("denoise_enabled", False),
+                    )
+                ),
+                "denoise_strength": max(
+                    0.0,
+                    min(
+                        100.0,
+                        _number(
+                            data.get(
+                                "denoise_strength",
+                                effective_defaults.get(
+                                    "denoise_strength", 50.0
+                                ),
+                            ),
+                            50.0,
+                        ),
+                    ),
+                ),
+                "eq_bass_db": max(
+                    -12.0,
+                    min(
+                        12.0,
+                        _number(
+                            data.get(
+                                "eq_bass_db",
+                                effective_defaults.get("eq_bass_db", 0.0),
+                            ),
+                            0.0,
+                        ),
+                    ),
+                ),
+                "eq_mid_db": max(
+                    -12.0,
+                    min(
+                        12.0,
+                        _number(
+                            data.get(
+                                "eq_mid_db",
+                                effective_defaults.get("eq_mid_db", 0.0),
+                            ),
+                            0.0,
+                        ),
+                    ),
+                ),
+                "eq_treble_db": max(
+                    -12.0,
+                    min(
+                        12.0,
+                        _number(
+                            data.get(
+                                "eq_treble_db",
+                                effective_defaults.get("eq_treble_db", 0.0),
+                            ),
+                            0.0,
+                        ),
+                    ),
+                ),
+                "duck_under_dialogue": _as_bool_value(
+                    data.get(
+                        "duck_under_dialogue",
+                        effective_defaults.get(
+                            "duck_under_dialogue", False
+                        ),
+                    )
+                ),
+                "duck_amount_db": max(
+                    -24.0,
+                    min(
+                        0.0,
+                        _number(
+                            data.get(
+                                "duck_amount_db",
+                                effective_defaults.get(
+                                    "duck_amount_db", -12.0
+                                ),
+                            ),
+                            -12.0,
+                        ),
+                    ),
+                ),
                 "hidden": track in hidden,
                 "fps": rate,
             }
@@ -339,6 +511,31 @@ def _clip_mapping(
         volume=clip["volume"],
         opacity=clip["opacity"],
         hidden=clip["hidden"],
+        pos_x=int(clip.get("pos_x", 0)),
+        pos_y=int(clip.get("pos_y", 0)),
+        scale=float(clip.get("scale", 1.0)),
+        rotation=float(clip.get("rotation", 0.0)),
+        smooth_slowmo=_as_bool_value(clip.get("smooth_slowmo", False)),
+        denoise_enabled=_as_bool_value(clip.get("denoise_enabled", False)),
+        denoise_strength=max(
+            0.0, min(100.0, _number(clip.get("denoise_strength", 50.0), 50.0))
+        ),
+        eq_bass_db=max(
+            -12.0, min(12.0, _number(clip.get("eq_bass_db", 0.0), 0.0))
+        ),
+        eq_mid_db=max(
+            -12.0, min(12.0, _number(clip.get("eq_mid_db", 0.0), 0.0))
+        ),
+        eq_treble_db=max(
+            -12.0, min(12.0, _number(clip.get("eq_treble_db", 0.0), 0.0))
+        ),
+        duck_under_dialogue=_as_bool_value(
+            clip.get("duck_under_dialogue", False)
+        ),
+        duck_amount_db=max(
+            -24.0,
+            min(0.0, _number(clip.get("duck_amount_db", -12.0), -12.0)),
+        ),
     )
 
 
@@ -464,9 +661,10 @@ def timeline_revision(
 ) -> str:
     """Return a stable hash of render-relevant timeline state.
 
-    Hidden-track state is deliberately excluded: in this project hidden tracks
-    only dim timeline items and never affect rendered frames. Effects, spatial
-    offsets and track-type classification do affect rendering and are included.
+    Hidden tracks are excluded from rendering (their clips are skipped by
+    :func:`normalize_preview_clips`), so hidden-track state is render-relevant
+    and included here. Effects, spatial offsets and track-type classification
+    also affect rendering and are included.
     """
     clips = [
         {
@@ -485,6 +683,54 @@ def timeline_revision(
             ),
             "track_index": _int(clip.get("track_index", 0)),
             "speed": round(_number(clip.get("speed", 1.0), 1.0), 6),
+            "smooth_slowmo": _as_bool_value(clip.get("smooth_slowmo", False)),
+            "denoise_enabled": _as_bool_value(
+                clip.get("denoise_enabled", False)
+            ),
+            "denoise_strength": round(
+                max(
+                    0.0,
+                    min(
+                        100.0,
+                        _number(clip.get("denoise_strength", 50.0), 50.0),
+                    ),
+                ),
+                6,
+            ),
+            "eq_bass_db": round(
+                max(
+                    -12.0,
+                    min(12.0, _number(clip.get("eq_bass_db", 0.0), 0.0)),
+                ),
+                6,
+            ),
+            "eq_mid_db": round(
+                max(
+                    -12.0,
+                    min(12.0, _number(clip.get("eq_mid_db", 0.0), 0.0)),
+                ),
+                6,
+            ),
+            "eq_treble_db": round(
+                max(
+                    -12.0,
+                    min(12.0, _number(clip.get("eq_treble_db", 0.0), 0.0)),
+                ),
+                6,
+            ),
+            "duck_under_dialogue": _as_bool_value(
+                clip.get("duck_under_dialogue", False)
+            ),
+            "duck_amount_db": round(
+                max(
+                    -24.0,
+                    min(
+                        0.0,
+                        _number(clip.get("duck_amount_db", -12.0), -12.0),
+                    ),
+                ),
+                6,
+            ),
             "volume": round(_number(clip.get("volume", 1.0), 1.0), 6),
             "opacity": round(_number(clip.get("opacity", 1.0), 1.0), 6),
             "text_style": _json_safe(clip.get("text_style")),
@@ -493,8 +739,11 @@ def timeline_revision(
             "chroma": _json_safe(clip.get("chroma")),
             "pos_x": _int(clip.get("pos_x", 0)),
             "pos_y": _int(clip.get("pos_y", 0)),
+            "scale": round(_number(clip.get("scale", 1.0), 1.0), 6),
+            "rotation": round(_number(clip.get("rotation", 0.0), 0.0), 6),
             "fade_in_ms": _int(clip.get("fade_in_ms", 0)),
             "fade_out_ms": _int(clip.get("fade_out_ms", 0)),
+            "keyframes": _json_safe(clip.get("keyframes")),
         }
         for clip in _state_clips(state)
     ]
@@ -519,11 +768,42 @@ def timeline_revision(
             transitions,
             key=lambda item: (item["from_id"], item["to_id"], item["track_index"]),
         ),
+        "subtitles": _json_safe(
+            normalize_cues(getattr(state, "subtitles", []) or [])
+        ),
         "muted_tracks": sorted(_track_set(getattr(state, "muted_tracks", ()))),
+        "hidden_tracks": sorted(_track_set(getattr(state, "hidden_tracks", ()))),
+        "solo_tracks": sorted(_track_set(getattr(state, "solo_tracks", ()))),
         "track_types": effective_types,
         "defaults": {
             "speed": round(
                 _number(effective_defaults.get("speed", 1.0), 1.0), 6
+            ),
+            "smooth_slowmo": _as_bool_value(
+                effective_defaults.get("smooth_slowmo", False)
+            ),
+            "denoise_enabled": _as_bool_value(
+                effective_defaults.get("denoise_enabled", False)
+            ),
+            "denoise_strength": round(
+                _number(effective_defaults.get("denoise_strength", 50.0), 50.0),
+                6,
+            ),
+            "eq_bass_db": round(
+                _number(effective_defaults.get("eq_bass_db", 0.0), 0.0), 6
+            ),
+            "eq_mid_db": round(
+                _number(effective_defaults.get("eq_mid_db", 0.0), 0.0), 6
+            ),
+            "eq_treble_db": round(
+                _number(effective_defaults.get("eq_treble_db", 0.0), 0.0), 6
+            ),
+            "duck_under_dialogue": _as_bool_value(
+                effective_defaults.get("duck_under_dialogue", False)
+            ),
+            "duck_amount_db": round(
+                _number(effective_defaults.get("duck_amount_db", -12.0), -12.0),
+                6,
             ),
             "volume": round(
                 _number(effective_defaults.get("volume", 1.0), 1.0), 6
@@ -531,6 +811,7 @@ def timeline_revision(
             "text_style": _json_safe(effective_defaults.get("text_style")),
             "grade": _json_safe(effective_defaults.get("grade")),
             "chroma": _json_safe(effective_defaults.get("chroma")),
+            "lut_path": _json_safe(effective_defaults.get("lut_path")),
         }
         if effective_defaults
         else None,

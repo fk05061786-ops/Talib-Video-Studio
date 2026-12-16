@@ -61,6 +61,9 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         return item
 
     def test_ruler_drag_scrubs_playhead(self):
+        # Bug 2: the playhead is clamped to [0, timeline_end], so the
+        # scrub range needs content past the drag target (6500 ms).
+        self._add_clip(0, 0, duration=12000)
         seen = []
         self.panel.playhead_moved.connect(seen.append)
         mid_ruler = self.ruler_height / 2.0
@@ -172,6 +175,19 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         self.assertTrue(trimmed, "clip_trimmed was not emitted")
         self.assertEqual(item.clip_data["duration"], 3000)
 
+    def test_undo_retires_old_items_before_deleting_them(self):
+        item = self._add_clip(1, 1000, duration=2000)
+        self.assertIn(item, self.panel._clips)
+        self.assertTrue(self.panel.undo())
+        # The old item leaves the scene at once, but its C++ object must
+        # stay alive until the next event-loop turn: deleting it inside
+        # key-event dispatch (Ctrl+Z undo) aborts natively on Windows.
+        self.assertNotIn(item, self.panel._clips)
+        self.assertNotIn(item, self.panel.scene.items())
+        self.assertIn(item, self.panel._retired_items)
+        self.panel._delete_retired_items()
+        self.assertEqual(self.panel._retired_items, [])
+
     def test_clip_top_stays_below_ruler_band(self):
         from src.ui.panels.timeline import LANE_TOP_OFFSET, VisualClipItem
 
@@ -179,6 +195,33 @@ class TestTimelineMouseInteraction(unittest.TestCase):
         self.assertIsInstance(item, VisualClipItem)
         self.assertGreaterEqual(item.scenePos().y(), LANE_TOP_OFFSET)
         self.assertGreater(item.scenePos().y(), self.ruler_height)
+
+    def test_xfade_on_adjacent_clips_creates_overlap(self) -> None:
+        """GUI edits reject overlaps, so Xfade must create the overlap itself."""
+        first = self._add_clip(1, 0, duration=8000)
+        self._add_clip(1, 8000, duration=8000)
+        self.panel.select_clips([first.clip_data["id"]])
+        self.app.processEvents()
+
+        # Go through the real button: clicked() must not leak its `checked`
+        # bool into add_transition_from_selection's max_duration_ms.
+        QTest.mouseClick(self.panel._xfade_btn, Qt.LeftButton)
+        self.app.processEvents()
+
+        transitions = self.panel.get_transitions()
+        self.assertEqual(len(transitions), 1)
+        self.assertEqual(transitions[0]["duration_ms"], 500)
+        starts = {c["id"]: c["start"] for c in self.panel.snapshot().clips}
+        self.assertEqual(starts[first.clip_data["id"]], 0)
+        second_start = [s for cid, s in starts.items() if cid != first.clip_data["id"]][0]
+        self.assertEqual(second_start, 7500)  # shifted left to overlap 500 ms
+
+        # One undo restores adjacency and removes the transition.
+        self.assertTrue(self.panel.undo())
+        self.app.processEvents()
+        self.assertEqual(self.panel.get_transitions(), [])
+        starts = {c["id"]: c["start"] for c in self.panel.snapshot().clips}
+        self.assertEqual(sorted(starts.values()), [0, 8000])
 
     def test_ruler_renders_without_crash(self):
         from PySide6.QtGui import QPainter

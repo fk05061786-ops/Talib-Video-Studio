@@ -45,7 +45,13 @@ from src.core.export_helpers import (
     merge_export_settings,
     sequence_render_geometry,
 )
-from src.core.ffmpeg_capabilities import usable_hardware_encoders
+from src.core.ffmpeg_capabilities import (
+    ENCODER_CHOICES,
+    H264_HW_ENCODERS,
+    hardware_status,
+    human_status_from_works,
+    usable_hardware_encoders,
+)
 from src.ui.panels.base_panel import BasePanel
 from src.core.sequence_renderer import SequenceRenderer
 from src.utils.ffmpeg import (
@@ -55,6 +61,14 @@ from src.utils.ffmpeg import (
     export_kwargs,
 )
 from src.utils.ffmpeg_manager import FFmpegManager
+
+
+def set_combo_item_enabled(combo: QComboBox, index: int, enabled: bool) -> None:
+    """Enable/disable one combo entry (QComboBox has no per-item API)."""
+    model = combo.model()
+    item = model.item(index) if hasattr(model, "item") else None
+    if item is not None:
+        item.setEnabled(enabled)
 from src.app.project import MediaClip
 from src.ui.colors import expand
 
@@ -88,14 +102,16 @@ class ExportPanel(BasePanel):
     export_progress = Signal(float)
     export_completed = Signal(bool, str)
     proxy_requested = Signal(str)
-    _encoders_found = Signal(list)
+    _encoders_found = Signal(dict)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self._exporter: Optional[FFmpegExporter] = None
         self._export_thread: Optional[ExportWorkerThread] = None
         self._current_settings: Dict[str, Any] = {}
+        self._lut_path: Optional[str] = None
         self._is_exporting = False
+        self._export_complete_box: Optional[QMessageBox] = None
         self._applying_settings = False
         self._ffmpeg_manager: Optional[FFmpegManager] = None
         self._sequence_provider: Optional[Any] = None
@@ -131,23 +147,48 @@ class ExportPanel(BasePanel):
 
     def _probe_encoders(self, binary: str) -> None:
         try:
-            usable = usable_hardware_encoders(binary)
+            works = hardware_status(binary)
         except Exception:  # pragma: no cover - defensive, ffmpeg may be absent
-            usable = {}
-        names = [name for name, works in sorted(usable.items()) if works]
-        self._encoders_found.emit(names)
+            works = {name: False for name in H264_HW_ENCODERS}
+        self._encoders_found.emit(works)
 
-    def _apply_encoders(self, names: List[str]) -> None:
+    def _apply_encoders(self, works: Any) -> None:
+        """Enable verified GPU entries and show the detected status.
+
+        Accepts the probe dict ``{codec: works}`` (current) or a legacy
+        list of working encoder names (older callers/tests). Auto and CPU
+        stay selectable no matter what the probe found.
+        """
         combo = self._encoder_combo
-        current = combo.currentText()
+        if isinstance(works, dict):
+            works_map = {str(k): bool(v) for k, v in works.items()}
+        else:  # legacy list of encoder names that work
+            works_map = {str(name): True for name in (works or [])}
+        current_data = combo.currentData()
         combo.blockSignals(True)
-        combo.clear()
-        combo.addItem("Auto (render preset)")
-        combo.addItems(names)
-        combo.setCurrentText(
-            current if combo.findText(current) >= 0 else "Auto (render preset)"
-        )
+        for index in range(combo.count()):
+            data = combo.itemData(index)
+            if data in H264_HW_ENCODERS:
+                set_combo_item_enabled(
+                    combo, index, bool(works_map.get(str(data)))
+                )
+        if current_data is not None:
+            restored = combo.findData(current_data)
+            if restored >= 0:
+                combo.setCurrentIndex(restored)
+        if hasattr(self, "_encoder_status_label"):
+            self._encoder_status_label.setText(
+                human_status_from_works(works_map)
+            )
         combo.blockSignals(False)
+
+    def _select_encoder_data(self, data: str) -> bool:
+        """Select the combo item whose data token matches; report success."""
+        index = self._encoder_combo.findData(data)
+        if index < 0:
+            return False
+        self._encoder_combo.setCurrentIndex(index)
+        return True
 
     def set_sequence_provider(self, provider: Any) -> None:
         """Provide the current timeline state for sequence rendering."""
@@ -201,14 +242,20 @@ class ExportPanel(BasePanel):
         res_layout.addWidget(self._resolution_combo, 1)
         settings_layout.addLayout(res_layout)
 
-        # Encoder (auto or a verified hardware encoder)
+        # Encoder (Auto = verified GPU when available, else libx264)
         encoder_layout = QHBoxLayout()
         self._encoder_combo = QComboBox()
-        self._encoder_combo.addItem("Auto (render preset)")
+        self._encoder_combo.setObjectName("encoder-combo")
+        for label, token in ENCODER_CHOICES:
+            self._encoder_combo.addItem(label, token)
         self._encoders_found.connect(self._apply_encoders)
-        encoder_layout.addWidget(QLabel("Encoder:"))
+        encoder_layout.addWidget(QLabel("Video Encoder:"))
         encoder_layout.addWidget(self._encoder_combo, 1)
         settings_layout.addLayout(encoder_layout)
+
+        self._encoder_status_label = QLabel("Detecting hardware encoders...")
+        self._encoder_status_label.setObjectName("encoder-status-label")
+        settings_layout.addWidget(self._encoder_status_label)
 
         # FPS
         fps_layout = QHBoxLayout()
@@ -280,6 +327,16 @@ class ExportPanel(BasePanel):
         duration_layout.addWidget(QLabel("To:"))
         duration_layout.addWidget(self._end_spin, 1)
         settings_layout.addLayout(duration_layout)
+
+        # Subtitle burn-in (F2): cues come from the Captions panel via
+        # the sequence provider; when no cues exist this has no effect.
+        self._subtitle_burn_in = QCheckBox("Burn subtitles into video")
+        self._subtitle_burn_in.setObjectName("subtitle-burn-in-check")
+        self._subtitle_burn_in.setChecked(True)
+        self._subtitle_burn_in.setToolTip(
+            "Burn Captions panel cues into the rendered video"
+        )
+        settings_layout.addWidget(self._subtitle_burn_in)
 
         # Color grading
         grade_frame = QFrame()
@@ -404,13 +461,17 @@ class ExportPanel(BasePanel):
             self._chroma_blend_slider,
             self._volume_slider,
             self._speed_slider,
+            self._proxy_scale_slider,
         ):
             slider.valueChanged.connect(self._emit_settings_changed)
         self._chroma_enabled.toggled.connect(self._emit_settings_changed)
+        self._proxy_enabled.toggled.connect(self._emit_settings_changed)
+        self._subtitle_burn_in.toggled.connect(self._emit_settings_changed)
         for combo in (
             self._chroma_color_combo,
             self._preset_combo,
             self._position_combo,
+            self._proxy_resolution_combo,
         ):
             combo.currentTextChanged.connect(self._emit_settings_changed)
         self._text_edit.textChanged.connect(self._emit_settings_changed)
@@ -460,28 +521,59 @@ class ExportPanel(BasePanel):
             self._speed_slider.setValue(_safe_spin_value(_num_or(settings["speed"], 1.0) * 5, 5))
         if "volume" in settings:
             self._volume_slider.setValue(_safe_spin_value(_num_or(settings["volume"], 1.0) * 100, 100))
-        grade = normalize_grade(settings.get("grade"))
-        for name, slider in (
-            ("brightness", self._brightness_slider),
-            ("contrast", self._contrast_slider),
-            ("saturation", self._saturation_slider),
-            ("vibrance", self._vibrance_slider),
-            ("warmth", self._warmth_slider),
-            ("tint", self._tint_slider),
-        ):
-            slider.setValue(int(round(getattr(grade, name) * 100)))
-        chroma = normalize_chroma(settings.get("chroma"))
-        self._chroma_enabled.setChecked(chroma.enabled)
-        index = self._chroma_color_combo.findText(chroma.color)
-        if index >= 0:
-            self._chroma_color_combo.setCurrentIndex(index)
-        self._chroma_similarity_slider.setValue(int(round(chroma.similarity * 100)))
-        self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
-        proxy = normalize_proxy(settings.get("proxy"))
-        self._proxy_enabled.setChecked(proxy.enabled)
-        self._proxy_scale_slider.setValue(int(round(proxy.scale * 100)))
-        if proxy.resolution in ("960x540", "1280x720", "640x360"):
-            self._proxy_resolution_combo.setCurrentText(proxy.resolution)
+        # Partial settings dicts (e.g. the import path applies only
+        # input_path/resolution/fps) must not wipe sections they do not
+        # mention back to defaults; guard grade/chroma/proxy the same
+        # way speed/volume above are guarded.
+        if "grade" in settings:
+            grade = normalize_grade(settings.get("grade"))
+            for name, slider in (
+                ("brightness", self._brightness_slider),
+                ("contrast", self._contrast_slider),
+                ("saturation", self._saturation_slider),
+                ("vibrance", self._vibrance_slider),
+                ("warmth", self._warmth_slider),
+                ("tint", self._tint_slider),
+            ):
+                slider.setValue(int(round(getattr(grade, name) * 100)))
+        if "chroma" in settings:
+            chroma = normalize_chroma(settings.get("chroma"))
+            self._chroma_enabled.setChecked(chroma.enabled)
+            index = self._chroma_color_combo.findText(chroma.color)
+            if index >= 0:
+                self._chroma_color_combo.setCurrentIndex(index)
+            self._chroma_similarity_slider.setValue(int(round(chroma.similarity * 100)))
+            self._chroma_blend_slider.setValue(int(round(chroma.blend * 100)))
+        if "lut_path" in settings:
+            self._lut_path = settings.get("lut_path") or None
+        if "subtitle_burn_in" in settings:
+            self._subtitle_burn_in.setChecked(bool(settings.get("subtitle_burn_in")))
+        # The encoder choice round-trips as settings["codec"] (see
+        # current_settings). Guarded like lut_path above: partial dicts
+        # (e.g. the import path) that omit it must not reset the combo.
+        # Project load normalizes a missing codec to None first, so a
+        # saved Auto still resets a previously used encoder.
+        if "codec" in settings:
+            codec = str(settings.get("codec") or "").strip()
+            if not codec or codec == "Auto (render preset)":
+                codec = "auto"
+            if self._select_encoder_data(codec):
+                pass
+            elif self._select_encoder_data(codec.lower()):
+                pass
+            elif self._encoder_combo.findData(codec) >= 0:
+                self._encoder_combo.setCurrentText(codec)
+            else:
+                # Legacy/unknown codec (e.g. hevc_nvenc from an old
+                # project): keep it reachable as a temporary entry.
+                self._encoder_combo.addItem(codec, codec)
+                self._encoder_combo.setCurrentText(codec)
+        if "proxy" in settings:
+            proxy = normalize_proxy(settings.get("proxy"))
+            self._proxy_enabled.setChecked(proxy.enabled)
+            self._proxy_scale_slider.setValue(int(round(proxy.scale * 100)))
+            if proxy.resolution in ("960x540", "1280x720", "640x360"):
+                self._proxy_resolution_combo.setCurrentText(proxy.resolution)
         self._current_settings.update(settings)
 
     def current_settings(self) -> Dict[str, Any]:
@@ -493,15 +585,21 @@ class ExportPanel(BasePanel):
         settings["volume"] = self._volume_slider.value() / 100.0
         settings["text_style"] = self._build_text_style()
         settings["grade"] = self.grade_settings()
+        settings["lut_path"] = self._lut_path
         settings["chroma"] = self.chroma_settings()
         settings["proxy"] = self.proxy_settings()
+        settings["subtitle_burn_in"] = self._subtitle_burn_in.isChecked()
         settings["preset"] = (
             self._render_preset_labels.get(self._render_preset_combo.currentText())
             or "custom"
         )
-        encoder = self._encoder_combo.currentText()
-        if encoder and encoder != "Auto (render preset)":
-            settings["codec"] = encoder
+        encoder = self._encoder_combo.currentData()
+        if encoder:
+            settings["codec"] = str(encoder)
+        else:
+            # _current_settings may still hold a codec restored earlier;
+            # an entry without a data token must not leak it onwards.
+            settings.pop("codec", None)
         return settings
 
     def _apply_render_preset(self, label: str) -> None:
@@ -678,6 +776,25 @@ class ExportPanel(BasePanel):
                     settings["input_path"] = str(
                         self._proxy_manager.resolve(settings["input_path"])
                     )
+            range_in_ms = settings.get("range_in_ms")
+            if range_in_ms is None and sequence is not None:
+                range_in_ms = sequence.get("range_in_ms")
+            range_out_ms = settings.get("range_out_ms")
+            if range_out_ms is None and sequence is not None:
+                range_out_ms = sequence.get("range_out_ms")
+            try:
+                range_in_ms = int(range_in_ms) if range_in_ms is not None else None
+                range_out_ms = (
+                    int(range_out_ms) if range_out_ms is not None else None
+                )
+            except (TypeError, ValueError):
+                range_in_ms = range_out_ms = None
+            if (
+                range_in_ms is None
+                or range_out_ms is None
+                or range_out_ms <= range_in_ms
+            ):
+                range_in_ms = range_out_ms = None
             if has_timeline:
                 ffprobe_bin = (
                     self._ffmpeg_manager.resolve("ffprobe")
@@ -686,6 +803,12 @@ class ExportPanel(BasePanel):
                 ) or "ffprobe"
                 renderer = SequenceRenderer(ffmpeg_bin, ffprobe_bin)
                 resolution, fps = sequence_render_geometry(settings, sequence)
+                export_options = export_kwargs(settings)
+                if (
+                    sequence.get("subtitles")
+                    and settings.get("subtitle_burn_in", True)
+                ):
+                    export_options["subtitle_cues"] = sequence["subtitles"]
                 self._export_thread = SequenceRenderWorker(
                     renderer,
                     sequence["clips"],
@@ -694,14 +817,21 @@ class ExportPanel(BasePanel):
                     resolution=resolution,
                     transitions=sequence.get("transitions"),
                     muted_tracks=sequence.get("muted_tracks"),
+                    hidden_tracks=sequence.get("hidden_tracks"),
+                    solo_tracks=sequence.get("solo_tracks"),
                     track_types=sequence.get("track_types"),
                     defaults=export_kwargs(settings),
-                    options=export_kwargs(settings),
+                    options=export_options,
+                    range_in_ms=range_in_ms,
+                    range_out_ms=range_out_ms,
                 )
                 self._progress_label.setText(
                     f"Export Status: rendering sequence ({resolution} @ {fps}fps)"
                 )
             else:
+                if range_in_ms is not None and "start_sec" not in settings:
+                    settings["start_sec"] = range_in_ms / 1000.0
+                    settings["duration_sec"] = (range_out_ms - range_in_ms) / 1000.0
                 exporter = FFmpegExporter(ffmpeg_bin, config=config)
                 self._export_thread = ExportWorkerThread(
                     exporter,
@@ -730,14 +860,20 @@ class ExportPanel(BasePanel):
             self._export_thread.cancel()
 
     def shutdown(self) -> None:
-        """Cancel a running export and wait for the worker to stop."""
+        """Cancel a running export and wait for the worker to stop.
+
+        Every wait is bounded (at most 3 s) so closing the window never
+        hangs on a stuck worker: the FFmpeg runner kills its child with
+        bounded waits, so a cancelled worker normally notices at once;
+        ``terminate()`` is only a last resort before giving up.
+        """
         thread = self._export_thread
         if thread is None:
             return
         thread.cancel()
-        # The runner stops FFmpeg within five seconds; waiting longer keeps
-        # the process from being orphaned by a forced thread kill.
-        thread.wait(10000)
+        if not thread.wait(3000):
+            thread.terminate()
+            thread.wait(1000)
 
     def _clear_export_thread(self) -> None:
         """Drop the worker reference once the thread has really finished."""
@@ -749,26 +885,45 @@ class ExportPanel(BasePanel):
     def _open_output_folder(self) -> None:
         """Reveal the rendered file in the system file browser."""
         output = str(self._current_settings.get("output_path") or "")
-        folder = Path(output).parent if output else Path.cwd()
+        folder = Path(output).parent if output else Path.home()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
-    def _on_export_finished(self, success: bool, message: str) -> None:
+    def _on_export_finished(
+        self, success: bool, message: str, cancelled: bool = False
+    ) -> None:
         self._is_exporting = False
         EXPORT_GUARD.release()
         self._export_btn.setEnabled(True)
         self._cancel_btn.setEnabled(False)
         self._progress_bar.setValue(100 if success else self._progress_bar.value())
-        self._progress_label.setText(
-            "Export Status: complete" if success else "Export Status: failed"
-        )
+        if success:
+            status_text = "Export Status: complete"
+        elif cancelled:
+            # A user-requested cancel is not a failure: say so plainly
+            # and do not raise the failure dialog.
+            status_text = "Export Status: cancelled"
+        else:
+            status_text = "Export Status: failed"
+        self._progress_label.setText(status_text)
         self.export_completed.emit(success, message)
         if success:
             self._open_folder_btn.setVisible(True)
-            QMessageBox.information(
-                self,
-                "Export Complete",
-                f"{message}\n\nOutput: {self._output_label.text()}",
+            # Non-modal on purpose: a modal info box swallows main-window
+            # close requests, leaving the app apparently unresponsive to
+            # quit until OK is clicked. A modeless complete notice keeps
+            # quit working; the failure dialog below stays modal.
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Information)
+            box.setWindowTitle("Export Complete")
+            box.setText(f"{message}\n\nOutput: {self._output_label.text()}")
+            box.setModal(False)
+            box.finished.connect(
+                lambda *_args: setattr(self, "_export_complete_box", None)
             )
+            self._export_complete_box = box
+            box.show()
+        elif cancelled:
+            self._error_details.setVisible(False)
         else:
             self._error_details.setPlainText(message)
             self._error_details.setVisible(True)

@@ -170,6 +170,15 @@ def mean_volume(path: Path, seconds: float, length: float = 0.3) -> float:
     return float(match.group(1))
 
 
+def audio_duration_of(path: Path) -> float:
+    text = run(
+        FFPROBE, "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+    )
+    return float(text)
+
+
 def assert_color(actual, expected, tolerance=25):
     for channel, value in zip(actual, expected):
         assert abs(channel - value) <= tolerance, (actual, expected)
@@ -253,10 +262,53 @@ class TestSequenceRendering(unittest.TestCase):
         self.assertLess(quiet, loud - 20)
         self.assertGreater(loud, -40)
 
+    def test_audio_after_leading_gap_is_not_silent(self):
+        # Regression (REAL_TEST_REPORT bug 1): on FFmpeg 9.1 the old
+        # graph (per-clip adelay -> amix) truncated audio at the first
+        # clip's start delay (0.51 s of silence), so any timeline whose
+        # first audio starts after 0 ms exported silent audio. Three
+        # trimmed tone clips with gaps must all sound, the gaps must
+        # stay quiet, and audio duration must match the video/total.
+        tone_a = make_clip(self.root / "gap_tone_a.mp4", "white", 3.0, "tone", 440)
+        tone_b = make_clip(self.root / "gap_tone_b.mp4", "white", 3.0, "tone", 880)
+        tone_c = make_clip(self.root / "gap_tone_c.mp4", "white", 3.0, "tone", 1320)
+        # Paired V+A shape (the real edit): each file sits on a video
+        # track and an audio track, so only the audio-track lanes feed
+        # the mix. This is the shape that truncated to 0.5 s on 9.1.
+        clips = []
+        for suffix, path, start in (
+            ("a", tone_a, 500), ("b", tone_b, 3000), ("c", tone_c, 6000)
+        ):
+            clips.append(
+                clip(f"v{suffix}", path, start, 2000, track=1,
+                     in_ms=500, out_ms=2500)
+            )
+            clips.append(
+                clip(f"a{suffix}", path, start, 2000, track=2,
+                     in_ms=500, out_ms=2500)
+            )
+        output, _ = self.render(
+            "audio_gaps", clips, track_types={1: "video", 2: "audio"}
+        )
+        self.assertAlmostEqual(audio_duration_of(output), 8.0, delta=0.25)
+        self.assertAlmostEqual(duration_of(output), 8.0, delta=0.25)
+        gap0 = mean_volume(output, 0.05, length=0.3)
+        tone1 = mean_volume(output, 1.0, length=0.5)
+        gap1 = mean_volume(output, 2.65, length=0.25)
+        tone2 = mean_volume(output, 3.5, length=0.5)
+        gap2 = mean_volume(output, 5.2, length=0.5)
+        tone3 = mean_volume(output, 6.5, length=0.5)
+        for tone in (tone1, tone2, tone3):
+            self.assertGreater(tone, -40)
+        for gap in (gap0, gap1, gap2):
+            self.assertLess(gap, min(tone1, tone2, tone3) - 20)
+
     def test_multiple_video_tracks_overlay(self):
+        # UI stacking: track 0 is the top video row (V2), so it must
+        # composite ON TOP of track 1 (V1) regardless of clip order.
         clips = [
-            clip("bottom", self.red, 0, 1000, track=0),
-            clip("top", self.green, 0, 1000, track=1),
+            clip("bottom", self.red, 0, 1000, track=1),
+            clip("top", self.green, 0, 1000, track=0),
         ]
         output, _ = self.render("tracks", clips)
         assert_color(frame_color(output, 0.5), (0, 128, 0))
@@ -390,6 +442,76 @@ class TestSequenceRendering(unittest.TestCase):
         )
         self.assertIn("drawtext=text='HELLO'", " ".join(command))
         self.assertAlmostEqual(duration, 1.0, delta=0.01)
+
+    def test_paired_video_audio_clips_do_not_double_audio(self):
+        # Paired import (same file on V1 + A1): only the audio-track clip
+        # contributes audio; the video clip's embedded audio is excluded
+        # so the mix is not doubled.
+        clips = [
+            clip("v", self.tone, 0, 1000, track=1),
+            clip("a", self.tone, 0, 1000, track=2),
+        ]
+        command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "paired.mp4", fps=10, resolution="160x120",
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(command)
+        self.assertIn("[1:a]", joined)
+        self.assertNotIn("[0:a]", joined)
+
+    def test_muted_audio_track_silences_paired_export(self):
+        # Muting A1 must silence the export even though V1's file has
+        # embedded audio (regression: muted.mp4 exported loud).
+        clips = [
+            clip("v", self.tone, 0, 1000, track=1),
+            clip("a", self.tone, 0, 1000, track=2),
+        ]
+        command, _duration, warnings = self.renderer.prepare(
+            clips, self.root / "paired_muted.mp4", fps=10,
+            resolution="160x120", muted_tracks=(2,),
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(command)
+        self.assertNotIn("[0:a]", joined)
+        self.assertIn("anullsrc", joined)
+        self.assertTrue(any("muted" in warning for warning in warnings))
+
+    def test_video_only_timeline_keeps_embedded_audio(self):
+        clips = [clip("v", self.tone, 0, 1000, track=1)]
+        command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "video_only.mp4", fps=10,
+            resolution="160x120", track_types={1: "video"},
+        )
+        self.assertIn("[0:a]", " ".join(command))
+
+    def test_separate_music_track_keeps_video_audio(self):
+        # Music is a DIFFERENT file on A1 (not a paired import): the video
+        # clip's own sound must stay in the mix, and muting the music
+        # track must silence only the music.
+        music = make_clip(
+            self.root / "music880.mp4", audio="tone", frequency=880
+        )
+        clips = [
+            clip("v", self.tone, 0, 1000, track=1),
+            clip("m", music, 0, 1000, track=2),
+        ]
+        command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "sep_music.mp4", fps=10, resolution="160x120",
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(command)
+        self.assertIn("[0:a]", joined)
+        self.assertIn("[1:a]", joined)
+
+        muted_command, _duration, _warnings = self.renderer.prepare(
+            clips, self.root / "sep_music_muted.mp4", fps=10,
+            resolution="160x120", muted_tracks=(2,),
+            track_types={1: "video", 2: "audio"},
+        )
+        joined = " ".join(muted_command)
+        self.assertIn("[0:a]", joined)
+        self.assertNotIn("[1:a]", joined)
+        self.assertNotIn("anullsrc", joined)
 
 
 class TestClipNormalization(unittest.TestCase):

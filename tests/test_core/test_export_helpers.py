@@ -96,6 +96,30 @@ class TestExportSettingsMerge(unittest.TestCase):
         )
         self.assertEqual(geometry, ("2560x1440", 24))
 
+    def test_panel_fps_wins_over_sequence_fps(self):
+        # Real-test repro: panel FPS 30 with 100 fps source clips must
+        # render 30 fps, not inherit the sequence's detected 100 fps.
+        _, fps = sequence_render_geometry(
+            {"preset": "custom", "fps": 30},
+            {"resolution": "1920x1080", "fps": 100},
+        )
+        self.assertEqual(fps, 30)
+
+    def test_panel_fps_wins_over_preset_fps(self):
+        # Editing the panel FPS after choosing a preset is an explicit
+        # user choice and must not be overridden by the preset.
+        _, fps = sequence_render_geometry(
+            {"preset": "shorts_9_16", "fps": 24},
+            {"resolution": "1920x1080", "fps": 100},
+        )
+        self.assertEqual(fps, 24)
+
+    def test_panel_fractional_fps_preserved(self):
+        _, fps = sequence_render_geometry(
+            {"fps": 29.97}, {"resolution": "1920x1080", "fps": 24}
+        )
+        self.assertAlmostEqual(fps, 29.97)
+
 
 if __name__ == "__main__":
     unittest.main()

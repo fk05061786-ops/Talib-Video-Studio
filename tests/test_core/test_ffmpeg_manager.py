@@ -12,6 +12,10 @@ from src.utils.ffmpeg_manager import (
     probe_binary,
 )
 
+POSIX_ONLY = unittest.skipIf(
+    os.name == "nt", "requires a POSIX /bin/sh fake executable"
+)
+
 
 def fake_binary(path: Path, version: str, ok: bool = True) -> Path:
     """Create a tiny executable that behaves like ``ffmpeg -version``."""
@@ -25,6 +29,7 @@ def fake_binary(path: Path, version: str, ok: bool = True) -> Path:
 
 
 class TestProbeBinary(unittest.TestCase):
+    @POSIX_ONLY
     def test_probe_success(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = fake_binary(Path(directory) / "ffmpeg", "ffmpeg version 7.2.1-test")
@@ -38,6 +43,7 @@ class TestProbeBinary(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("not found", result.error)
 
+    @POSIX_ONLY
     def test_probe_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = fake_binary(
@@ -71,6 +77,7 @@ class TestFFmpegManager(unittest.TestCase):
             **kwargs,
         )
 
+    @POSIX_ONLY
     def test_detect_from_path(self):
         status = self.manager().detect()
         self.assertTrue(status.ok, status.summary())
@@ -94,6 +101,7 @@ class TestFFmpegManager(unittest.TestCase):
         self.assertFalse(status.ok)
         self.assertEqual(manager.configured_paths(), before)
 
+    @POSIX_ONLY
     def test_configure_persists_and_reloads(self):
         manager = self.manager()
         status = manager.configure(self.ffmpeg, self.ffprobe)
@@ -112,6 +120,7 @@ class TestFFmpegManager(unittest.TestCase):
         )
         self.assertEqual(explicit.resolve("ffmpeg"), str(self.ffmpeg))
 
+    @POSIX_ONLY
     def test_bundled_binaries(self):
         bundled = self.root / "bundle" / "bin"
         bundled.mkdir(parents=True)
@@ -122,15 +131,29 @@ class TestFFmpegManager(unittest.TestCase):
         self.assertTrue(status.ok, status.summary())
         self.assertEqual(status.ffmpeg.version, "8.0.0")
 
+    @POSIX_ONLY
     def test_status_text_mentions_versions(self):
         text = self.manager().status_text()
         self.assertIn("ffmpeg 6.1.1", text)
         self.assertIn("ffprobe 6.1.1", text)
 
-    def test_default_config_path_is_home_based(self):
+    def test_default_config_path_is_user_data_based(self):
+        # Must live under %LOCALAPPDATA%\TalibVideoStudio (not the install
+        # dir / CWD, not the legacy ~/.talib-video-studio) so it stays
+        # writable when running from C:\Program Files.
+        import os
+
+        from src.utils.packaging import user_data_dir
+
         path = default_config_path()
-        self.assertIn(".talib-video-studio", str(path))
-        self.assertNotIn("C:", str(path))
+        self.assertEqual(path, user_data_dir() / "ffmpeg.json")
+        self.assertEqual(path.parent.name, "TalibVideoStudio")
+        self.assertEqual(path.name, "ffmpeg.json")
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata:
+            self.assertEqual(
+                path.parent.parent, Path(local_appdata)
+            )
 
 
 if __name__ == "__main__":

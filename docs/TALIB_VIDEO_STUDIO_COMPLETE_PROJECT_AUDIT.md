@@ -2,6 +2,9 @@
 
 **Audit date:** 2026-11-27
 **Scope:** read-only inspection of the current working tree; no Phase 3C implementation performed.
+**Post-audit note (2026-12-05):** Windows install/runtime fixes and the updated
+test result (515 tests, 0 failures, 20 skipped) are documented in
+`docs/WINDOWS_FIXES.md`. Some statements below describe the pre-fix tree.
 **Environment:** Linux (Termux PRoot), aarch64, Python 3.12.3 and 3.14.10, no PySide6 installed, FFmpeg 6.1.1 available only via a temporary external wrapper path (`/tmp/opencode/ffbin`), no `/dev/dri` GPU device.
 **Working tree:** Phase 3A/3B work is present as uncommitted modifications/untracked files; last two commits are `538e484` (v1–v5 + Windows build setup) and `211803a` (Phase 2A–2F).
 

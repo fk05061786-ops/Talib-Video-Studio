@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.subtitles import normalize_cues
 from src.core.undo import TimelineState
 
 PROJECT_VERSION = 1
@@ -41,6 +42,10 @@ class ProjectDocument:
     export_settings: Dict[str, Any] = field(default_factory=dict)
     text_style: Optional[Dict[str, Any]] = None
     view: Dict[str, Any] = field(default_factory=dict)
+    # Project-panel state (bins + bin clips in saved order). Kept inside
+    # PROJECT_VERSION 1: older builds ignore the unknown top-level key and
+    # newer builds fall back to timeline reconstruction when it is absent.
+    media_bin: Dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     modified_at: str = ""
 
@@ -55,13 +60,21 @@ class ProjectDocument:
                 "clips": _jsonable(self.timeline.clips),
                 "transitions": _jsonable(self.timeline.transitions),
                 "muted_tracks": list(self.timeline.muted_tracks),
+                "solo_tracks": list(self.timeline.solo_tracks),
                 "locked_tracks": list(self.timeline.locked_tracks),
                 "hidden_tracks": list(self.timeline.hidden_tracks),
                 "markers": _jsonable(self.timeline.markers),
+                "subtitles": _jsonable(
+                    getattr(self.timeline, "subtitles", []) or []
+                ),
+                # -1 = target patched off; kept inside PROJECT_VERSION 1.
+                "video_target": -1 if self.timeline.video_target is None else int(self.timeline.video_target),
+                "audio_target": -1 if self.timeline.audio_target is None else int(self.timeline.audio_target),
             },
             "export_settings": _jsonable(self.export_settings),
             "text_style": _jsonable(self.text_style),
             "view": _jsonable(self.view),
+            "media_bin": _jsonable(self.media_bin),
         }
 
 
@@ -70,7 +83,9 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     if isinstance(value, Path):
-        return str(value)
+        # Store paths with forward slashes so a project saved on Windows is
+        # still readable on POSIX systems (and vice versa).
+        return value.as_posix()
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, dict):
@@ -90,6 +105,20 @@ def _require_list(value: Any, field_name: str) -> List[Any]:
     if not isinstance(value, list):
         raise ProjectError(f"'{field_name}' must be a list", field_name)
     return value
+
+
+def _parse_subtitles(raw: Any) -> List[Dict[str, Any]]:
+    """Tolerant subtitle parse: malformed entries are skipped, not fatal."""
+    if not isinstance(raw, list):
+        return []
+    return normalize_cues(raw)
+
+
+def _parse_target(timeline_data: Dict[str, Any], key: str):
+    """Read an optional patch-target index; missing key stays ``None``."""
+    if key not in timeline_data or timeline_data.get(key) is None:
+        return None
+    return _as_int(timeline_data.get(key), f"timeline.{key}", minimum=-1)
 
 
 def _as_int(value: Any, field_name: str, minimum: int = 0) -> int:
@@ -127,6 +156,41 @@ def _parse_markers(values: List[Any]) -> List[Dict[str, Any]]:
             }
         )
     return markers
+
+
+def _parse_media_bin(value: Any) -> Dict[str, Any]:
+    """Parse the optional Project-panel section tolerantly.
+
+    Missing section (pre-bin ``.tvs`` files) yields ``{}`` so the caller can
+    fall back to reconstructing bin clips from the timeline. Malformed
+    individual bin/clip entries are skipped rather than rejecting a file
+    whose timeline and export settings are perfectly usable.
+    """
+    if value is None:
+        return {}
+    root = _require_dict(value, "media_bin")
+    if "bins" not in root and "clips" not in root:
+        # Empty section (e.g. a document built before this field existed,
+        # serialized with the default {}): treat exactly like a missing
+        # section so the caller keeps the legacy timeline fallback. An
+        # explicit "clips": [] from a real save still counts as persisted.
+        return {}
+    bins: List[Dict[str, Any]] = []
+    for raw in _require_list(root.get("bins", []), "media_bin.bins"):
+        if not isinstance(raw, dict):
+            continue
+        bin_id = str(raw.get("id", ""))
+        if not bin_id:
+            continue
+        bins.append({"id": bin_id, "name": str(raw.get("name", ""))})
+    clips: List[Dict[str, Any]] = []
+    for raw in _require_list(root.get("clips", []), "media_bin.clips"):
+        if not isinstance(raw, dict):
+            continue
+        if not str(raw.get("id", "")) or not str(raw.get("path", "")):
+            continue
+        clips.append(_jsonable(dict(raw)))
+    return {"version": 1, "bins": bins, "clips": clips}
 
 
 def deserialize_project(data: Any) -> ProjectDocument:
@@ -184,6 +248,10 @@ def deserialize_project(data: Any) -> ProjectDocument:
             _as_int(value, "timeline.muted_tracks")
             for value in _require_list(timeline_data.get("muted_tracks", []), "timeline.muted_tracks")
         ],
+        solo_tracks=[
+            _as_int(value, "timeline.solo_tracks")
+            for value in _require_list(timeline_data.get("solo_tracks", []), "timeline.solo_tracks")
+        ],
         locked_tracks=[
             _as_int(value, "timeline.locked_tracks")
             for value in _require_list(timeline_data.get("locked_tracks", []), "timeline.locked_tracks")
@@ -195,6 +263,9 @@ def deserialize_project(data: Any) -> ProjectDocument:
         markers=_parse_markers(
             _require_list(timeline_data.get("markers", []), "timeline.markers")
         ),
+        subtitles=_parse_subtitles(timeline_data.get("subtitles", [])),
+        video_target=_parse_target(timeline_data, "video_target"),
+        audio_target=_parse_target(timeline_data, "audio_target"),
     )
 
     export_settings = dict(
@@ -212,6 +283,7 @@ def deserialize_project(data: Any) -> ProjectDocument:
         export_settings=export_settings,
         text_style=text_style,
         view=view,
+        media_bin=_parse_media_bin(root.get("media_bin")),
         created_at=str(root.get("created_at", "")),
         modified_at=str(root.get("modified_at", "")),
     )
