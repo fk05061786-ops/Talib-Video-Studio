@@ -171,7 +171,12 @@ class VideoPlayerWidget(QWidget):
         top_controls.addWidget(self.fullscreen_btn)
         for button in (self.play_btn, self.pause_btn, self.stop_btn):
             button.setToolTip(button.text())
-        main_layout.addLayout(top_controls)
+        # Premium Phase 3: elevated transport-bar chrome (additive
+        # container only; widget order/texts/names unchanged).
+        top_bar = QFrame()
+        top_bar.setObjectName("monitor-transport-bar")
+        top_bar.setLayout(top_controls)
+        main_layout.addWidget(top_bar)
 
         # Middle: video canvas centered in the viewport, scrubber
         # full-width directly underneath it (Premiere style).

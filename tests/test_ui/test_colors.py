@@ -205,6 +205,48 @@ class TestColorExpansion(unittest.TestCase):
         self.assertTrue(dialog.status_label.property("dangerText"))
         self.assertEqual(dialog.path_label.styleSheet(), "")
 
+    def test_premium_phase3_monitor_unification(self):
+        # Premium Phase 3: chrome-only monitor unification — additive
+        # transport-bar containers in both monitors, shared scrubber
+        # states, timeline control-bar/tool-palette states in QSS.
+        # No existing objectName is renamed/removed (saved workspaces
+        # rely on them); no class/signal merge.
+        player = (ROOT / "src/ui/player.py").read_text(encoding="utf-8")
+        self.assertIn('setObjectName("monitor-transport-bar")', player)
+        self.assertIn("top_bar.setLayout(top_controls)", player)
+        self.assertIn("main_layout.addWidget(top_bar)", player)
+        # Existing Program Monitor names/texts untouched.
+        for name in ("play_btn", "pause_btn", "video_widget",
+                     "timeline_slider", "preview_mode"):
+            self.assertIn(f'setObjectName("{name}")', player, name)
+
+        monitor = (ROOT / "src/ui/panels/monitor.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('setProperty("transportBar", True)', monitor)
+        # Controls frame keeps its panel-container identity.
+        self.assertIn('controls_frame.setObjectName("panel-container")',
+                      monitor)
+        for name in ("monitor-display-frame", "monitor-scrubber",
+                     "goto_start_btn", "goto_end_btn"):
+            self.assertIn(f'setObjectName("{name}")', monitor, name)
+
+        qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
+        self.assertIn("QFrame#monitor-transport-bar", qss)
+        self.assertIn('QFrame[transportBar="true"]', qss)
+        self.assertIn(
+            "QSlider#monitor-scrubber::handle:hover, "
+            "QSlider#timeline_slider::handle:hover", qss)
+        self.assertIn(
+            "QSlider#monitor-scrubber::handle:pressed, "
+            "QSlider#timeline_slider::handle:pressed", qss)
+        self.assertIn(
+            "QFrame#timeline-control-bar { "
+            "border-bottom: 1px solid var(--border-mid); }", qss)
+        self.assertIn("QPushButton#tool-select:pressed", qss)
+        self.assertIn("QPushButton#tool-select:focus", qss)
+        self.assertNotIn("var(--", expand(qss))
+
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:
             source = (ROOT / rel).read_text(encoding="utf-8")

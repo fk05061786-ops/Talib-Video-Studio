@@ -278,6 +278,9 @@ class MonitorPanel(BasePanel):
         # Controls area
         controls_frame = QFrame()
         controls_frame.setObjectName("panel-container")
+        # Premium Phase 3: mark as the unified monitor transport bar
+        # (additive property; existing panel-container styling kept).
+        controls_frame.setProperty("transportBar", True)
         controls_layout = QVBoxLayout(controls_frame)
         controls_layout.setContentsMargins(8, 8, 8, 8)
 

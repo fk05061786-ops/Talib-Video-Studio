@@ -483,3 +483,67 @@ assets, no light theme/animations (still deferred).
   `src/ui/icons.py`); `HEAD` still `1157d09…`.
 
 Stopping here for approval — no commit/push, no Phase 3 started.
+
+---
+
+# Phase 3 Summary — Premium UI (branch `premium-ui`, uncommitted)
+
+**Status:** Implemented on `premium-ui` from Phase 2 commit `e149be9…`.
+**Not committed, not pushed** — awaiting review/approval. `main`
+(`9bf769d…`) and tag `m9-rc1-safe` (`e967bc1…`) untouched;
+`origin/windows-work` not merged. (Phases 1–2 above are committed/pushed
+as `1157d09`/`e149be9`; this section describes *uncommitted* Phase 3.)
+
+Scope was fixed at planning time: **chrome-only monitor unification +
+§2 remainder** — additive container names/properties and QSS rules.
+Explicitly excluded and not done: monitor class/signal merge, light
+theme, animations, custom frame, any renaming/removal of existing
+objectNames or texts.
+
+## What changed (4 files, +67/−1)
+
+1. **`src/ui/player.py`** (Program Monitor) — the existing top transport
+   row is wrapped in a new `QFrame#monitor-transport-bar` container
+   (additive only; same widgets, order, stretch, texts, objectNames).
+2. **`src/ui/panels/monitor.py`** (Source Monitor) — existing controls
+   frame keeps `panel-container` and gains the additive
+   `transportBar=True` property, marking it as the same unified
+   transport bar. Both monitors' classes/signals untouched.
+3. **`src/ui/theme.qss`** — appended Phase 3 block: shared elevated
+   transport-bar surface (`surface-2`, `border-mid`, radius 6) for
+   `QFrame#monitor-transport-bar` and `QFrame[transportBar="true"]`;
+   scrubber parity (`monitor-scrubber` + `timeline_slider` shared
+   `:hover`/`:pressed` handle states); timeline control-bar bottom
+   border strengthened to `border-mid`; tool-palette
+   (`#tool-select`/`#tool-razor`) `:pressed`/`:focus` states.
+   Status bar (§2.6) was checked against existing Phase 1 rules
+   (surface, padding, tokenized dirty/ffmpeg state colors) — already
+   compliant, deliberately unchanged.
+4. **`tests/test_ui/test_colors.py`** — new
+   `test_premium_phase3_monitor_unification`: container/property wiring
+   in both monitors, all pre-existing objectNames still present, QSS
+   rules present, expanded sheet free of `var(--`.
+
+## Verification
+
+- Targeted batch (`test_colors`, premiere phase1 theme/phase3/layout/
+  phase2-workspace, phase6 bugfixes, wiring, paint smoke):
+  **79 passed**.
+- Remaining broader batch (workspace UI, media-bin ×4, export ×2, f2
+  panels, polish gaps2, transitions W2, premiere phase4/gaps,
+  clip-properties dialog): **117 passed** (1 pre-existing QMouseEvent
+  DeprecationWarning in a test). Total Phase 3 runs: **196 passed**.
+- Manual offscreen smoke: expanded QSS has no leftover `var(--`;
+  `QFrame#monitor-transport-bar` found in Program Monitor with
+  `play_btn` inside it; exactly one `transportBar=True` frame in Source
+  Monitor; scrubber objectNames intact; player play/pause icon+text
+  swaps verified on Playing/Paused; workspace save/restore round-trips
+  exactly (`s0 == s2`) after applying the `color` preset.
+- `git status`: only the 4 Phase 3 files above; `HEAD` still `e149be9…`.
+
+**Remaining deferred (unchanged):** light theme (`THEME_PLAN.md` P4 —
+needs second palette + `expand()` parameterization + session wiring +
+`paint()` handling; proposed as its own phase), full monitor
+class merge, animations, custom window frame.
+
+Stopping here for approval — no commit/push, no Phase 4 started.

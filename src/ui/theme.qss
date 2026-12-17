@@ -296,3 +296,19 @@ QWidget#video_widget, QWidget#preview_frame {
     border: 1px solid var(--border-dark);
 }
 QLabel[dangerText="true"] { color: var(--danger); font-weight: bold; }
+
+/* Premium Phase 3: unified monitor transport chrome + timeline bar.
+   Additive selectors only (existing objectNames/rules kept). The
+   Source Monitor controls frame keeps panel-container and is marked
+   with transportBar="true"; the Program Monitor top row is wrapped
+   in QFrame#monitor-transport-bar (player.py). */
+QFrame#monitor-transport-bar, QFrame[transportBar="true"] {
+    background-color: var(--surface-2);
+    border: 1px solid var(--border-mid);
+    border-radius: 6px;
+}
+QSlider#monitor-scrubber::handle:hover, QSlider#timeline_slider::handle:hover { border-color: var(--accent-hover); }
+QSlider#monitor-scrubber::handle:pressed, QSlider#timeline_slider::handle:pressed { background-color: var(--accent-pressed); border-color: var(--accent-blue); }
+QFrame#timeline-control-bar { border-bottom: 1px solid var(--border-mid); }
+QPushButton#tool-select:pressed, QPushButton#tool-razor:pressed { background-color: var(--accent-pressed); }
+QPushButton#tool-select:focus, QPushButton#tool-razor:focus { border-color: var(--border-focus); }
