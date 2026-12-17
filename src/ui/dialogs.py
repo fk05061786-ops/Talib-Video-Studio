@@ -44,7 +44,6 @@ def _set_combo_item_enabled(combo: QComboBox, index: int, enabled: bool) -> None
     item = model.item(index) if hasattr(model, "item") else None
     if item is not None:
         item.setEnabled(enabled)
-from src.ui.colors import expand
 
 
 SUPPORTED_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm"})
@@ -518,7 +517,6 @@ class ClipPropertiesDialog(QDialog):
         self.setObjectName("clip_properties_dialog")
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        danger = expand("color: var(--danger); font-weight: bold;")
 
         def row(label):
             value = QLabel()
@@ -549,9 +547,11 @@ class ClipPropertiesDialog(QDialog):
             self.path_label.setText(
                 f"{path} (Not found)" if path else "Not found"
             )
-            self.path_label.setStyleSheet(danger)
+            for danger_label in (self.path_label, self.status_label):
+                danger_label.setProperty("dangerText", True)
+                danger_label.style().unpolish(danger_label)
+                danger_label.style().polish(danger_label)
             self.status_label.setText("Missing — file not found")
-            self.status_label.setStyleSheet(danger)
         duration = float(clip.get("duration", 0) or 0)
         self._duration_label.setText(f"{duration:.2f}s")
         self._resolution_label.setText(str(clip.get("resolution", "") or "—"))

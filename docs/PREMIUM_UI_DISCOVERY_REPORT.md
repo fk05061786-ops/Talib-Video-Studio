@@ -413,3 +413,73 @@ still at `e967bc13388ed75ce20fee335c3abda7d976be03`; `HEAD` unchanged
 No layout restructuring, no icons, no dock/objectName changes, no signal or
 persistence changes, no `dialogs.py` migration. Stopping here for approval —
 no commit/push, no Phase 2 started.
+
+---
+
+# Phase 2 Summary — Premium UI (branch `premium-ui`, uncommitted)
+
+**Status:** Implemented on `premium-ui` from Phase 1 commit `1157d09…`.
+**Not committed, not pushed** — awaiting review/approval. `main`
+(`9bf769d…`) and tag `m9-rc1-safe` (`e967bc1…`) untouched;
+`origin/windows-work` not merged. (Phase 1 above is committed/pushed as
+`1157d09`; this section describes the *uncommitted* Phase 2 work only.)
+
+## What changed (7 files: 1 new, 6 modified)
+
+1. **`src/ui/icons.py` (NEW)** — code-drawn flat icons via `QPainter`
+   (no binary assets to license/bundle): 18px logical rendered at 2×,
+   `PALETTE[text-primary]` normal / `PALETTE[disabled-fg]` disabled,
+   cached `dict`, `app_icon(name)` raises `KeyError` on unknown names.
+   16 glyphs: play, pause, stop, prev/next-frame, goto-start/end,
+   fullscreen, import, export, open, save, undo, redo, proxy, configure.
+2. **`src/ui/main_window.py`** — `setIcon` on undo/redo/open/save/save-as/
+   generate-proxy/use-proxies/configure actions; `tool()` helper gained
+   `icon_name` (Import/Export buttons); toolbar switched Phase 1
+   `ToolButtonTextOnly` → `ToolButtonTextBesideIcon`. Workspace switcher
+   actions deliberately icon-free (segmented text chrome). All texts,
+   objectNames, tab groups, presets, signals unchanged.
+3. **`src/ui/player.py`** (Program Monitor) — play/pause/stop/fullscreen
+   icons; `_handle_state_changed` swaps icons together with the dynamic
+   Play/Pause texts. Glyph-only buttons unchanged.
+4. **`src/ui/panels/monitor.py`** (Source Monitor) — prev-frame/play/
+   pause/stop/next-frame icons; `_on_player_state` swaps play/pause icons
+   with their dynamic texts. Mark in/out glyph buttons unchanged.
+5. **`src/ui/dialogs.py`** — last inline `setStyleSheet` sites migrated:
+   missing-file danger state is now the `dangerText` dynamic property
+   (+ unpolish/polish) styled by QSS. Zero `setStyleSheet` remains in
+   `dialogs.py` (and none in media_bin/export from Phase 1).
+6. **`src/ui/theme.qss`** — appended Phase 2 block: `QWidget#video_widget,
+   QWidget#preview_frame` on `preview-black` (square corners deliberate —
+   a radius would be covered by the video surface) and
+   `QLabel[dangerText="true"]` danger/bold rule.
+7. **`tests/test_ui/test_colors.py`** — new
+   `test_premium_phase2_icons_and_dialog_migration`: all 16 icons
+   non-null with >20 painted px, cache identity, toolbar/icon wiring
+   source checks, QSS rules present, dialog danger property functional
+   (incl. `styleSheet() == ""`).
+
+No layout restructuring, no dock/objectName/signal/persistence changes,
+no text changes anywhere (icons sit beside existing labels), no binary
+assets, no light theme/animations (still deferred).
+
+## Verification
+
+- `test_colors.py` + `test_premiere_phase1_theme.py` +
+  `test_clip_properties_dialog.py`: **18 passed**. (First run crashed the
+  process — the new test created a `QGuiApplication` then built a
+  `QDialog`; fixed to `QApplication` in the test. No src defect.)
+- Broader batch (premiere layout/phase2-workspace/phase3/phase4/gaps,
+  workspace UI, media-bin project/thumbnail/drag/persistence, export
+  panel/cancel, f2 panels, polish gaps2, transitions W2, paint smoke,
+  phase6 bugfixes, wiring): **177 passed**, 1 pre-existing
+  DeprecationWarning (QMouseEvent ctor in a test).
+- Manual offscreen smoke: QSS expands with no leftover `var(--`;
+  toolbar style is `ToolButtonTextBesideIcon`; Import/Open/Save/Undo/
+  Redo/Export actions have non-null icons with unchanged texts;
+  workspace actions icon-null by design; player play/pause icons swap
+  correctly on Playing/Paused; workspace save/restore round-trips
+  exactly (`s0 == s2`).
+- `git status`: only the 7 Phase 2 files above (6 modified + new
+  `src/ui/icons.py`); `HEAD` still `1157d09…`.
+
+Stopping here for approval — no commit/push, no Phase 3 started.

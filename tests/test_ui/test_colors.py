@@ -157,6 +157,54 @@ class TestColorExpansion(unittest.TestCase):
             source = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("setStyleSheet", source, rel)
 
+    def test_premium_phase2_icons_and_dialog_migration(self):
+        # Premium Phase 2: code-drawn icons (no binary assets), toolbar
+        # icon+text chrome, transport icons, dialogs danger-text in QSS.
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance() or QApplication([])  # noqa: F841
+        from src.ui import icons
+
+        for name in icons._DRAW:
+            icon = icons.app_icon(name)
+            self.assertFalse(icon.isNull(), name)
+            pixmap = icon.pixmap(18, 18)
+            image = pixmap.toImage()
+            painted = sum(
+                1
+                for x in range(image.width())
+                for y in range(image.height())
+                if image.pixelColor(x, y).alpha() > 10
+            )
+            self.assertGreater(painted, 20, name)
+        self.assertIs(icons.app_icon("play"), icons.app_icon("play"))  # cached
+
+        main_window = (ROOT / "src" / "ui" / "main_window.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("ToolButtonTextBesideIcon", main_window)
+        self.assertIn('icon_name="import"', main_window)
+        self.assertIn('icon_name="export"', main_window)
+        self.assertIn('app_icon("open")', main_window)
+        self.assertIn('app_icon("save")', main_window)
+        for rel in ("src/ui/player.py", "src/ui/panels/monitor.py"):
+            source = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn('app_icon("play")', source, rel)
+            self.assertIn('app_icon("pause")', source, rel)
+
+        qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
+        self.assertIn('QLabel[dangerText="true"]', qss)
+        self.assertIn("QWidget#preview_frame", qss)
+        dialogs = (ROOT / "src" / "ui" / "dialogs.py").read_text(encoding="utf-8")
+        self.assertNotIn("setStyleSheet", dialogs)
+
+        from src.ui.dialogs import ClipPropertiesDialog
+
+        dialog = ClipPropertiesDialog({"name": "x.mp4", "path": "Z:/nope/x.mp4"})
+        self.assertTrue(dialog.path_label.property("dangerText"))
+        self.assertTrue(dialog.status_label.property("dangerText"))
+        self.assertEqual(dialog.path_label.styleSheet(), "")
+
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:
             source = (ROOT / rel).read_text(encoding="utf-8")

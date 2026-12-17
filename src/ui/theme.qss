@@ -287,3 +287,12 @@ QLabel#media-bin-detail-thumb {
 }
 QLabel#encoder-status-label { color: var(--text-tertiary); font-size: 11px; }
 QLabel[objectName="muted-label-tertiary"] { color: var(--text-tertiary); font-size: 11px; }
+
+/* Premium Phase 2: monitor surfaces + dialog danger text (former inline
+   setStyleSheet in dialogs.py, now centralized here). Toolbar/transport
+   icons themselves are drawn by src/ui/icons.py. */
+QWidget#video_widget, QWidget#preview_frame {
+    background-color: var(--preview-black);
+    border: 1px solid var(--border-dark);
+}
+QLabel[dangerText="true"] { color: var(--danger); font-weight: bold; }

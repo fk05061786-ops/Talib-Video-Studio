@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from .dialogs import show_import_dialog, show_export_dialog, show_ffmpeg_settings, show_import_files_dialog, show_import_folder_dialog
+from .icons import app_icon
 from .panels import (
     CaptionsPanel,
     ColorPanel,
@@ -398,6 +399,16 @@ class MainWindow(QMainWindow):
         self._use_proxies_action.toggled.connect(self.toggle_proxies)
         self._configure_ffmpeg_action = QAction("Configure FFmpeg...", self)
         self._configure_ffmpeg_action.triggered.connect(self.configure_ffmpeg)
+        # Premium Phase 2 icons (beside unchanged texts; also shown in menus).
+        self._undo_action.setIcon(app_icon("undo"))
+        self._redo_action.setIcon(app_icon("redo"))
+        self._redo_alt_action.setIcon(app_icon("redo"))
+        self._open_action.setIcon(app_icon("open"))
+        self._save_action.setIcon(app_icon("save"))
+        self._save_as_action.setIcon(app_icon("save"))
+        self._generate_proxy_action.setIcon(app_icon("proxy"))
+        self._use_proxies_action.setIcon(app_icon("proxy"))
+        self._configure_ffmpeg_action.setIcon(app_icon("configure"))
         for action in (
             self._undo_action,
             self._redo_action,
@@ -414,19 +425,23 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("Main", self)
         toolbar.setObjectName("main_toolbar")
         toolbar.setMovable(False)
-        # Premium Phase 1 chrome: text-only toolbar buttons lock the
-        # current label layout (icons are a later phase) so toolbar
-        # height/spacing in theme.qss stays stable.
-        toolbar.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        # Premium Phase 2 chrome: icon + text toolbar buttons. Action
+        # texts are unchanged; the exclusive workspace switcher below
+        # deliberately stays text-only (segmented look).
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
 
-        def tool(text: str, slot, enabled: bool = True) -> QAction:
+        def tool(text: str, slot, enabled: bool = True, icon_name=None) -> QAction:
             action = QAction(text, self)
+            if icon_name:
+                action.setIcon(app_icon(icon_name))
             action.triggered.connect(slot)
             action.setEnabled(enabled)
             toolbar.addAction(action)
             return action
 
-        self.import_btn = tool("Import Media", self.handle_import_files)
+        self.import_btn = tool(
+            "Import Media", self.handle_import_files, icon_name="import"
+        )
         toolbar.addSeparator()
         self.open_btn = self._open_action
         self.save_btn = self._save_action
@@ -442,7 +457,9 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self._use_proxies_action)
         toolbar.addAction(self._configure_ffmpeg_action)
         toolbar.addSeparator()
-        self.export_btn = tool("Export Video", self.handle_export, enabled=False)
+        self.export_btn = tool(
+            "Export Video", self.handle_export, enabled=False, icon_name="export"
+        )
 
         # Duplicate status widgets kept off the toolbar (Premiere-style
         # clean top bar): the file name lives in the window title/status
