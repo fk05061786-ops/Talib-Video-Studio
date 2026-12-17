@@ -699,3 +699,39 @@ right edges 92/188, spin right edge 188, checkbox 189x56 painted in both
 themes. 97 tests passed (clip speed W1, workspace UI, colors, wiring,
 premiere layout, polish gaps2, paint smoke, premiere phase2 workspace, f2
 panels). No QSS, objectName, signal, workspace or test changes.
+
+---
+
+## Follow-up: Effect Controls scroll width + Program timecode pair (Phase 6)
+
+**Symptoms (from the live screenshot):** the lower Effect Controls sections
+(Color Grade / Tint row, Reset Speed) clipped against the dock edge / right
+scrollbar, and the editable timecode in the Program Monitor transport was cut
+off on its left edge.
+
+**Root causes (measured offscreen at the default workspace):**
+- The Effect Controls scroll content was forced to **528 px** by the widest
+  effect groups while the dock viewport was **198 px**. A horizontal
+  scrollbar appeared and the lower rows sat outside the visible area; the
+  Phase 5 cap only constrained the Speed body.
+- `QLineEdit#timecode-entry` was fixed at **84 px** while its rendered text
+  needed **132 px**. `setText()` parks the cursor at the end, so the entry
+  scrolled and hid the beginning of the timecode.
+
+**Fix (2 files, layout-only):**
+- `src/ui/panels/workspace.py` — the viewport resize filter now caps the
+  scroll *content* (`scroll.widget()`) to the viewport width as well, so no
+  horizontal scrollbar is created and every group lays out inside the dock;
+  the existing Speed body cap stays.
+- `src/ui/player.py` — `_fit_timecode_entry()` sizes the entry from its own
+  font metrics (`advance("00:00:00:00") + 22`), re-run from `showEvent` so it
+  follows the applied stylesheet/DPI; the programmatic sync also resets the
+  cursor to position 0 so the start is shown when it is not focused.
+
+**Verification:** dark theme viewport 198 → content 198, horizontal scrollbar
+gone, Tint readout right edge 185, Reset Speed right edge 173; timecode entry
+154 px vs 132 px text (not clipped). Light theme: viewport 205 → content 205,
+Tint readout 191, entry 143 px vs 121 px text, cursor 0. 115 tests passed
+(clip speed W1, workspace UI, colors, wiring, premiere phase3/layout,
+polish gaps2, paint smoke, premiere phase2 workspace, f2 panels). No
+objectName, signal, workspace, QSS or test changes.

@@ -421,6 +421,19 @@ class VideoPlayerWidget(QWidget):
             except Exception:
                 pass
 
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt override name)
+        super().showEvent(event)
+        self._fit_timecode_entry()
+
+    def _fit_timecode_entry(self) -> None:
+        """Size the editable timecode to its text at the current font/DPI."""
+        entry = getattr(self, "_timecode_entry", None)
+        if entry is None:
+            return
+        needed = entry.fontMetrics().horizontalAdvance("00:00:00:00") + 22
+        if entry.minimumWidth() != needed:
+            entry.setFixedWidth(needed)
+
     def _on_timecode_entry(self) -> None:
         """Seek from the typed timecode; invalid input flashes + restores."""
         text = self._timecode_entry.text()
@@ -652,6 +665,9 @@ class VideoPlayerWidget(QWidget):
         entry = getattr(self, "_timecode_entry", None)
         if entry is not None and not entry.hasFocus():
             entry.setText(self.monitor_timecode.text())
+            # setText parks the cursor at the end, which makes a narrow
+            # entry scroll and clip its LEFT edge; show the start instead.
+            entry.setCursorPosition(0)
 
     def _update_slider_range(self, duration: int) -> None:
         """Update the timeline slider range."""

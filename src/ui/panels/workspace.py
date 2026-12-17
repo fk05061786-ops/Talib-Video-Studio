@@ -713,9 +713,17 @@ class EffectControlsPanel(BasePanel):
             and watched is scroll.viewport()
             and event.type() == QEvent.Resize
         ):
+            width = event.size().width()
+            # Cap the scroll content itself: the widest effect group
+            # otherwise forces a horizontal scrollbar, pushing the lower
+            # rows (Color Grade / Tint) and Reset Speed under the dock
+            # edge or the vertical scrollbar.
+            content = scroll.widget()
+            if content is not None:
+                content.setMaximumWidth(width)
             body = getattr(self, "_speed_body", None)
             if body is not None:
-                body.setMaximumWidth(max(140, event.size().width() - 16))
+                body.setMaximumWidth(max(140, width - 16))
         return super().eventFilter(watched, event)
 
     def connect_signals(self) -> None:
