@@ -335,6 +335,8 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._saved_workspace: dict = {}
         self._applying_workspace = False
+        self._initial_sizes_applied = False
+        self._workspace_state_restored = False
         self._active_workspace: Optional[str] = "editing"
         self._syncing_subtitles = False
         self._captions_panel: Optional[CaptionsPanel] = None
@@ -525,6 +527,10 @@ class MainWindow(QMainWindow):
         # Match the 5px handle in theme.qss explicitly (workspace
         # save/restore persists sizes, not handle width).
         self._main_splitter.setHandleWidth(5)
+        # Initial Program/Timeline share: setSizes is normalized, so the
+        # 3:2 ratio matches the stretch factors above (60/40, Premiere-like
+        # monitor-over-timeline) instead of Qt's size-hint split (40/60).
+        self._main_splitter.setSizes([3, 2])
         self._video_player.setMinimumSize(320, 180)
         self._timeline_panel.setMinimumHeight(180)
         self.setCentralWidget(self._main_splitter)
@@ -604,12 +610,12 @@ class MainWindow(QMainWindow):
         if hasattr(self, "resizeDocks"):
             self.resizeDocks(
                 [self._source_monitor_dock, self._properties_dock],
-                [320, 300],
+                [460, 300],
                 Qt.Horizontal,
             )
             self.resizeDocks(
                 [self._source_monitor_dock, self._media_bin_dock],
-                [300, 260],
+                [280, 480],
                 Qt.Vertical,
             )
         # D6: any manual dock change drops the named-workspace state.
@@ -801,7 +807,7 @@ class MainWindow(QMainWindow):
             "raise": ["source_monitor_dock", "media_bin_dock", "properties_dock"],
             "splitter_frac": 0.6,
             "meter_expanded": False,
-            "dock_sizes": ([320, 300], Qt.Horizontal),
+            "dock_sizes": ([460, 300], Qt.Horizontal),
         },
         "color": {
             "visible": {
@@ -957,6 +963,25 @@ class MainWindow(QMainWindow):
         )
         return True
 
+    def showEvent(self, event) -> None:
+        """Apply the default monitor/timeline proportions once laid out.
+
+        QSplitter's initial sizes come from the children's size hints
+        (timeline over monitor), so the Premiere-like 60/40 split is set
+        here, after the widget has a real size. A restored workspace or
+        preset applied earlier wins.
+        """
+        super().showEvent(event)
+        if getattr(self, "_initial_sizes_applied", False):
+            return
+        self._initial_sizes_applied = True
+        if getattr(self, "_workspace_state_restored", False):
+            return
+        total = self._main_splitter.height() if self._main_splitter else 0
+        if total > 0:
+            top = max(1, int(round(total * 0.6)))
+            self._main_splitter.setSizes([top, max(1, total - top)])
+
     def workspace_state(self) -> dict:
         """Return the current dock/window layout for project persistence."""
         return {
@@ -991,6 +1016,7 @@ class MainWindow(QMainWindow):
                     dock.setVisible(bool(visible))
             # The saved dock state is authoritative; only the active
             # preset NAME is carried over (tolerant read, D6).
+            self._workspace_state_restored = True
             saved_workspace = payload.get("workspace")
             if isinstance(saved_workspace, str) and saved_workspace in self.WORKSPACE_PRESETS:
                 self._set_active_workspace(saved_workspace)

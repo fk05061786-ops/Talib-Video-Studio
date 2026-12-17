@@ -70,8 +70,14 @@ class CaptionsPanel(BasePanel):
         button_row.addWidget(self._import_btn)
         button_row.addWidget(self._add_btn)
         button_row.addStretch(1)
-        button_row.addWidget(self._playhead_label)
         layout.addLayout(button_row)
+
+        # Playhead readout on its own row so the button row stays narrow
+        # enough for a compact dock.
+        playhead_row = QHBoxLayout()
+        playhead_row.addWidget(self._playhead_label)
+        playhead_row.addStretch(1)
+        layout.addLayout(playhead_row)
 
         self._list = QListWidget()
         self._list.setObjectName("captions-list")
@@ -87,10 +93,14 @@ class CaptionsPanel(BasePanel):
         self._end_spin.setObjectName("captions-end-spin")
         self._end_spin.setRange(0, 86_400_000)
         self._end_spin.setSuffix(" ms")
+        # Cap the wide range spins so Start/End fit one compact row.
+        self._start_spin.setMaximumWidth(120)
+        self._end_spin.setMaximumWidth(120)
         time_row.addWidget(QLabel("Start"))
         time_row.addWidget(self._start_spin)
         time_row.addWidget(QLabel("End"))
         time_row.addWidget(self._end_spin)
+        time_row.addStretch(1)
         editor.addLayout(time_row)
 
         from PySide6.QtWidgets import QLineEdit
@@ -115,9 +125,14 @@ class CaptionsPanel(BasePanel):
         style_row.addWidget(self._font_spin)
         style_row.addWidget(QLabel("Color"))
         style_row.addWidget(self._color_combo)
-        style_row.addWidget(QLabel("Position"))
-        style_row.addWidget(self._position_combo)
+        style_row.addStretch(1)
         editor.addLayout(style_row)
+
+        position_row = QHBoxLayout()
+        position_row.addWidget(QLabel("Position"))
+        position_row.addWidget(self._position_combo)
+        position_row.addStretch(1)
+        editor.addLayout(position_row)
 
         action_row = QHBoxLayout()
         self._update_btn = QPushButton("Update Selected")

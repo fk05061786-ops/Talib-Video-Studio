@@ -243,7 +243,7 @@ class MonitorPanel(BasePanel):
         self._source_label.setVisible(False)
         source_layout.addWidget(self._source_label)
         self._source_video = FrameDisplayWidget()
-        self._source_video.setMinimumHeight(160)
+        self._source_video.setMinimumHeight(110)
         source_layout.addWidget(self._source_video, 1)
         self._source_overlay = self._make_overlay(self._source_video, "SOURCE")
         split_layout.addWidget(self._source_frame, 1)
@@ -260,7 +260,7 @@ class MonitorPanel(BasePanel):
         self._program_label.setVisible(False)
         program_layout.addWidget(self._program_label)
         self._program_video = QVideoWidget()
-        self._program_video.setMinimumHeight(160)
+        self._program_video.setMinimumHeight(110)
         program_layout.addWidget(self._program_video, 1)
         self._program_overlay = self._make_overlay(self._program_video, "PROGRAM")
         split_layout.addWidget(self._program_frame, 1)
@@ -283,6 +283,7 @@ class MonitorPanel(BasePanel):
         controls_frame.setProperty("transportBar", True)
         controls_layout = QVBoxLayout(controls_frame)
         controls_layout.setContentsMargins(8, 8, 8, 8)
+        controls_layout.setSpacing(2)
 
         # Timecode + In/Out readout
         time_layout = QHBoxLayout()
@@ -291,18 +292,24 @@ class MonitorPanel(BasePanel):
         time_layout.addWidget(self._timecode_label)
         self._timecode_entry = QLineEdit()
         self._timecode_entry.setObjectName("timecode-entry")
-        self._timecode_entry.setFixedWidth(112)
+        self._timecode_entry.setFixedWidth(84)
         self._timecode_entry.setText("00:00:00:00")
         self._timecode_entry.setToolTip(
             "Go to timecode (HH:MM:SS:FF or seconds) — Enter to seek"
         )
         self._timecode_entry.editingFinished.connect(self._on_timecode_entry)
         time_layout.addWidget(self._timecode_entry)
-        self._in_out_label = QLabel(f"In: {NO_TIMECODE}   Out: {NO_TIMECODE}")
-        self._in_out_label.setObjectName("in-out-display")
-        time_layout.addWidget(self._in_out_label)
         time_layout.addStretch(1)
         controls_layout.addLayout(time_layout)
+
+        # In/Out readout on its own row: full-width text stays readable
+        # while the timecode row above can shrink with the dock.
+        self._in_out_label = QLabel(f"In: {NO_TIMECODE}   Out: {NO_TIMECODE}")
+        self._in_out_label.setObjectName("in-out-display")
+        inout_layout = QHBoxLayout()
+        inout_layout.addWidget(self._in_out_label)
+        inout_layout.addStretch(1)
+        controls_layout.addLayout(inout_layout)
 
         # Scrubber
         self._scrubber = QSlider(Qt.Horizontal)
@@ -334,7 +341,6 @@ class MonitorPanel(BasePanel):
         trim_layout.addWidget(self._set_in_btn)
         trim_layout.addWidget(self._set_out_btn)
         trim_layout.addWidget(self._clear_trim_btn)
-        trim_layout.addStretch(1)
         controls_layout.addLayout(trim_layout)
 
         # Playback + frame stepping controls
@@ -379,16 +385,25 @@ class MonitorPanel(BasePanel):
         ):
             button.setToolTip(tip)
             button.setFixedHeight(24)
+        # Two compact transport rows (instead of one 9-button row) so the
+        # Source Monitor can sit in a narrow dock without clipping.
         play_layout.addWidget(self._goto_start_btn)
         play_layout.addWidget(self._step_back_btn)
         play_layout.addWidget(self._play_btn)
         play_layout.addWidget(self._pause_btn)
-        play_layout.addWidget(self._stop_btn)
-        play_layout.addWidget(self._step_fwd_btn)
-        play_layout.addWidget(self._goto_end_btn)
-        play_layout.addWidget(self._append_btn)
-        play_layout.addWidget(self._insert_btn)
+        play_layout.addStretch(1)
         controls_layout.addLayout(play_layout)
+
+        transport_layout = QHBoxLayout()
+        transport_layout.addWidget(self._stop_btn)
+        transport_layout.addWidget(self._step_fwd_btn)
+        transport_layout.addWidget(self._goto_end_btn)
+        transport_layout.addStretch(1)
+        controls_layout.addLayout(transport_layout)
+
+        trim_layout.addWidget(self._append_btn)
+        trim_layout.addWidget(self._insert_btn)
+        trim_layout.addStretch(1)
 
         main_layout.addWidget(controls_frame)
 

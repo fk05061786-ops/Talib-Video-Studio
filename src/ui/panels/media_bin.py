@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
 )
 
 from src.ui.panels.base_panel import BasePanel
@@ -355,8 +356,8 @@ class MediaBinPanel(BasePanel):
         toolbar = QFrame()
         toolbar.setObjectName("media-bin-toolbar")
         toolbar_layout = QVBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(6, 6, 6, 6)
-        toolbar_layout.setSpacing(4)
+        toolbar_layout.setContentsMargins(3, 3, 3, 3)
+        toolbar_layout.setSpacing(2)
 
         self._search_edit = QLineEdit()
         self._search_edit.setObjectName("media_bin_search")
@@ -418,8 +419,8 @@ class MediaBinPanel(BasePanel):
         bins_frame = QFrame()
         bins_frame.setObjectName("media-bin-bins")
         bins_layout = QVBoxLayout(bins_frame)
-        bins_layout.setContentsMargins(6, 6, 6, 6)
-        bins_layout.setSpacing(3)
+        bins_layout.setContentsMargins(3, 3, 3, 3)
+        bins_layout.setSpacing(1)
         self._bins_layout = bins_layout
         self._all_bin_btn = QPushButton("All Clips (0)")
         self._all_bin_btn.setCheckable(True)
@@ -446,8 +447,10 @@ class MediaBinPanel(BasePanel):
 
         # Step 4 bulk actions on the current selection (enabled by
         # _update_action_buttons from _update_details).
-        actions_row = QHBoxLayout()
+        # 2-column grid keeps the bulk-action row inside a narrow dock.
+        actions_row = QGridLayout()
         actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(4)
         self._remove_btn = QPushButton("Remove from Project")
         self._remove_btn.setObjectName("media_bin_remove")
         self._remove_btn.setToolTip(
@@ -460,15 +463,15 @@ class MediaBinPanel(BasePanel):
             "Generate proxy media for the selected clip(s)."
         )
         self._proxy_btn.setEnabled(False)
-        actions_row.addWidget(self._remove_btn, 1)
-        actions_row.addWidget(self._proxy_btn, 1)
+        actions_row.addWidget(self._remove_btn, 0, 0)
+        actions_row.addWidget(self._proxy_btn, 0, 1)
         self._add_timeline_btn = QPushButton("Add to Timeline")
         self._add_timeline_btn.setObjectName("media_bin_add_timeline")
         self._add_timeline_btn.setToolTip(
             "Append the selected clip(s) to the timeline targets."
         )
         self._add_timeline_btn.setEnabled(False)
-        actions_row.addWidget(self._add_timeline_btn, 1)
+        actions_row.addWidget(self._add_timeline_btn, 1, 0, 1, 2)
         main_layout.addLayout(actions_row)
         self._update_bin_counts()
 
@@ -490,7 +493,7 @@ class MediaBinPanel(BasePanel):
         )
         self._clip_list.itemClicked.connect(self._on_clip_clicked)
         self._clip_list.itemSelectionChanged.connect(self._on_selection_changed)
-        self._clip_list.setMinimumHeight(200)
+        self._clip_list.setMinimumHeight(80)
         self._clip_list.setToolTip(
             "Imported media. Drag a clip onto the timeline to add it."
         )
@@ -506,7 +509,7 @@ class MediaBinPanel(BasePanel):
         self._detail_name.setWordWrap(True)
         self._detail_info = QLabel()
         self._detail_thumbnail = QLabel()
-        self._detail_thumbnail.setFixedSize(160, 90)
+        self._detail_thumbnail.setFixedSize(128, 72)
         self._detail_thumbnail.setScaledContents(True)
         self._detail_thumbnail.setObjectName("media-bin-detail-thumb")
 
