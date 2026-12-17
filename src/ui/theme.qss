@@ -312,3 +312,31 @@ QSlider#monitor-scrubber::handle:pressed, QSlider#timeline_slider::handle:presse
 QFrame#timeline-control-bar { border-bottom: 1px solid var(--border-mid); }
 QPushButton#tool-select:pressed, QPushButton#tool-razor:pressed { background-color: var(--accent-pressed); }
 QPushButton#tool-select:focus, QPushButton#tool-razor:focus { border-color: var(--border-focus); }
+
+/* Layout clipping fixes: compact chrome so the Program Monitor transport
+   (timecode + Fullscreen), the Effect Controls speed group, and the
+   timeline marker/zoom controls fit their docks without right-edge cuts.
+   Descendant selectors intentionally out-rank the generic ID rules. */
+QFrame#monitor-transport-bar QPushButton { padding: 2px 3px; min-width: 30px; font-size: 11px; }
+QFrame#monitor-transport-bar QLabel#timecode-display {
+    font-size: 11px;
+    padding: 1px 3px;
+}
+QFrame#monitor-transport-bar QLineEdit#timecode-entry {
+    font-size: 11px;
+    padding: 1px 3px;
+}
+QFrame#monitor-transport-bar QComboBox { padding: 2px 4px; font-size: 11px; }
+QWidget#speed-body QDoubleSpinBox { min-width: 72px; }
+QCheckBox#smooth-slowmo-check { font-size: 11px; }
+QWidget#speed-body QPushButton { padding: 2px 4px; }
+QWidget#speed-body QPushButton[speedPreset="true"] { font-size: 10px; padding: 1px 3px; }
+QFrame#timeline-control-bar QPushButton,
+QFrame#timeline-control-bar QToolButton { padding: 1px 5px; min-width: 0; font-size: 11px; }
+QFrame#timeline-control-bar QLabel#timecode-display {
+    font-size: 11px;
+    padding: 1px 3px;
+}
+QFrame#timeline-control-bar QSpinBox { padding: 1px 2px; font-size: 11px; }
+QFrame#timeline-control-bar QSpinBox::up-button,
+QFrame#timeline-control-bar QSpinBox::down-button { width: 12px; }

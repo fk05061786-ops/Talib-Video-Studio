@@ -97,7 +97,22 @@ class VideoPlayerWidget(QWidget):
         main_layout.setSpacing(4)
 
         # Top controls
-        top_controls = QHBoxLayout()
+        # Top controls: compact stacked rows so the transport, timecode and
+        # options stay fully visible in a narrow Program Monitor (the
+        # default workspace gives it ~304px, where one row cannot fit).
+        # Widgets, texts and objectNames are unchanged; only their rows are.
+        top_controls = QVBoxLayout()
+        top_controls.setContentsMargins(3, 2, 3, 2)
+        top_controls.setSpacing(2)
+        transport_row = QHBoxLayout()
+        transport_row.setContentsMargins(0, 0, 0, 0)
+        transport_row.setSpacing(3)
+        readout_row = QHBoxLayout()
+        readout_row.setContentsMargins(0, 0, 0, 0)
+        readout_row.setSpacing(3)
+        options_row = QHBoxLayout()
+        options_row.setContentsMargins(0, 0, 0, 0)
+        options_row.setSpacing(3)
         self.play_btn = QPushButton("Play")
         self.play_btn.setObjectName("play_btn")
         set_theme_icon(self.play_btn, "play")
@@ -134,6 +149,7 @@ class VideoPlayerWidget(QWidget):
         set_theme_icon(self.fullscreen_btn, "fullscreen")
         self.fullscreen_btn.setToolTip("Toggle fullscreen monitor")
         self.fullscreen_btn.setCheckable(True)
+        self.fullscreen_btn.setMinimumWidth(96)
         self.fullscreen_btn.toggled.connect(self._toggle_fullscreen)
 
         for button in (
@@ -146,29 +162,35 @@ class VideoPlayerWidget(QWidget):
             self.goto_end_btn,
         ):
             button.setFixedHeight(26)
-            top_controls.addWidget(button)
-        top_controls.addStretch()
+            transport_row.addWidget(button)
+        transport_row.addStretch()
         self.monitor_timecode = QLabel("00:00:00:00")
         self.monitor_timecode.setObjectName("timecode-display")
         self.monitor_timecode.setToolTip("Program Monitor timecode")
-        top_controls.addWidget(self.monitor_timecode)
+        readout_row.addWidget(self.monitor_timecode)
         self._timecode_entry = QLineEdit("00:00:00:00")
         self._timecode_entry.setObjectName("timecode-entry")
         self._timecode_entry.setToolTip(
             "Type a timecode (HH:MM:SS:FF) or seconds, then Enter to seek"
         )
-        self._timecode_entry.setFixedWidth(112)
+        self._timecode_entry.setFixedWidth(84)
         self._timecode_entry.editingFinished.connect(self._on_timecode_entry)
-        top_controls.addWidget(self._timecode_entry)
+        readout_row.addWidget(self._timecode_entry)
+        readout_row.addStretch()
         self.preview_mode_combo = QComboBox()
         self.preview_mode_combo.setObjectName("preview_mode")
         self.preview_mode_combo.addItems(["Full", "Half", "Quarter"])
+        self.preview_mode_combo.setFixedWidth(72)
         self.preview_mode_combo.setToolTip("Preview resolution")
         self.preview_mode_combo.currentTextChanged.connect(
             self.preview_mode_changed.emit
         )
-        top_controls.addWidget(self.preview_mode_combo)
-        top_controls.addWidget(self.fullscreen_btn)
+        options_row.addWidget(self.preview_mode_combo)
+        options_row.addStretch()
+        options_row.addWidget(self.fullscreen_btn)
+        top_controls.addLayout(transport_row)
+        top_controls.addLayout(readout_row)
+        top_controls.addLayout(options_row)
         for button in (self.play_btn, self.pause_btn, self.stop_btn):
             button.setToolTip(button.text())
         # Premium Phase 3: elevated transport-bar chrome (additive

@@ -350,6 +350,8 @@ class EffectControlsPanel(BasePanel):
             except (RuntimeError, TypeError):
                 pass
             _speed_body.setEnabled(True)
+            # QSS hook for the compact speed controls (theme.qss).
+            _speed_body.setObjectName("speed-body")
         self._speed_toggle.setChecked(True)
         self._speed = QDoubleSpinBox()
         self._speed.setObjectName("speed-spin")
@@ -362,12 +364,14 @@ class EffectControlsPanel(BasePanel):
         speed_box.addWidget(QLabel("Playback speed"))
         speed_box.addWidget(self._speed)
         preset_row = QHBoxLayout()
+        preset_row.setSpacing(3)
         self._speed_presets: Dict[float, QPushButton] = {}
         for _preset in (0.25, 0.5, 1.0, 2.0):
             _btn = QPushButton(f"{_preset:.2f}x" if _preset == 0.25 else f"{_preset:.1f}x")
             _btn.setObjectName(
                 "speed-preset-" + f"{_preset:.2f}".replace(".", "_")
             )
+            _btn.setProperty("speedPreset", True)
             _btn.clicked.connect(
                 lambda _checked=False, v=_preset: self._set_speed_preset(v)
             )
@@ -378,9 +382,15 @@ class EffectControlsPanel(BasePanel):
             "Smooth Slow-Mo (Optical Flow / minterpolate)"
         )
         self._smooth_slowmo.setObjectName("smooth-slowmo-check")
+        # A QCheckBox cannot wrap its text; letting the layout ignore its
+        # (very wide) minimum hint keeps the rest of the speed row (spin
+        # arrows, presets) inside the dock instead of pushing them off the
+        # right edge. The full meaning stays in the tooltip.
+        self._smooth_slowmo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self._smooth_slowmo.setToolTip(
-            "Interpolate frames on export when speed is below 1.0x. "
-            "Live preview stays fast and never runs optical flow."
+            "Optical Flow / minterpolate: interpolate frames on export "
+            "when speed is below 1.0x. Live preview stays fast and never "
+            "runs optical flow."
         )
         speed_box.addWidget(self._smooth_slowmo)
         self._speed_duration = QLabel("")

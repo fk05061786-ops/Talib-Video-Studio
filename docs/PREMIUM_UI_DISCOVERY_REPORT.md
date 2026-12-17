@@ -615,3 +615,62 @@ no push. `main` (`9bf769d…`), tag `m9-rc1-safe` (`e967bc1…`) and
 
 No dock/objectName/signal/workspace changes, no monitor class merge, no
 animations, no custom frame, no commit/push. Stopping here for approval.
+
+---
+
+# Layout Clipping Fixes (branch `premium-ui` from `0d67916…`, uncommitted)
+
+**Status:** Implemented and verified; no commit/push yet (waiting for
+go-ahead). `main`, tag `m9-rc1-safe` and `origin/windows-work` untouched.
+
+## Root causes (measured offscreen at the default workspace size)
+
+1. **Program Monitor transport** — the single QHBoxLayout needed ≥1032px of
+   minimum width while the default workspace gives the monitor **304px**, so
+   the timecode readout and Fullscreen button were cut at the right edge.
+2. **Effect Controls ▸ Speed / Duration** — the 47-character
+   `Smooth Slow-Mo (Optical Flow / minterpolate)` QCheckBox needed ~554px and
+   forced the whole speed group (and the panel) wider than the dock, cutting
+   the `1.00x` spin arrows and the last preset button.
+3. **Timeline control bar** — 40px bar with 9px margins held 24px buttons
+   (2px vertical overflow); long rows pushed the marker/zoom controls into
+   the scroll area.
+
+## Changes (5 files)
+
+- **`src/ui/player.py`** — transport split into three compact stacked rows
+  inside the same `monitor-transport-bar` frame (transport buttons; timecode
+  + entry; preview combo + Fullscreen). Same widgets, texts, objectNames and
+  signal wiring. Timecode entry 112→84px, preview combo 72px, row
+  margins/spacing 3/2px.
+- **`src/ui/panels/workspace.py`** — speed body gets objectName
+  `speed-body` (QSS hook); preset row spacing 3; the slow-mo checkbox keeps
+  its tested text but uses `QSizePolicy.Ignored` horizontally so its width no
+  longer forces the panel; full explanation retained in the tooltip.
+- **`src/ui/panels/timeline.py`** — control bar 40→34px with 4/2px margins and
+  4px spacing (24px buttons now fit); ruler tick labels are clamped to the
+  visible band (`max(x + 3, rect.left() + 3)`) so the leftmost label is never
+  cut off when scrolled.
+- **`src/ui/theme.qss`** — compact descendant rules for the transport bar
+  (11px buttons, 30px min width, tighter timecode/entry/combo), speed body
+  (10px preset buttons, spin min width), and timeline control bar
+  (11px buttons/labels, tighter spin buttons). No legacy selector removed.
+- **`docs/PREMIUM_UI_DISCOVERY_REPORT.md`** — this section.
+
+## Verification
+
+- Transport rows at 304px bar: minimum widths 284 / 227 / 113 ≤ 298 available;
+  every child stays inside the bar (both themes).
+- Speed panel minimum width 519 → **226px**, fitting the 232px dock; spin and
+  presets stay inside the body.
+- Timeline control bar keeps every widget inside itself (`bar == sizeHint`);
+  the existing horizontal scroll area covers narrow windows.
+- Tests: 119 passed (speed, workspace, wiring, paint smoke, colors, theme,
+  premiere phase 1/3/4, layout, polish gaps2, timeline mouse) + 122 passed
+  (repeat incl. phase6) + 94 passed (premiere phase2 workspace, media bin ×4,
+  export ×2, f2 panels, transitions, premiere gaps, clip properties dialog).
+  Two intermediate issues were my own/transient: one flaky source-monitor
+  playback test passed on rerun, and an initial checkbox text change was
+  reverted because `test_clip_speed_w1` pins the original text.
+- No dock objectNames, tab groups, workspace presets, signals or tests were
+  changed.

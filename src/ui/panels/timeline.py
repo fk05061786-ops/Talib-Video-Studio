@@ -534,7 +534,10 @@ class TimelineView(QGraphicsView):
             painter.drawLine(QPointF(x, RULER_HEIGHT - 8), QPointF(x, RULER_HEIGHT))
             minutes, seconds = divmod(int(tick), 60)
             painter.setPen(QColor(active_palette()["text-secondary"]))
-            painter.drawText(QPointF(x + 3, 12), f"{minutes}:{seconds:02d}")
+            # Clamp the label to the visible band so the leftmost ruler
+            # label stays readable instead of being cut off at the edge.
+            label_x = max(x + 3.0, rect.left() + 3.0)
+            painter.drawText(QPointF(label_x, 12), f"{minutes}:{seconds:02d}")
             mid = tick + step / 2.0
             if mid <= last:
                 mid_x = mid * sec_px
@@ -852,9 +855,13 @@ class TimelinePanel(BasePanel):
         self.layout.setSpacing(0)
 
         ctrl_bar = QFrame()
-        ctrl_bar.setFixedHeight(40)
+        ctrl_bar.setFixedHeight(34)
         ctrl_bar.setObjectName("timeline-control-bar")
         ctrl_layout = QHBoxLayout(ctrl_bar)
+        # Compact margins/spacing keep the marker + zoom controls on screen
+        # (and the 24px buttons inside the 34px bar) at normal widths.
+        ctrl_layout.setContentsMargins(4, 2, 4, 2)
+        ctrl_layout.setSpacing(4)
 
         self.timecode_lbl = QLabel("00:00:00:00")
         self.timecode_lbl.setObjectName("timecode-display")
