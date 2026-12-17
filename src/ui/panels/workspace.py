@@ -9,11 +9,16 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, Iterable, Optional
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, Signal
+from PySide6.QtGui import QFontMetrics, QPalette
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
+    QStyle,
+    QStyleOptionButton,
+    QStylePainter,
     QLabel,
     QListWidget,
     QLineEdit,
@@ -212,6 +217,71 @@ def _as_bool(value: Any) -> bool:
     return bool(value)
 
 
+class _WrappingCheckBox(QCheckBox):
+    """Checkbox whose text wraps instead of being clipped.
+
+    The full text stays on the widget (``text()`` and the tooltip keep
+    it); only the painting wraps it when a narrow dock squeezes the
+    widget. The height is negotiated through ``heightForWidth`` so the
+    layout reserves room for every line.
+    """
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        policy = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def _contents_rect(self) -> QRect:
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        return self.style().subElementRect(
+            QStyle.SE_CheckBoxContents, option, self
+        )
+
+    def _text_height(self, width: int) -> int:
+        available = max(1, width - self._contents_rect().left() - 2)
+        metrics = QFontMetrics(self.font())
+        wrapped = metrics.boundingRect(
+            QRect(0, 0, available, 10000), Qt.TextWordWrap, self.text()
+        )
+        return max(metrics.height(), wrapped.height())
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._text_height(width) + 6
+
+    def resizeEvent(self, event) -> None:
+        # The enclosing scroll widget sizes itself from sizeHint(), which
+        # does not run height-for-width, so reserve the wrapped height
+        # explicitly for the width we actually got.
+        super().resizeEvent(event)
+        required = self.heightForWidth(self.width())
+        if self.minimumHeight() != required:
+            self.setMinimumHeight(required)
+
+    def paintEvent(self, event) -> None:
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = self.style().subElementRect(
+            QStyle.SE_CheckBoxContents, option, self
+        )
+        text = option.text
+        option.text = ""
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.CE_CheckBox, option)
+        if text:
+            painter.setPen(self.palette().color(QPalette.WindowText))
+            painter.drawText(
+                contents,
+                Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap,
+                text,
+            )
+        painter.end()
+
+
 class EffectControlsPanel(BasePanel):
     """Per-clip effect controls wired to real render/clip state.
 
@@ -303,6 +373,10 @@ class EffectControlsPanel(BasePanel):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        # The other effect groups can force the scroll content wider than
+        # the dock; track the viewport so the speed controls stay visible.
+        self._scroll = scroll
+        scroll.viewport().installEventFilter(self)
         body = QWidget()
         form = QVBoxLayout(body)
         form.setContentsMargins(6, 8, 6, 6)
@@ -352,6 +426,7 @@ class EffectControlsPanel(BasePanel):
             _speed_body.setEnabled(True)
             # QSS hook for the compact speed controls (theme.qss).
             _speed_body.setObjectName("speed-body")
+            self._speed_body = _speed_body
         self._speed_toggle.setChecked(True)
         self._speed = QDoubleSpinBox()
         self._speed.setObjectName("speed-spin")
@@ -363,10 +438,11 @@ class EffectControlsPanel(BasePanel):
         self._speed.setToolTip("Clip speed: 0.25x slow motion to 4.0x fast motion")
         speed_box.addWidget(QLabel("Playback speed"))
         speed_box.addWidget(self._speed)
-        preset_row = QHBoxLayout()
+        # 2x2 grid: four presets in one row overflow the narrow dock.
+        preset_row = QGridLayout()
         preset_row.setSpacing(3)
         self._speed_presets: Dict[float, QPushButton] = {}
-        for _preset in (0.25, 0.5, 1.0, 2.0):
+        for _index, _preset in enumerate((0.25, 0.5, 1.0, 2.0)):
             _btn = QPushButton(f"{_preset:.2f}x" if _preset == 0.25 else f"{_preset:.1f}x")
             _btn.setObjectName(
                 "speed-preset-" + f"{_preset:.2f}".replace(".", "_")
@@ -375,18 +451,16 @@ class EffectControlsPanel(BasePanel):
             _btn.clicked.connect(
                 lambda _checked=False, v=_preset: self._set_speed_preset(v)
             )
-            preset_row.addWidget(_btn)
+            preset_row.addWidget(_btn, _index // 2, _index % 2)
             self._speed_presets[_preset] = _btn
         speed_box.addLayout(preset_row)
-        self._smooth_slowmo = QCheckBox(
+        # Wrapping checkbox: the full label stays on the widget (pinned by
+        # tests) but paints on multiple lines instead of being clipped at
+        # the dock's right edge.
+        self._smooth_slowmo = _WrappingCheckBox(
             "Smooth Slow-Mo (Optical Flow / minterpolate)"
         )
         self._smooth_slowmo.setObjectName("smooth-slowmo-check")
-        # A QCheckBox cannot wrap its text; letting the layout ignore its
-        # (very wide) minimum hint keeps the rest of the speed row (spin
-        # arrows, presets) inside the dock instead of pushing them off the
-        # right edge. The full meaning stays in the tooltip.
-        self._smooth_slowmo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self._smooth_slowmo.setToolTip(
             "Optical Flow / minterpolate: interpolate frames on export "
             "when speed is below 1.0x. Live preview stays fast and never "
@@ -395,6 +469,7 @@ class EffectControlsPanel(BasePanel):
         speed_box.addWidget(self._smooth_slowmo)
         self._speed_duration = QLabel("")
         self._speed_duration.setObjectName("muted-label")
+        self._speed_duration.setWordWrap(True)
         speed_box.addWidget(self._speed_duration)
         self._speed_reset_btn = QPushButton("Reset Speed")
         self._speed_reset_btn.setObjectName("speed-reset-btn")
@@ -627,6 +702,21 @@ class EffectControlsPanel(BasePanel):
         apply_btn.setObjectName("primary-action")
         apply_btn.clicked.connect(self._apply)
         layout.addWidget(apply_btn)
+
+    def eventFilter(self, watched, event) -> bool:
+        # Keep the Speed / Duration controls inside the visible dock:
+        # other groups can force the scroll content wider than the
+        # viewport, which would push the presets/label off the right edge.
+        scroll = getattr(self, "_scroll", None)
+        if (
+            scroll is not None
+            and watched is scroll.viewport()
+            and event.type() == QEvent.Resize
+        ):
+            body = getattr(self, "_speed_body", None)
+            if body is not None:
+                body.setMaximumWidth(max(140, event.size().width() - 16))
+        return super().eventFilter(watched, event)
 
     def connect_signals(self) -> None:
         pass

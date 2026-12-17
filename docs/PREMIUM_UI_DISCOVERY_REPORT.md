@@ -674,3 +674,28 @@ go-ahead). `main`, tag `m9-rc1-safe` and `origin/windows-work` untouched.
   reverted because `test_clip_speed_w1` pins the original text.
 - No dock objectNames, tab groups, workspace presets, signals or tests were
   changed.
+
+## Follow-up: Speed / Duration narrow-dock fit (Phase 5)
+
+**Root cause:** the Effect Controls scroll content is forced to 545 px by
+other effect groups, while the dock viewport is ~205 px. The Speed /
+Duration body therefore stretched to ~519 px: the 4 presets laid out in one
+row (1.0x/2.0x landed off-screen), the checkbox text (484 px) ran past the
+right edge, and the speed spinbox arrows sat at the far right.
+
+**Fix (only `src/ui/panels/workspace.py`):**
+- The speed body now tracks the scroll viewport (`eventFilter` on the
+  viewport resize) and caps its width to the visible area, so every speed
+  control stays inside the dock.
+- Preset buttons moved from one `QHBoxLayout` row to a 2x2 `QGridLayout`
+  (all four presets visible at narrow width).
+- New `_WrappingCheckBox` paints the pinned full label
+  "Smooth Slow-Mo (Optical Flow / minterpolate)" wrapped over multiple
+  lines (text/tooltip unchanged, `heightForWidth` + resize reservation).
+- The "Timeline duration: …" readout wraps instead of clipping.
+
+**Verification:** real dock viewport 205 px → speed body 189 px; preset
+right edges 92/188, spin right edge 188, checkbox 189x56 painted in both
+themes. 97 tests passed (clip speed W1, workspace UI, colors, wiring,
+premiere layout, polish gaps2, paint smoke, premiere phase2 workspace, f2
+panels). No QSS, objectName, signal, workspace or test changes.
