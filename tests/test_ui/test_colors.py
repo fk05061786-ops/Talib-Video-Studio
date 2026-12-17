@@ -65,9 +65,12 @@ class TestColorExpansion(unittest.TestCase):
             asset = ROOT / "src" / "ui" / "assets" / name
             self.assertTrue(asset.is_file(), name)
             self.assertGreater(asset.stat().st_size, 0, name)
+        # Phase 4 moved QSS loading/expansion into src/ui/theme.py.
         main_src = (ROOT / "src" / "main.py").read_text(encoding="utf-8")
-        self.assertIn("spin_up.png", main_src)
-        self.assertIn("__SPIN_DOWN__", main_src)
+        self.assertIn("apply_theme(app, load_theme())", main_src)
+        theme_src = (ROOT / "src" / "ui" / "theme.py").read_text(encoding="utf-8")
+        self.assertIn("spin_up.png", theme_src)
+        self.assertIn("__SPIN_DOWN__", theme_src)
 
     def test_inline_hex_swept_to_palette(self):
         # THEME_PLAN.md phase 3: inline hex in panels/main window now
@@ -89,7 +92,8 @@ class TestColorExpansion(unittest.TestCase):
             for token in old_hexes:
                 self.assertNotIn(token, source, f"{rel} still has {token}")
         timeline = (ROOT / "src/ui/panels/timeline.py").read_text(encoding="utf-8")
-        self.assertIn("PALETTE", timeline)
+        # Phase 4: paint reads resolve the active palette at paint time.
+        self.assertIn("active_palette", timeline)
         workspace = (ROOT / "src/ui/panels/workspace.py").read_text(encoding="utf-8")
         self.assertNotIn("setStyleSheet", workspace)
         monitor = (ROOT / "src/ui/panels/monitor.py").read_text(encoding="utf-8")
@@ -185,12 +189,13 @@ class TestColorExpansion(unittest.TestCase):
         self.assertIn("ToolButtonTextBesideIcon", main_window)
         self.assertIn('icon_name="import"', main_window)
         self.assertIn('icon_name="export"', main_window)
-        self.assertIn('app_icon("open")', main_window)
-        self.assertIn('app_icon("save")', main_window)
+        self.assertIn('set_theme_icon(self._open_action, "open")', main_window)
+        self.assertIn('set_theme_icon(self._save_action, "save")', main_window)
         for rel in ("src/ui/player.py", "src/ui/panels/monitor.py"):
             source = (ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn('app_icon("play")', source, rel)
-            self.assertIn('app_icon("pause")', source, rel)
+            self.assertIn('set_theme_icon(', source, rel)
+            self.assertIn('"play"', source, rel)
+            self.assertIn('"pause"', source, rel)
 
         qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
         self.assertIn('QLabel[dangerText="true"]', qss)
@@ -246,6 +251,117 @@ class TestColorExpansion(unittest.TestCase):
         self.assertIn("QPushButton#tool-select:pressed", qss)
         self.assertIn("QPushButton#tool-select:focus", qss)
         self.assertNotIn("var(--", expand(qss))
+
+    def test_phase4_light_palette_complete(self):
+        # Phase 4: the light theme is a full alternative palette, so the
+        # same theme.qss expands completely against either theme.
+        from src.ui.colors import LIGHT_PALETTE, THEMES
+
+        self.assertEqual(set(LIGHT_PALETTE), set(PALETTE))
+        self.assertEqual(THEMES, {"dark": PALETTE, "light": LIGHT_PALETTE})
+        for name, value in LIGHT_PALETTE.items():
+            self.assertIsInstance(value, str, name)
+            self.assertTrue(value, name)
+        self.assertNotEqual(LIGHT_PALETTE["surface-1"], PALETTE["surface-1"])
+        # Dark stays the default and its values are untouched.
+        self.assertEqual(PALETTE["surface-1"], "#1f1f1f")
+
+    def test_phase4_expand_accepts_explicit_palette(self):
+        from src.ui.colors import LIGHT_PALETTE
+
+        self.assertEqual(
+            expand("color: var(--surface-1);", LIGHT_PALETTE),
+            f"color: {LIGHT_PALETTE['surface-1']};",
+        )
+        # Default expansion remains the dark palette regardless of the
+        # active theme so existing callers keep their output.
+        self.assertEqual(
+            expand("color: var(--surface-1);"),
+            f"color: {PALETTE['surface-1']};",
+        )
+
+    def test_phase4_active_theme_switch_and_restore(self):
+        from src.ui.colors import (
+            LIGHT_PALETTE,
+            active_palette,
+            active_theme,
+            set_active_theme,
+        )
+
+        self.assertEqual(active_theme(), "dark")
+        set_active_theme("light")
+        self.addCleanup(set_active_theme, "dark")
+        self.assertEqual(active_theme(), "light")
+        self.assertIs(active_palette(), LIGHT_PALETTE)
+        qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
+        expanded = expand(qss, active_palette())
+        self.assertNotIn("var(--", expanded)
+        self.assertIn(LIGHT_PALETTE["surface-1"], expanded)
+        with self.assertRaises(ValueError):
+            set_active_theme("nope")
+
+    def test_phase4_theme_preference_roundtrip(self):
+        import tempfile
+        from unittest import mock
+
+        from src.app import preferences
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ui_preferences.json"
+            self.assertEqual(preferences.load_preferences(path), {})
+            self.assertTrue(
+                preferences.save_preferences({"theme": "light"}, path)
+            )
+            self.assertEqual(
+                preferences.load_preferences(path)["theme"], "light"
+            )
+            with mock.patch.object(
+                preferences, "preferences_path", return_value=path
+            ):
+                self.assertEqual(preferences.load_theme(), "light")
+                self.assertTrue(preferences.save_theme("dark"))
+                self.assertEqual(preferences.load_theme(), "dark")
+            # Unknown persisted values and corrupt files fall back safely.
+            preferences.save_preferences({"theme": "bogus"}, path)
+            with mock.patch.object(
+                preferences, "preferences_path", return_value=path
+            ):
+                self.assertEqual(preferences.load_theme(), "dark")
+            path.write_text("not json", encoding="utf-8")
+            self.assertEqual(preferences.load_preferences(path), {})
+
+    def test_phase4_theme_switcher_wiring(self):
+        theme_src = (ROOT / "src" / "ui" / "theme.py").read_text(
+            encoding="utf-8"
+        )
+        main_src = (ROOT / "src" / "main.py").read_text(encoding="utf-8")
+        mw = (ROOT / "src" / "ui" / "main_window.py").read_text(
+            encoding="utf-8"
+        )
+        prefs = (ROOT / "src" / "app" / "preferences.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("def load_theme_sheet(", theme_src)
+        self.assertIn("def apply_theme(", theme_src)
+        self.assertIn("apply_theme(app, load_theme())", main_src)
+        self.assertIn("def load_theme(", prefs)
+        self.assertIn("def save_theme(", prefs)
+        self.assertIn("def set_theme(self, name: str)", mw)
+        self.assertIn('setObjectName(f"theme-{theme_name}")', mw)
+        self.assertIn("_theme_group.setExclusive(True)", mw)
+        # Every paint path resolves colors per paint (theme-aware).
+        for rel in (
+            "src/ui/panels/timeline.py",
+            "src/ui/preview_engine.py",
+            "src/ui/icons.py",
+            "src/ui/widgets/audio_meter.py",
+            "src/ui/panels/media_bin.py",
+        ):
+            self.assertIn(
+                "active_palette",
+                (ROOT / rel).read_text(encoding="utf-8"),
+                rel,
+            )
 
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:

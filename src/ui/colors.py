@@ -76,11 +76,116 @@ PALETTE = {
     "clip-hidden-overlay": "#AA141414",
     "transition-wash": "#2DFFFFFF",
     "preview-black": "#0a0a0a",  # == former QColor(10, 10, 10) fill
+    # Phase 4 (light theme): overlay text/background and menu selection
+    # foreground. Dark values keep the former literals exactly.
+    "overlay-bg": "rgba(0, 0, 0, 140)",
+    "overlay-fg": "#e6e6e6",  # == text-primary in dark
+    "menu-selected-fg": "#e6e6e6",  # == text-primary in dark
 }
 
 
-def expand(text: str) -> str:
-    """Replace ``var(--token)`` references with literal palette colors."""
-    for name, value in PALETTE.items():
+# Light theme (Phase 4): same key set as PALETTE so theme.qss expands
+# completely against either palette. Values are chosen for the same
+# Premiere-like NLE hierarchy on a light gray chrome: raised controls and
+# inputs are white, borders step down in gray, text is near-black, and the
+# accent/selection fills stay dark enough for white label text.
+LIGHT_PALETTE = {
+    "bg-dark": "#e9e9e9",  # timeline canvas / graphics views
+    "bg-mid": "#f5f5f5",  # panels and lists
+    "bg-light": "#ffffff",  # raised controls, inputs, indicators
+    "border-dark": "#c9c9c9",
+    "border-mid": "#b5b5b5",
+    "text-primary": "#1f1f1f",
+    "text-secondary": "#5c5c5c",
+    "panel-header-fg": "#ffffff",  # text on accent fills
+    "timecode-bg": "#101010",  # readout stays near-black in both themes
+    "timecode-fg": "#e6e6e6",
+    "accent-blue": "#2680eb",
+    "danger": "#c0392b",
+    "track-video": "#4a7aa8",
+    "track-audio": "#3d7a5f",
+    "selected": "#2680eb",
+    "panel-tab-bg": "#efefef",
+    "panel-tab-active-fg": "#1f1f1f",
+    "panel-header-bg": "#ececec",
+    "splitter-bg": "#dcdcdc",
+    "splitter-hover": "#2680eb",
+    "scrollbar-thumb": "#b8b8b8",
+    "disabled-fg": "#a3a3a3",
+    "checked-bg": "#2f5f8f",
+    "hover-bg": "#e0e0e0",
+    "separator-bg": "#dcdcdc",
+    "status-dirty": "#a66a00",
+    "status-timeline": "#4a6a85",
+    "status-ffmpeg": "#3a6ea5",
+    "status-ok": "#1e8e4e",
+    "meter-green": "#2ecc71",
+    "meter-yellow": "#f0c674",
+    "meter-red": "#e05a4e",
+    "surface-0": "#dcdcdc",
+    "surface-1": "#f2f2f2",
+    "surface-2": "#f7f7f7",
+    "surface-3": "#ffffff",
+    "surface-4": "#ececec",
+    "border-subtle": "#d6d6d6",
+    "border-strong": "#a8a8a8",
+    "border-focus": "#2680eb",
+    "toolbar-bg": "#f7f7f7",
+    "dock-title-bg": "#f7f7f7",
+    "text-tertiary": "#767676",
+    "accent-hover": "#1a6fd4",
+    "accent-pressed": "#14559f",
+    "selected-soft": "#2f5f8f",
+    "input-bg": "#ffffff",
+    "input-bg-focus": "#fafafa",
+    "success": "#1e8e4e",
+    "warning": "#a66a00",
+    "track-video-selected": "#5b8ab5",
+    "track-audio-selected": "#4d8b70",
+    "clip-hidden-overlay": "#AAFFFFFF",
+    "transition-wash": "#2D000000",
+    "preview-black": "#0a0a0a",
+    "overlay-bg": "rgba(0, 0, 0, 150)",
+    "overlay-fg": "#ffffff",
+    "menu-selected-fg": "#ffffff",
+}
+
+THEMES = {"dark": PALETTE, "light": LIGHT_PALETTE}
+DEFAULT_THEME = "dark"
+_active_theme = DEFAULT_THEME
+
+
+def theme_names():
+    """Return the available theme names."""
+    return tuple(THEMES)
+
+
+def active_theme() -> str:
+    """Return the currently selected theme name."""
+    return _active_theme
+
+
+def active_palette():
+    """Return the palette of the currently selected theme."""
+    return THEMES[_active_theme]
+
+
+def set_active_theme(name: str) -> None:
+    """Select the theme used by :func:`active_palette` (raises if unknown)."""
+    global _active_theme
+    if name not in THEMES:
+        raise ValueError(f"unknown theme: {name!r}")
+    _active_theme = name
+
+
+def expand(text: str, palette=None) -> str:
+    """Replace ``var(--token)`` references with literal palette colors.
+
+    Defaults to the dark palette so existing callers keep their output
+    regardless of the active theme; pass ``palette`` (or
+    ``active_palette()``) to expand against another theme.
+    """
+    colors = PALETTE if palette is None else palette
+    for name, value in colors.items():
         text = text.replace(f"var(--{name})", value)
     return text

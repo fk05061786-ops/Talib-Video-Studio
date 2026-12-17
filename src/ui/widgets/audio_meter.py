@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
 from src.core.audio_meter import linear_to_dbfs
-from src.ui.colors import PALETTE
+from src.ui.colors import active_palette
 
 MIN_DB = -48.0
 GREEN_MAX_DB = -9.0
@@ -101,7 +101,7 @@ class MasterAudioMeter(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override name
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)
-        painter.fillRect(self.rect(), QColor(PALETTE["bg-mid"]))
+        painter.fillRect(self.rect(), QColor(active_palette()["bg-mid"]))
 
         width = self.width()
         label_h = 14
@@ -118,13 +118,13 @@ class MasterAudioMeter(QWidget):
             return bottom - frac * bar_h
 
         zones = (
-            (MIN_DB, GREEN_MAX_DB, PALETTE["meter-green"]),
-            (GREEN_MAX_DB, YELLOW_MAX_DB, PALETTE["meter-yellow"]),
-            (YELLOW_MAX_DB, 0.0, PALETTE["meter-red"]),
+            (MIN_DB, GREEN_MAX_DB, active_palette()["meter-green"]),
+            (GREEN_MAX_DB, YELLOW_MAX_DB, active_palette()["meter-yellow"]),
+            (YELLOW_MAX_DB, 0.0, active_palette()["meter-red"]),
         )
         for index, linear in enumerate((self._left, self._right)):
             x = x0 + index * (track_w + gap)
-            painter.fillRect(int(x), int(top), track_w, int(bar_h), QColor(PALETTE["border-dark"]))
+            painter.fillRect(int(x), int(top), track_w, int(bar_h), QColor(active_palette()["border-dark"]))
             fill = _fraction(linear)
             if fill <= 0.0:
                 continue
@@ -143,13 +143,13 @@ class MasterAudioMeter(QWidget):
                 )
 
         painter.setFont(QFont("Segoe UI", 7))
-        painter.setPen(QColor(PALETTE["text-secondary"]))
+        painter.setPen(QColor(active_palette()["text-secondary"]))
         for db in (0.0, -12.0, -24.0, -36.0):
             y = y_for_db(db)
             painter.drawLine(x0 + total_w + 2, int(round(y)), x0 + total_w + 6, int(round(y)))
             painter.drawText(x0 + total_w + 8, int(round(y)) + 3, f"{int(db)}")
 
-        painter.setPen(QColor(PALETTE["text-secondary"]))
+        painter.setPen(QColor(active_palette()["text-secondary"]))
         labels = "L       R" if not self._expanded else "L           R"
         painter.drawText(2, self.height() - 4, labels)
         painter.end()

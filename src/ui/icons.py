@@ -3,7 +3,8 @@
 Icons are rendered with QPainter at 2x into 18px logical pixmaps, so no
 binary assets are needed and HiDPI stays sharp. Colors come from the
 palette: text-primary normally, disabled-fg for the disabled pixmap.
-Created lazily (a QGuiApplication must exist) and cached per name.
+Created lazily (a QGuiApplication must exist) and cached per name and
+active theme, so switching themes redraws them with the new palette.
 """
 
 from __future__ import annotations
@@ -14,11 +15,13 @@ from typing import Callable, Dict
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
-from src.ui.colors import PALETTE
+from src.ui.colors import active_palette, active_theme
 
 _SIZE = 18
 _SCALE = 2
-_CACHE: Dict[str, QIcon] = {}
+# Cache key is (name, theme): a theme switch must not reuse icons drawn
+# with the previous palette's colors.
+_CACHE: Dict[tuple, QIcon] = {}
 
 
 def _canvas(color: str) -> tuple[QPixmap, QPainter]:
@@ -230,21 +233,58 @@ def _render(name: str, color: str) -> QPixmap:
     return pixmap
 
 
+def clear_cache() -> None:
+    """Drop every cached icon (called when the theme changes)."""
+    _CACHE.clear()
+
+
 def app_icon(name: str) -> QIcon:
     """Return the cached flat icon for *name* (KeyError if unknown)."""
-    cached = _CACHE.get(name)
+    key = (name, active_theme())
+    cached = _CACHE.get(key)
     if cached is not None:
         return cached
     if name not in _DRAW:
         raise KeyError(f"unknown icon: {name!r}")
+    palette = active_palette()
     icon = QIcon()
-    normal = _render(name, PALETTE["text-primary"])
+    normal = _render(name, palette["text-primary"])
     icon.addPixmap(normal, QIcon.Normal, QIcon.Off)
     icon.addPixmap(normal, QIcon.Normal, QIcon.On)
     icon.addPixmap(normal, QIcon.Active, QIcon.Off)
-    icon.addPixmap(_render(name, PALETTE["disabled-fg"]), QIcon.Disabled, QIcon.Off)
+    icon.addPixmap(_render(name, palette["disabled-fg"]), QIcon.Disabled, QIcon.Off)
     icon.addPixmap(
-        _render(name, PALETTE["disabled-fg"]), QIcon.Disabled, QIcon.On
+        _render(name, palette["disabled-fg"]), QIcon.Disabled, QIcon.On
     )
-    _CACHE[name] = icon
+    _CACHE[key] = icon
     return icon
+
+
+def set_theme_icon(target, name: str) -> None:
+    """Set icon *name* on a QAction/QAbstractButton and tag it for re-theming."""
+    target.setIcon(app_icon(name))
+    target.setProperty("themeIconName", name)
+
+
+def reapply_theme_icons(app) -> None:
+    """Refresh every icon tagged by :func:`set_theme_icon` after a switch."""
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QAbstractButton
+
+    seen = set()
+
+    def refresh(target) -> None:
+        if id(target) in seen:
+            return
+        seen.add(id(target))
+        name = target.property("themeIconName")
+        if name:
+            target.setIcon(app_icon(str(name)))
+
+    for widget in app.allWidgets():
+        if isinstance(widget, QAbstractButton):
+            refresh(widget)
+        for action in widget.actions():
+            refresh(action)
+        for action in widget.findChildren(QAction):
+            refresh(action)

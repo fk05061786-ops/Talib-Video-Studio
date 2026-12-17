@@ -36,7 +36,7 @@ from src.core.preview_pacing import FramePacer
 from src.core.preview_timeline import map_frame, timeline_revision
 from src.core.timeline_ops import ms_from_frame
 from src.core.undo import TimelineState
-from src.ui.colors import PALETTE
+from src.ui.colors import active_palette
 
 SEEK_THROTTLE_MS = 12
 
@@ -66,7 +66,7 @@ class FrameDisplayWidget(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(PALETTE["preview-black"]))
+        painter.fillRect(self.rect(), QColor(active_palette()["preview-black"]))
         if self._image.isNull():
             return
         scaled = self._image.scaled(

@@ -43,7 +43,9 @@ from PySide6.QtWidgets import (
 )
 
 from .dialogs import show_import_dialog, show_export_dialog, show_ffmpeg_settings, show_import_files_dialog, show_import_folder_dialog
-from .icons import app_icon
+from .icons import set_theme_icon
+from .theme import apply_theme
+from src.app import preferences
 from .panels import (
     CaptionsPanel,
     ColorPanel,
@@ -91,6 +93,7 @@ from src.app.startup import init_effect_registry
 from src.utils.ffmpeg import export_kwargs
 from src.utils.ffmpeg_manager import FFmpegManager
 from src.app.session import Session
+from src.ui.colors import active_theme
 from src.ui.preview_engine import PreviewEngine
 
 logger = logging.getLogger(__name__)
@@ -400,15 +403,16 @@ class MainWindow(QMainWindow):
         self._configure_ffmpeg_action = QAction("Configure FFmpeg...", self)
         self._configure_ffmpeg_action.triggered.connect(self.configure_ffmpeg)
         # Premium Phase 2 icons (beside unchanged texts; also shown in menus).
-        self._undo_action.setIcon(app_icon("undo"))
-        self._redo_action.setIcon(app_icon("redo"))
-        self._redo_alt_action.setIcon(app_icon("redo"))
-        self._open_action.setIcon(app_icon("open"))
-        self._save_action.setIcon(app_icon("save"))
-        self._save_as_action.setIcon(app_icon("save"))
-        self._generate_proxy_action.setIcon(app_icon("proxy"))
-        self._use_proxies_action.setIcon(app_icon("proxy"))
-        self._configure_ffmpeg_action.setIcon(app_icon("configure"))
+        # Phase 4: tagged via set_theme_icon so a theme switch redraws them.
+        set_theme_icon(self._undo_action, "undo")
+        set_theme_icon(self._redo_action, "redo")
+        set_theme_icon(self._redo_alt_action, "redo")
+        set_theme_icon(self._open_action, "open")
+        set_theme_icon(self._save_action, "save")
+        set_theme_icon(self._save_as_action, "save")
+        set_theme_icon(self._generate_proxy_action, "proxy")
+        set_theme_icon(self._use_proxies_action, "proxy")
+        set_theme_icon(self._configure_ffmpeg_action, "configure")
         for action in (
             self._undo_action,
             self._redo_action,
@@ -433,7 +437,7 @@ class MainWindow(QMainWindow):
         def tool(text: str, slot, enabled: bool = True, icon_name=None) -> QAction:
             action = QAction(text, self)
             if icon_name:
-                action.setIcon(app_icon(icon_name))
+                set_theme_icon(action, icon_name)
             action.triggered.connect(slot)
             action.setEnabled(enabled)
             toolbar.addAction(action)
@@ -721,6 +725,27 @@ class MainWindow(QMainWindow):
             view_menu.addAction(action)
             self._panel_actions[dock.objectName()] = action
 
+        # Phase 4: exclusive Dark/Light theme switcher (dark is default).
+        # Dock objectNames, tab groups and presets are unaffected.
+        theme_menu = view_menu.addMenu("Theme")
+        self._theme_group = QActionGroup(self)
+        self._theme_group.setExclusive(True)
+        self._theme_actions = {}
+        for theme_name, theme_label in (
+            ("dark", "Dark Theme"),
+            ("light", "Light Theme"),
+        ):
+            theme_action = QAction(theme_label, self)
+            theme_action.setObjectName(f"theme-{theme_name}")
+            theme_action.setCheckable(True)
+            theme_action.setChecked(active_theme() == theme_name)
+            theme_action.triggered.connect(
+                lambda _checked=False, n=theme_name: self.set_theme(n)
+            )
+            self._theme_group.addAction(theme_action)
+            self._theme_actions[theme_name] = theme_action
+            theme_menu.addAction(theme_action)
+
         workspace_menu = menu_bar.addMenu("Workspace")
         item(workspace_menu, "Save Workspace", self.save_workspace)
         item(workspace_menu, "Restore Workspace", self.restore_workspace)
@@ -729,6 +754,18 @@ class MainWindow(QMainWindow):
         help_menu = menu_bar.addMenu("Help")
         item(help_menu, "Keyboard Shortcuts", self.show_keyboard_shortcuts)
         item(help_menu, "About Talib Video Studio", self.show_about)
+
+    def set_theme(self, name: str) -> bool:
+        """Switch the UI theme live and persist it for the next launch."""
+        if not apply_theme(QApplication.instance(), name):
+            return False
+        if hasattr(self, "_session"):
+            self._session.ui_preferences["theme"] = name
+        preferences.save_theme(name)
+        action = getattr(self, "_theme_actions", {}).get(name)
+        if action is not None:
+            action.setChecked(True)
+        return True
 
     def show_about(self) -> None:
         """Show application version and environment info."""

@@ -547,3 +547,71 @@ needs second palette + `expand()` parameterization + session wiring +
 class merge, animations, custom window frame.
 
 Stopping here for approval — no commit/push, no Phase 4 started.
+
+---
+
+# Phase 4 Summary — Light Theme + Live Switcher (branch `premium-ui`, uncommitted)
+
+**Status:** Implemented on branch `premium-ui` from `dfcd94f…`. No commit,
+no push. `main` (`9bf769d…`), tag `m9-rc1-safe` (`e967bc1…`) and
+`origin/windows-work` untouched.
+
+## What changed (13 modified + 2 new incl. this report)
+
+1. **`src/ui/colors.py`** — `LIGHT_PALETTE` with the complete dark key set,
+   `THEMES = {"dark": PALETTE, "light": LIGHT_PALETTE}`, `DEFAULT_THEME`,
+   active-theme state with `theme_names()` / `active_theme()` /
+   `active_palette()` / `set_active_theme()` (raises on unknown), and
+   `expand(text, palette=None)` which still defaults to dark. Three new
+   tokens (`overlay-bg`, `overlay-fg`, `menu-selected-fg`) whose dark values
+   are the former literals, so the dark sheet renders identically.
+2. **`src/ui/theme.qss`** — monitor overlay now uses
+   `var(--overlay-fg)` / `var(--overlay-bg)` (no rgba literal); menu bar and
+   menu selected items use `var(--menu-selected-fg)` so selection text stays
+   readable in both themes.
+3. **`src/ui/theme.py`** (new) — `theme_qss_path()`, `load_theme_sheet(theme)`
+   (expands against that theme's palette and wires the spin-arrow PNGs),
+   `apply_theme(app, theme)` (sets the active theme, stylesheet, and re-themes
+   icons; `False` when unavailable).
+4. **`src/app/preferences.py`** (new) — JSON preferences under
+   `user_data_dir()/ui_preferences.json`; tolerant `load_preferences`,
+   `save_preferences`, `load_theme()` (validates, falls back to dark) and
+   `save_theme()`.
+5. **`src/main.py`** — startup now `apply_theme(app, load_theme())`; the
+   expansion/spin substitution block moved into `theme.py`.
+6. **`src/ui/main_window.py`** — View ▸ Theme submenu with an exclusive
+   `QActionGroup` (`theme-dark` / `theme-light` objectNames), `set_theme()`
+   applies live, updates the session preference and persists it.
+7. **`src/ui/icons.py`** — cache keyed by `(name, active_theme())`, colors read
+   `active_palette()`, new `set_theme_icon()` tags targets with a
+   `themeIconName` property, and `reapply_theme_icons()` redraws them after a
+   switch.
+8. **Paint paths** — `timeline.py`, `preview_engine.py`, `audio_meter.py`,
+   `media_bin.py` now resolve `active_palette()` per paint; `player.py` and
+   `monitor.py` use `set_theme_icon()` so play/pause swaps stay tagged.
+9. **`tests/test_ui/test_colors.py`** — new Phase 4 tests (light palette key
+   completeness, explicit-palette expansion, active-theme switch/restore,
+   preferences round-trip incl. corrupt file, switcher wiring). Two legacy
+   source-location assertions were moved with the code: the spin-arrow check
+   now reads `theme.py`, and the timeline check now looks for
+   `active_palette` instead of `PALETTE` (same intent: no inline hex).
+
+## Verification
+
+- `test_colors` + `test_premiere_phase1_theme` + `test_clip_properties_dialog`:
+  **24 passed**.
+- Broader batch (premiere layout/phase2-workspace/phase3/phase4/gaps, workspace
+  UI, media-bin ×4, export ×2, f2 panels, polish gaps2, transitions W2, paint
+  smoke, phase6 bugfixes, wiring): **177 passed**, 1 pre-existing QMouseEvent
+  deprecation warning.
+- Offscreen smoke (`QT_QPA_PLATFORM=offscreen`): dark applies by default with
+  no leftover tokens; `MainWindow` starts with Dark checked; switching to
+  Light updates the stylesheet, redraws icons into the light cache, writes
+  `"light"` to the preferences file, and leaves workspace save/restore
+  round-tripping exactly; switching back restores dark and persists it;
+  every token expands in both palettes.
+
+## Deliberately NOT done
+
+No dock/objectName/signal/workspace changes, no monitor class merge, no
+animations, no custom frame, no commit/push. Stopping here for approval.

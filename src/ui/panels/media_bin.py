@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from src.ui.panels.base_panel import BasePanel
 from src.app.project import Bin, MediaClip
 from src.core.media_cache import MediaAssetCache
-from src.ui.colors import PALETTE
+from src.ui.colors import active_palette
 from src.ui.dialogs import ClipPropertiesDialog
 
 logger = logging.getLogger(__name__)
@@ -627,7 +627,7 @@ class MediaBinPanel(BasePanel):
                     text = f"⚠ OFFLINE — {text}"
                 item = QListWidgetItem(text)
                 if not exists:
-                    item.setForeground(QColor(PALETTE["danger"]))
+                    item.setForeground(QColor(active_palette()["danger"]))
                 item.setData(Qt.UserRole, clip.id)
                 item.setFlags(item.flags() | Qt.ItemIsDragEnabled)
                 item.setToolTip(f"{_clip_label(clip)}\n{clip.path}")

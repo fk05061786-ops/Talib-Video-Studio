@@ -72,8 +72,8 @@ QLabel[objectName="panel-title"] { font-weight: bold; font-size: 14px; color: va
 QLabel[objectName="monitor-label"] { color: var(--text-secondary); font-size: 12px; }
 QLabel[objectName="in-out-display"] { color: var(--text-secondary); font-size: 11px; }
 QLabel[objectName="monitor-overlay"] {
-    color: var(--text-primary);
-    background-color: rgba(0, 0, 0, 140);
+    color: var(--overlay-fg);
+    background-color: var(--overlay-bg);
     font-family: "Courier New", monospace;
     font-size: 10px;
     padding: 2px;
@@ -187,10 +187,10 @@ QStatusBar QLabel { padding: 2px 6px; font-size: 11px; }
 
 QMenuBar { background-color: var(--surface-2); color: var(--text-primary); }
 QMenuBar::item { padding: 6px 10px; border-radius: 3px; }
-QMenuBar::item:selected { background-color: var(--selected); }
+QMenuBar::item:selected { background-color: var(--selected); color: var(--menu-selected-fg); }
 QMenu { background-color: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px; }
 QMenu::item { padding: 6px 24px; border-radius: 3px; }
-QMenu::item:selected { background-color: var(--selected); }
+QMenu::item:selected { background-color: var(--selected); color: var(--menu-selected-fg); }
 QMenu::separator { height: 1px; background: var(--border-subtle); margin: 6px 8px; }
 
 QToolTip { background-color: var(--surface-3); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: 4px; padding: 5px 7px; }

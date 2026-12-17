@@ -27,7 +27,8 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from src.ui.main_window import MainWindow
-from src.ui.colors import expand
+from src.ui.theme import apply_theme
+from src.app.preferences import load_theme
 from src.app.startup import init_effect_registry
 from src.utils.packaging import bundle_dir, user_log_dir
 from src.utils.ffmpeg_manager import FFmpegManager
@@ -315,19 +316,10 @@ def main() -> None:
         registry = None
 
     app = QApplication(sys.argv)
-    theme_path = bundle_dir() / "src" / "ui" / "theme.qss"
-    if theme_path.is_file():
-        sheet = expand(theme_path.read_text(encoding="utf-8"))
-        # Arrow glyphs are PNGs (QSS-only arrows win no glyph under a
-        # stylesheet); substitute absolute bundle paths for url().
-        sheet = sheet.replace(
-            "__SPIN_UP__",
-            (theme_path.parent / "assets" / "spin_up.png").as_posix(),
-        ).replace(
-            "__SPIN_DOWN__",
-            (theme_path.parent / "assets" / "spin_down.png").as_posix(),
-        )
-        app.setStyleSheet(sheet)
+    # Apply the persisted theme (dark by default). theme.qss is expanded
+    # against the theme palette and its arrow PNG placeholders get
+    # bundle-absolute paths; a missing file leaves Qt's default style.
+    apply_theme(app, load_theme())
 
     icon_path = bundle_dir() / "src" / "ui" / "assets" / "app.ico"
     if icon_path.is_file():

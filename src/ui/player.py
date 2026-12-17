@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 
 from src.core.timeline_ops import frame_from_ms, ms_from_frame
 from src.core.timecode import format_timecode, parse_timecode, shuttle_rate_after
-from src.ui.icons import app_icon
+from src.ui.icons import set_theme_icon
 from src.ui.preview_engine import FrameDisplayWidget
 
 
@@ -100,17 +100,17 @@ class VideoPlayerWidget(QWidget):
         top_controls = QHBoxLayout()
         self.play_btn = QPushButton("Play")
         self.play_btn.setObjectName("play_btn")
-        self.play_btn.setIcon(app_icon("play"))
+        set_theme_icon(self.play_btn, "play")
         self.play_btn.clicked.connect(self._toggle_play)
 
         self.pause_btn = QPushButton("Pause")
         self.pause_btn.setObjectName("pause_btn")
-        self.pause_btn.setIcon(app_icon("pause"))
+        set_theme_icon(self.pause_btn, "pause")
         self.pause_btn.clicked.connect(self._toggle_pause)
 
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("stop_btn")
-        self.stop_btn.setIcon(app_icon("stop"))
+        set_theme_icon(self.stop_btn, "stop")
         self.stop_btn.clicked.connect(self._stop)
 
         self.goto_start_btn = QPushButton("|◀")
@@ -131,7 +131,7 @@ class VideoPlayerWidget(QWidget):
         self.goto_end_btn.clicked.connect(self.goto_end)
         self.fullscreen_btn = QPushButton("Fullscreen")
         self.fullscreen_btn.setObjectName("fullscreen_btn")
-        self.fullscreen_btn.setIcon(app_icon("fullscreen"))
+        set_theme_icon(self.fullscreen_btn, "fullscreen")
         self.fullscreen_btn.setToolTip("Toggle fullscreen monitor")
         self.fullscreen_btn.setCheckable(True)
         self.fullscreen_btn.toggled.connect(self._toggle_fullscreen)
@@ -665,20 +665,20 @@ class VideoPlayerWidget(QWidget):
         """
         if state == QMediaPlayer.PlayingState:
             self.play_btn.setText("Pause")
-            self.play_btn.setIcon(app_icon("pause"))
+            set_theme_icon(self.play_btn, "pause")
             self.pause_btn.setText("Play")
-            self.pause_btn.setIcon(app_icon("play"))
+            set_theme_icon(self.pause_btn, "play")
             self._is_playing = True
         elif state == QMediaPlayer.PausedState:
             self.play_btn.setText("Play")
-            self.play_btn.setIcon(app_icon("play"))
+            set_theme_icon(self.play_btn, "play")
             self.pause_btn.setText("Pause")
-            self.pause_btn.setIcon(app_icon("pause"))
+            set_theme_icon(self.pause_btn, "pause")
             self._is_playing = False
         elif state == QMediaPlayer.StoppedState:
             self.play_btn.setText("Play")
-            self.play_btn.setIcon(app_icon("play"))
+            set_theme_icon(self.play_btn, "play")
             self.pause_btn.setText("Pause")
-            self.pause_btn.setIcon(app_icon("pause"))
+            set_theme_icon(self.pause_btn, "pause")
             self._is_playing = False
             self._update_time_labels()

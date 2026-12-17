@@ -53,7 +53,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
-from src.ui.colors import PALETTE
+from src.ui.colors import active_palette
 from src.ui.panels.base_panel import BasePanel
 from src.core.audio_meter import compute_meter_level
 from src.core.chroma import normalize_chroma
@@ -259,11 +259,11 @@ class VisualClipItem(QGraphicsItem):
         else:
             is_audio = self.is_audio
         if self.isSelected():
-            color = QColor(PALETTE["selected"])
+            color = QColor(active_palette()["selected"])
         elif is_audio:
-            color = QColor(PALETTE["track-audio"])
+            color = QColor(active_palette()["track-audio"])
         else:
-            color = QColor(PALETTE["track-video"])
+            color = QColor(active_palette()["track-video"])
         painter.setBrush(QBrush(color))
         painter.setPen(QPen(color.lighter(125), 1))
         painter.drawRoundedRect(self.boundingRect(), 4, 4)
@@ -272,7 +272,7 @@ class VisualClipItem(QGraphicsItem):
             int(self.clip_data.get("track_index", 0))
         )
         if hidden:
-            painter.setBrush(QBrush(QColor(PALETTE["clip-hidden-overlay"])))
+            painter.setBrush(QBrush(QColor(active_palette()["clip-hidden-overlay"])))
             painter.drawRoundedRect(self.boundingRect(), 4, 4)
 
         if self.thumbnails:
@@ -288,27 +288,27 @@ class VisualClipItem(QGraphicsItem):
                     QRectF(crop_x, crop_y, crop_w, crop_h),
                 )
         elif not is_audio:
-            painter.setPen(QPen(QColor(PALETTE["track-video"]).lighter(140), 1))
+            painter.setPen(QPen(QColor(active_palette()["track-video"]).lighter(140), 1))
             painter.drawLine(4, 32, max(4, self.w - 4), 32)
 
         if is_audio and self.waveform:
             buckets = min(len(self.waveform), max(8, int(self.w) // 2))
             peaks = resample_peaks(self.waveform, buckets)
-            painter.setPen(QPen(QColor(PALETTE["track-audio"]).lighter(230), 1))
+            painter.setPen(QPen(QColor(active_palette()["track-audio"]).lighter(230), 1))
             for x, top, bottom in peaks_to_bars(peaks, self.w - 8, self.h - 22):
                 painter.drawLine(4 + x, 18 + top, 4 + x, 18 + bottom)
         elif is_audio:
-            painter.setPen(QPen(QColor(PALETTE["track-audio"]).lighter(185), 1))
+            painter.setPen(QPen(QColor(active_palette()["track-audio"]).lighter(185), 1))
             painter.drawLine(4, 18 + self.h / 2, 4 + self.w - 8, 18 + self.h / 2)
 
         if self.transition_in_ms > 0:
             width = min(self.w / 2, self.transition_in_ms * self.ms_to_px)
             painter.fillRect(
-                QRectF(0, 0, width, self.h), QBrush(QColor(PALETTE["transition-wash"]))
+                QRectF(0, 0, width, self.h), QBrush(QColor(active_palette()["transition-wash"]))
             )
             # Phase W2 junction badge: accent edge + kind chip so an
             # active transition is visible at a glance on the timeline.
-            painter.setPen(QPen(QColor(PALETTE["selected"]), 2))
+            painter.setPen(QPen(QColor(active_palette()["selected"]), 2))
             painter.drawLine(1.5, 3, 1.5, int(self.h) - 3)
             if width >= 28:
                 self._paint_transition_chip(
@@ -318,9 +318,9 @@ class VisualClipItem(QGraphicsItem):
             width = min(self.w / 2, self.transition_out_ms * self.ms_to_px)
             painter.fillRect(
                 QRectF(self.w - width, 0, width, self.h),
-                QBrush(QColor(PALETTE["transition-wash"])),
+                QBrush(QColor(active_palette()["transition-wash"])),
             )
-            painter.setPen(QPen(QColor(PALETTE["selected"]), 2))
+            painter.setPen(QPen(QColor(active_palette()["selected"]), 2))
             painter.drawLine(
                 self.w - 1.5, 3, self.w - 1.5, int(self.h) - 3
             )
@@ -332,7 +332,7 @@ class VisualClipItem(QGraphicsItem):
                 )
 
         if self.isSelected():
-            painter.setPen(QPen(QColor(PALETTE["selected"]).lighter(175), 2))
+            painter.setPen(QPen(QColor(active_palette()["selected"]).lighter(175), 2))
             painter.drawLine(3, 4, 3, int(self.h) - 4)
             painter.drawLine(int(self.w) - 3, 4, int(self.w) - 3, int(self.h) - 4)
 
@@ -347,7 +347,7 @@ class VisualClipItem(QGraphicsItem):
     def _paint_transition_chip(self, painter, x: float, label: str) -> None:
         """Draw the small kind chip marking a transition junction."""
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(QColor(PALETTE["selected"])))
+        painter.setBrush(QBrush(QColor(active_palette()["selected"])))
         painter.drawRoundedRect(QRectF(x, 3, 24, 12), 3, 3)
         painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
         painter.setPen(QPen(Qt.white))
@@ -456,7 +456,7 @@ class PlayheadItem(QGraphicsLineItem):
 
     def __init__(self, scene_height: float):
         super().__init__(0, 0, 0, scene_height)
-        self.setPen(QPen(QColor(PALETTE["danger"]), 2))
+        self.setPen(QPen(QColor(active_palette()["danger"]), 2))
         self.setZValue(100)
 
 
@@ -473,7 +473,7 @@ class TimelineView(QGraphicsView):
         """Draw the time ruler band and the empty-state hint overlay."""
         super().drawForeground(painter, rect)
         if not self._panel.clip_count():
-            painter.setPen(QColor(PALETTE["text-secondary"]))
+            painter.setPen(QColor(active_palette()["text-secondary"]))
             painter.drawText(
                 self.viewport().rect(),
                 Qt.AlignCenter,
@@ -485,7 +485,7 @@ class TimelineView(QGraphicsView):
         """Draw the time ruler across the top band of the scene."""
         painter.fillRect(
             QRectF(rect.left(), 0, rect.width(), RULER_HEIGHT),
-            QColor(PALETTE["bg-dark"]),
+            QColor(active_palette()["bg-dark"]),
         )
         scale = self._panel._scale()
         if scale <= 0:
@@ -500,7 +500,7 @@ class TimelineView(QGraphicsView):
             and range_out is not None
             and range_out > range_in
         ):
-            band_fill = QColor(PALETTE["accent-blue"])
+            band_fill = QColor(active_palette()["accent-blue"])
             band_fill.setAlpha(70)
             band_x1 = max(float(rect.left()), int(range_in) * scale)
             band_x2 = min(
@@ -511,14 +511,14 @@ class TimelineView(QGraphicsView):
                     QRectF(band_x1, 0, band_x2 - band_x1, RULER_HEIGHT),
                     band_fill,
                 )
-                painter.setPen(QPen(QColor(PALETTE["accent-blue"]), 1))
+                painter.setPen(QPen(QColor(active_palette()["accent-blue"]), 1))
                 painter.drawLine(
                     QPointF(band_x1, 0), QPointF(band_x1, RULER_HEIGHT)
                 )
                 painter.drawLine(
                     QPointF(band_x2, 0), QPointF(band_x2, RULER_HEIGHT)
                 )
-        painter.setPen(QPen(QColor(PALETTE["border-mid"]), 1))
+        painter.setPen(QPen(QColor(active_palette()["border-mid"]), 1))
         painter.drawLine(QPointF(rect.left(), RULER_HEIGHT), QPointF(right, RULER_HEIGHT))
         sec_px = 1000.0 * scale
         step = next(
@@ -530,15 +530,15 @@ class TimelineView(QGraphicsView):
         tick = first
         while tick <= last:
             x = tick * sec_px
-            painter.setPen(QPen(QColor(PALETTE["border-mid"]), 1))
+            painter.setPen(QPen(QColor(active_palette()["border-mid"]), 1))
             painter.drawLine(QPointF(x, RULER_HEIGHT - 8), QPointF(x, RULER_HEIGHT))
             minutes, seconds = divmod(int(tick), 60)
-            painter.setPen(QColor(PALETTE["text-secondary"]))
+            painter.setPen(QColor(active_palette()["text-secondary"]))
             painter.drawText(QPointF(x + 3, 12), f"{minutes}:{seconds:02d}")
             mid = tick + step / 2.0
             if mid <= last:
                 mid_x = mid * sec_px
-                painter.setPen(QPen(QColor(PALETTE["border-dark"]), 1))
+                painter.setPen(QPen(QColor(active_palette()["border-dark"]), 1))
                 painter.drawLine(
                     QPointF(mid_x, RULER_HEIGHT - 4), QPointF(mid_x, RULER_HEIGHT)
                 )
@@ -984,7 +984,7 @@ class TimelinePanel(BasePanel):
         container_layout.addLayout(self.headers_vbox)
 
         self.scene = QGraphicsScene()
-        self.scene.setBackgroundBrush(QBrush(QColor(PALETTE["bg-dark"])))
+        self.scene.setBackgroundBrush(QBrush(QColor(active_palette()["bg-dark"])))
 
         self.view = TimelineView(self.scene, self)
         self.view.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -3164,7 +3164,7 @@ class TimelinePanel(BasePanel):
                 "time_ms": time_ms,
                 "label": name,
                 "duration_ms": 0,
-                "color": PALETTE["panel-header-fg"],
+                "color": active_palette()["panel-header-fg"],
                 "notes": "",
             }
         )
@@ -3261,7 +3261,7 @@ class TimelinePanel(BasePanel):
         for marker in self._markers:
             # Phase 3 (Step 3.4): marker colour is the status-dirty token
             # (amber) — no literal colour in painting code.
-            marker_color = QColor(PALETTE["status-dirty"])
+            marker_color = QColor(active_palette()["status-dirty"])
             line = QGraphicsLineItem(0, RULER_HEIGHT, 0, height)
             line.setPen(QPen(marker_color, 2))
             line.setPos(int(marker["time_ms"]) * scale, 0)

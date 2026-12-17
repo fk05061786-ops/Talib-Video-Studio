@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 
-from src.ui.icons import app_icon
+from src.ui.icons import set_theme_icon
 from src.ui.panels.base_panel import BasePanel
 from src.ui.preview_engine import FrameDisplayWidget, PreviewEngine
 from src.core.media import get_media_info
@@ -343,19 +343,19 @@ class MonitorPanel(BasePanel):
         self._goto_start_btn.setObjectName("goto_start_btn")
         self._goto_start_btn.clicked.connect(self.goto_start)
         self._step_back_btn = QPushButton("< Frame")
-        self._step_back_btn.setIcon(app_icon("prev-frame"))
+        set_theme_icon(self._step_back_btn, "prev-frame")
         self._step_back_btn.clicked.connect(lambda: self.step_frame(-1))
         self._play_btn = QPushButton("Play")
-        self._play_btn.setIcon(app_icon("play"))
+        set_theme_icon(self._play_btn, "play")
         self._play_btn.clicked.connect(self._toggle_play)
         self._pause_btn = QPushButton("Pause")
-        self._pause_btn.setIcon(app_icon("pause"))
+        set_theme_icon(self._pause_btn, "pause")
         self._pause_btn.clicked.connect(self._toggle_pause)
         self._stop_btn = QPushButton("Stop")
-        self._stop_btn.setIcon(app_icon("stop"))
+        set_theme_icon(self._stop_btn, "stop")
         self._stop_btn.clicked.connect(self._stop)
         self._step_fwd_btn = QPushButton("Frame >")
-        self._step_fwd_btn.setIcon(app_icon("next-frame"))
+        set_theme_icon(self._step_fwd_btn, "next-frame")
         self._step_fwd_btn.clicked.connect(lambda: self.step_frame(1))
         self._goto_end_btn = QPushButton("▶|")
         self._goto_end_btn.setObjectName("goto_end_btn")
@@ -876,7 +876,7 @@ class MonitorPanel(BasePanel):
             return
         playing = state == QMediaPlayer.PlayingState
         self._play_btn.setText("Pause" if playing else "Play")
-        self._play_btn.setIcon(app_icon("pause" if playing else "play"))
+        set_theme_icon(self._play_btn, "pause" if playing else "play")
 
     # ------------------------------------------------------------------
     # Playback control helpers
