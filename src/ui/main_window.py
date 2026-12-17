@@ -414,6 +414,10 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("Main", self)
         toolbar.setObjectName("main_toolbar")
         toolbar.setMovable(False)
+        # Premium Phase 1 chrome: text-only toolbar buttons lock the
+        # current label layout (icons are a later phase) so toolbar
+        # height/spacing in theme.qss stays stable.
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextOnly)
 
         def tool(text: str, slot, enabled: bool = True) -> QAction:
             action = QAction(text, self)
@@ -497,6 +501,9 @@ class MainWindow(QMainWindow):
         self._main_splitter.setStretchFactor(0, 3)
         self._main_splitter.setStretchFactor(1, 2)
         self._main_splitter.setChildrenCollapsible(False)
+        # Match the 5px handle in theme.qss explicitly (workspace
+        # save/restore persists sizes, not handle width).
+        self._main_splitter.setHandleWidth(5)
         self._video_player.setMinimumSize(320, 180)
         self._timeline_panel.setMinimumHeight(180)
         self.setCentralWidget(self._main_splitter)

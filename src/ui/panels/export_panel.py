@@ -70,7 +70,6 @@ def set_combo_item_enabled(combo: QComboBox, index: int, enabled: bool) -> None:
     if item is not None:
         item.setEnabled(enabled)
 from src.app.project import MediaClip
-from src.ui.colors import expand
 
 
 def _num_or(value: Any, default: float) -> float:
@@ -202,7 +201,6 @@ class ExportPanel(BasePanel):
 
         header = QLabel("Export Panel")
         header.setObjectName("panel-title")
-        header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         main_layout.addWidget(header)
 
         # Scroll area keeps the Export button reachable in short docks
@@ -217,8 +215,7 @@ class ExportPanel(BasePanel):
 
         # Settings
         settings_frame = QFrame()
-        settings_frame.setObjectName("panel-container")
-        settings_frame.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-dark);"))
+        settings_frame.setObjectName("panel-container-raised")
         settings_layout = QVBoxLayout(settings_frame)
         settings_layout.setContentsMargins(8, 8, 8, 8)
 
@@ -417,8 +414,7 @@ class ExportPanel(BasePanel):
 
         # Progress
         self._progress_frame = QFrame()
-        self._progress_frame.setObjectName("panel-container")
-        self._progress_frame.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-dark);"))
+        self._progress_frame.setObjectName("panel-container-raised")
         progress_layout = QVBoxLayout(self._progress_frame)
         self._progress_label = QLabel("Export Status: idle")
         self._progress_bar = QProgressBar()

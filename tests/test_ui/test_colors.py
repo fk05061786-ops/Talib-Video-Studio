@@ -98,6 +98,65 @@ class TestColorExpansion(unittest.TestCase):
         self.assertNotIn("#2ecc71", main_window)
         self.assertIn('setProperty(\n            "ffmpegState"', main_window)
 
+    def test_premium_phase1_semantic_tokens(self):
+        # Premium Phase 1: additive semantic layer; legacy pinned values
+        # above must not move (saved themes/workspaces rely on them).
+        expected_aliases = {
+            "surface-1": PALETTE["bg-dark"],
+            "surface-2": PALETTE["bg-mid"],
+            "surface-3": PALETTE["bg-light"],
+            "border-strong": PALETTE["scrollbar-thumb"],
+            "border-focus": PALETTE["accent-blue"],
+            "toolbar-bg": PALETTE["bg-mid"],
+            "dock-title-bg": PALETTE["panel-tab-bg"],
+            "selected-soft": PALETTE["checked-bg"],
+            "input-bg": PALETTE["bg-light"],
+            "input-bg-focus": PALETTE["bg-mid"],
+            "success": PALETTE["status-ok"],
+            "warning": PALETTE["status-dirty"],
+        }
+        for name, value in expected_aliases.items():
+            self.assertEqual(PALETTE[name], value, name)
+        for name in (
+            "surface-0", "surface-4", "border-subtle", "text-tertiary",
+            "accent-hover", "accent-pressed", "track-video-selected",
+            "track-audio-selected", "clip-hidden-overlay",
+            "transition-wash", "preview-black",
+        ):
+            self.assertIn(name, PALETTE, name)
+        # Every semantic token expands like the legacy ones.
+        expanded = expand("color: var(--surface-3);")
+        self.assertIn(PALETTE["surface-3"], expanded)
+        self.assertNotIn("var(--", expanded)
+        # Paint-only 8-digit tokens are Qt #AARRGGBB strings and must
+        # decode to the exact former QColor(r, g, b, a) literals.
+        from PySide6.QtGui import QColor
+
+        hidden = QColor(PALETTE["clip-hidden-overlay"])
+        self.assertTrue(hidden.isValid())
+        self.assertEqual(
+            (hidden.red(), hidden.green(), hidden.blue(), hidden.alpha()),
+            (20, 20, 20, 170),
+        )
+        wash = QColor(PALETTE["transition-wash"])
+        self.assertTrue(wash.isValid())
+        self.assertEqual(
+            (wash.red(), wash.green(), wash.blue(), wash.alpha()),
+            (255, 255, 255, 45),
+        )
+
+    def test_premium_theme_uses_semantic_tokens_and_migrated_panels(self):
+        qss = (ROOT / "src" / "ui" / "theme.qss").read_text(encoding="utf-8")
+        for token in ("surface-2", "surface-3", "border-subtle",
+                      "accent-hover", "input-bg", "text-tertiary"):
+            self.assertIn(f"var(--{token})", qss, token)
+        self.assertNotIn("var(--", expand(qss))
+        # Premium Phase 1 migration: these panels carry no inline sheets
+        # (checked toggles, drop-hover, raised frames live in theme.qss).
+        for rel in ("src/ui/panels/media_bin.py", "src/ui/panels/export_panel.py"):
+            source = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("setStyleSheet", source, rel)
+
     def test_panels_do_not_apply_unexpanded_var(self):
         for rel in PANEL_FILES:
             source = (ROOT / rel).read_text(encoding="utf-8")

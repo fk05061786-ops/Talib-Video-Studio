@@ -46,6 +46,36 @@ PALETTE = {
     "meter-green": "#2ecc71",
     "meter-yellow": "#f0c674",
     "meter-red": "#e05a4e",
+    # Premium Phase 1 semantic layer (additive; existing tokens above are
+    # frozen so saved workspaces/themes/tests keep rendering identically).
+    # Surfaces map 1:1 onto the bg-* steps unless noted, so adopting a
+    # surface token in QSS is a no-visual-change rename by default.
+    "surface-0": "#191919",  # deepest inset (below bg-dark)
+    "surface-1": "#1f1f1f",  # == bg-dark: window / dock body
+    "surface-2": "#232323",  # == bg-mid: panels, toolbar, dock titles
+    "surface-3": "#2a2a2a",  # == bg-light: raised controls, inputs
+    "surface-4": "#333333",  # raised hover lift (new)
+    "border-subtle": "#2e2e2e",  # hairline between surface steps (new)
+    "border-strong": "#4a4a4a",  # == scrollbar-thumb
+    "border-focus": "#2680eb",  # == accent-blue, keyboard focus ring
+    "toolbar-bg": "#232323",  # == bg-mid
+    "dock-title-bg": "#232323",  # == panel-tab-bg
+    "text-tertiary": "#7d7d7d",  # hints/captions: secondary -> disabled
+    "accent-hover": "#3d8bff",
+    "accent-pressed": "#1a66cc",
+    "selected-soft": "#2f5f8f",  # == checked-bg: soft selection fill
+    "input-bg": "#2a2a2a",  # == bg-light
+    "input-bg-focus": "#232323",  # == bg-mid, paired with border-focus
+    "success": "#2ecc71",  # == status-ok
+    "warning": "#f0c674",  # == status-dirty
+    "track-video-selected": "#3a6188",  # == track-video lightened
+    "track-audio-selected": "#296a4f",  # == track-audio lightened
+    # Paint-only tokens (QPainter/QColor, NOT QSS -- Qt parses these
+    # 8-digit strings as #AARRGGBB). Former literals: QColor(20,20,20,170)
+    # in timeline hidden-track wash, QColor(255,255,255,45) transition wash.
+    "clip-hidden-overlay": "#AA141414",
+    "transition-wash": "#2DFFFFFF",
+    "preview-black": "#0a0a0a",  # == former QColor(10, 10, 10) fill
 }
 
 

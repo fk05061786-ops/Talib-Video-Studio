@@ -272,7 +272,7 @@ class VisualClipItem(QGraphicsItem):
             int(self.clip_data.get("track_index", 0))
         )
         if hidden:
-            painter.setBrush(QBrush(QColor(20, 20, 20, 170)))
+            painter.setBrush(QBrush(QColor(PALETTE["clip-hidden-overlay"])))
             painter.drawRoundedRect(self.boundingRect(), 4, 4)
 
         if self.thumbnails:
@@ -304,7 +304,7 @@ class VisualClipItem(QGraphicsItem):
         if self.transition_in_ms > 0:
             width = min(self.w / 2, self.transition_in_ms * self.ms_to_px)
             painter.fillRect(
-                QRectF(0, 0, width, self.h), QBrush(QColor(255, 255, 255, 45))
+                QRectF(0, 0, width, self.h), QBrush(QColor(PALETTE["transition-wash"]))
             )
             # Phase W2 junction badge: accent edge + kind chip so an
             # active transition is visible at a glance on the timeline.
@@ -318,7 +318,7 @@ class VisualClipItem(QGraphicsItem):
             width = min(self.w / 2, self.transition_out_ms * self.ms_to_px)
             painter.fillRect(
                 QRectF(self.w - width, 0, width, self.h),
-                QBrush(QColor(255, 255, 255, 45)),
+                QBrush(QColor(PALETTE["transition-wash"])),
             )
             painter.setPen(QPen(QColor(PALETTE["selected"]), 2))
             painter.drawLine(

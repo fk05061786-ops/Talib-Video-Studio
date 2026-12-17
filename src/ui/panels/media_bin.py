@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 from src.ui.panels.base_panel import BasePanel
 from src.app.project import Bin, MediaClip
 from src.core.media_cache import MediaAssetCache
-from src.ui.colors import PALETTE, expand
+from src.ui.colors import PALETTE
 from src.ui.dialogs import ClipPropertiesDialog
 
 logger = logging.getLogger(__name__)
@@ -69,15 +69,6 @@ _SORTS = (
     ("date", "Date Imported"),
 )
 _SORT_KEYS = frozenset(key for key, _label in _SORTS)
-
-# Checked-toggle styling: theme.qss styles plain QPushButtons but has no
-# :checked rule outside toolbars, so the toggle rows carry this locally
-# (token-based, kept with the other expand() stylesheets).
-_TOGGLE_CHECKED_CSS = expand(
-    "QPushButton:checked { background-color: var(--selected);"
-    " color: var(--panel-header-fg); border-color: var(--accent-blue); }"
-)
-
 
 def _clip_label(clip) -> str:
     """Display label for *clip* (rename if set, else file name)."""
@@ -357,18 +348,12 @@ class MediaBinPanel(BasePanel):
         # Header - styled
         header = QLabel("Media Bin")
         header.setObjectName("panel-title")
-        header.setStyleSheet(expand("font-weight: bold; font-size: 14px; color: var(--panel-header-fg);"))
         main_layout.addWidget(header)
 
         # Project-panel toolbar (Step 2): search, sort, view toggle and
         # icon size — Premiere-like stacked rows for the narrow dock.
         toolbar = QFrame()
-        toolbar.setStyleSheet(
-            expand("QFrame { background-color: var(--bg-mid); border: 1px solid var(--border-dark); }")
-            + " "
-            + _TOGGLE_CHECKED_CSS
-            + expand(" QPushButton { padding: 3px 8px; }")
-        )
+        toolbar.setObjectName("media-bin-toolbar")
         toolbar_layout = QVBoxLayout(toolbar)
         toolbar_layout.setContentsMargins(6, 6, 6, 6)
         toolbar_layout.setSpacing(4)
@@ -384,7 +369,7 @@ class MediaBinPanel(BasePanel):
         toolbar_row.setContentsMargins(0, 0, 0, 0)
         toolbar_row.setSpacing(4)
         sort_label = QLabel("Sort:")
-        sort_label.setStyleSheet(expand("color: var(--text-secondary);"))
+        sort_label.setObjectName("muted-label")
         toolbar_row.addWidget(sort_label)
         self._sort_combo = QComboBox()
         self._sort_combo.setObjectName("media_bin_sort")
@@ -412,7 +397,7 @@ class MediaBinPanel(BasePanel):
         icon_row.setContentsMargins(0, 0, 0, 0)
         icon_row.setSpacing(4)
         self._icon_size_label = QLabel("Icon size:")
-        self._icon_size_label.setStyleSheet(expand("color: var(--text-secondary);"))
+        self._icon_size_label.setObjectName("muted-label")
         icon_row.addWidget(self._icon_size_label)
         self._icon_size_slider = QSlider(Qt.Horizontal)
         self._icon_size_slider.setObjectName("media_bin_icon_size")
@@ -431,13 +416,7 @@ class MediaBinPanel(BasePanel):
         # clip drags via their own dropEvent handlers (_BinButton), All Clips
         # is filter-only.
         bins_frame = QFrame()
-        bins_frame.setStyleSheet(
-            expand("QFrame { background-color: var(--bg-mid); border: 1px solid var(--border-dark); }")
-            + " "
-            + _TOGGLE_CHECKED_CSS
-            + expand(" QPushButton { text-align: left; padding: 4px 8px; }")
-            + expand(' QPushButton[dropHover="true"] { border: 1px solid var(--accent-blue); background-color: var(--bg-light); }')
-        )
+        bins_frame.setObjectName("media-bin-bins")
         bins_layout = QVBoxLayout(bins_frame)
         bins_layout.setContentsMargins(6, 6, 6, 6)
         bins_layout.setSpacing(3)
@@ -515,13 +494,11 @@ class MediaBinPanel(BasePanel):
         self._clip_list.setToolTip(
             "Imported media. Drag a clip onto the timeline to add it."
         )
-        self._clip_list.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-mid);"))
         main_layout.addWidget(self._clip_list)
 
         # Details panel
         self._details_frame = QFrame()
-        self._details_frame.setObjectName("panel-container")
-        self._details_frame.setStyleSheet(expand("background-color: var(--bg-light); border: 1px solid var(--border-dark);"))
+        self._details_frame.setObjectName("panel-container-raised")
         details_layout = QVBoxLayout(self._details_frame)
         details_layout.setContentsMargins(8, 8, 8, 8)
 
@@ -531,9 +508,11 @@ class MediaBinPanel(BasePanel):
         self._detail_thumbnail = QLabel()
         self._detail_thumbnail.setFixedSize(160, 90)
         self._detail_thumbnail.setScaledContents(True)
-        self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
+        self._detail_thumbnail.setObjectName("media-bin-detail-thumb")
 
-        details_layout.addWidget(QLabel("Details:", styleSheet=expand("font-weight: bold; color: var(--text-primary);")))
+        details_title = QLabel("Details:")
+        details_title.setObjectName("media-bin-details-title")
+        details_layout.addWidget(details_title)
         details_layout.addWidget(self._detail_name)
         details_layout.addWidget(self._detail_info)
         details_layout.addWidget(self._detail_thumbnail)
@@ -1155,7 +1134,6 @@ class MediaBinPanel(BasePanel):
                 "\n".join(_clip_label(clip) for clip in selected)
             )
             self._detail_thumbnail.setPixmap(QPixmap())
-            self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
             return
 
         clip = self._selected_clip
@@ -1163,7 +1141,6 @@ class MediaBinPanel(BasePanel):
             self._detail_name.setText("Select a clip to view details")
             self._detail_info.setText("")
             self._detail_thumbnail.setPixmap(QPixmap())
-            self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
             return
 
         self._detail_name.setText(_clip_label(clip))
@@ -1187,7 +1164,6 @@ class MediaBinPanel(BasePanel):
         # Thumbnail: reused from cache, or generated off the GUI thread
         # and applied by _on_thumbnail_ready when the worker finishes.
         self._detail_thumbnail.setPixmap(QPixmap())
-        self._detail_thumbnail.setStyleSheet(expand("background-color: var(--bg-dark); border: 1px solid var(--border-dark);"))
         self._request_thumbnail(clip)
 
     def _store_thumb_cache(self, key: str, value: Optional[Path]) -> None:
